@@ -113,3 +113,33 @@ test('job diagnostics redact known credentials before persisting logs and failur
     assert.equal(JSON.stringify(row).includes('[REDACTED]'), true);
   } finally { db.close(); }
 });
+
+test('concurrent video model patches preserve both edits and the existing model', async () => {
+  const db = openDb();
+  const app = buildApi(new Engine(db), { root, videoModels: { storyboard: 'original-board' } }, new LLMProviderRegistry());
+  try {
+    const results = await Promise.all([
+      app.inject({ method: 'PUT', url: '/llm/config', payload: { videoModels: { research: 'research-model' } } }),
+      app.inject({ method: 'PUT', url: '/llm/config', payload: { videoModels: { script: 'script-model' } } }),
+    ]);
+    for (const result of results) assert.equal(result.statusCode, 200, result.body);
+    const expected = { storyboard: 'original-board', research: 'research-model', script: 'script-model' };
+    assert.deepEqual((await app.inject({ url: '/llm/config' })).json().videoModels, expected);
+    assert.deepEqual((await readLLMSettings()).videoModels, expected);
+  } finally { await app.close(); db.close(); }
+});
+
+test('saved compatible provider keys stay bound to their original origin', async () => {
+  const db = openDb();
+  const app = buildApi(new Engine(db), { root }, new LLMProviderRegistry());
+  const update = (baseUrl: string, apiKey?: string) => app.inject({
+    method: 'PUT', url: '/llm/config', payload: { openaiCompatible: { baseUrl, apiKey, model: 'fixture' } },
+  });
+  try {
+    assert.equal((await update('https://first.example.test/v1', 'first-fixture-key')).json().openaiCompatible.hasApiKey, true);
+    assert.equal((await update('https://first.example.test/v2')).json().openaiCompatible.hasApiKey, true);
+    assert.equal((await update('https://second.example.test/v1')).json().openaiCompatible.hasApiKey, false);
+    assert.equal((await readLLMSettings()).openaiCompatible?.apiKey, undefined);
+    assert.equal((await update('https://second.example.test/v1', 'replacement-fixture-key')).json().openaiCompatible.hasApiKey, true);
+  } finally { await app.close(); db.close(); }
+});

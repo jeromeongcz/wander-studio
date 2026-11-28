@@ -547,47 +547,56 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.put('/llm/config', async (req) => {
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');
     const b = body(req);
-    const settings: Partial<LLMSettings> = {};
-    const record = (v: unknown, label: string): Record<string, any> => {
-      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new EngineError('VALIDATION', `${label} must be an object`);
-      return v as Record<string, any>;
-    };
-    const endpoint = (v: unknown): string => {
-      if (typeof v !== 'string') throw new EngineError('VALIDATION', 'Endpoint must be a web address');
-      let u: URL;
-      try { u = new URL(v); } catch { throw new EngineError('VALIDATION', 'Invalid endpoint URL'); }
-      if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw new EngineError('VALIDATION', 'Endpoint must use HTTP or HTTPS without embedded credentials');
-      // Local AI servers are explicitly user-configured and may use loopback/private addresses.
-      return v.trim();
-    };
-    if (b.ollamaHost !== undefined) settings.ollamaHost = endpoint(b.ollamaHost);
-    if (b.openaiCompatible !== undefined) {
-      const oc = record(b.openaiCompatible, 'openaiCompatible');
-      if (oc.apiKey !== undefined && typeof oc.apiKey !== 'string') throw new EngineError('VALIDATION', 'apiKey must be a string');
-      if (oc.model !== undefined && typeof oc.model !== 'string') throw new EngineError('VALIDATION', 'model must be a string');
-      settings.openaiCompatible = { baseUrl: endpoint(oc.baseUrl), apiKey: oc.apiKey || config.openaiCompatible?.apiKey, model: oc.model ?? config.openaiCompatible?.model ?? '' };
-    }
-    if (b.openrouter !== undefined) {
-      const or = record(b.openrouter, 'openrouter');
-      for (const key of ['apiKey', 'model', 'imageModel']) {
-        if (or[key] !== undefined && typeof or[key] !== 'string') throw new EngineError('VALIDATION', `openrouter.${key} must be a string`);
+    await writeLLMSettings(() => {
+      const settings: Partial<LLMSettings> = {};
+      const record = (v: unknown, label: string): Record<string, any> => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new EngineError('VALIDATION', `${label} must be an object`);
+        return v as Record<string, any>;
+      };
+      const endpoint = (v: unknown): string => {
+        if (typeof v !== 'string') throw new EngineError('VALIDATION', 'Endpoint must be a web address');
+        let u: URL;
+        try { u = new URL(v); } catch { throw new EngineError('VALIDATION', 'Invalid endpoint URL'); }
+        if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw new EngineError('VALIDATION', 'Endpoint must use HTTP or HTTPS without embedded credentials');
+        // Local AI servers are explicitly user-configured and may use loopback/private addresses.
+        return v.trim();
+      };
+      if (b.ollamaHost !== undefined) settings.ollamaHost = endpoint(b.ollamaHost);
+      if (b.openaiCompatible !== undefined) {
+        const oc = record(b.openaiCompatible, 'openaiCompatible');
+        if (oc.apiKey !== undefined && typeof oc.apiKey !== 'string') throw new EngineError('VALIDATION', 'apiKey must be a string');
+        if (oc.model !== undefined && typeof oc.model !== 'string') throw new EngineError('VALIDATION', 'model must be a string');
+        const baseUrl = endpoint(oc.baseUrl);
+        const previous = config.openaiCompatible;
+        const sameOrigin = previous && URL.canParse(previous.baseUrl) && new URL(previous.baseUrl).origin === new URL(baseUrl).origin;
+        settings.openaiCompatible = {
+          baseUrl,
+          apiKey: oc.apiKey?.trim() || (sameOrigin ? previous.apiKey : undefined),
+          model: oc.model ?? previous?.model ?? '',
+        };
       }
-      settings.openrouter = { apiKey: or.apiKey || config.openrouter?.apiKey, model: or.model ?? config.openrouter?.model ?? '', imageModel: or.imageModel ?? config.openrouter?.imageModel ?? '' };
-    }
-    if (b.videoModels !== undefined) {
-      const vm = record(b.videoModels, 'videoModels');
-      for (const [key, value] of Object.entries(vm)) {
-        if (!['research', 'script', 'storyboard'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
+      if (b.openrouter !== undefined) {
+        const or = record(b.openrouter, 'openrouter');
+        for (const key of ['apiKey', 'model', 'imageModel']) {
+          if (or[key] !== undefined && typeof or[key] !== 'string') throw new EngineError('VALIDATION', `openrouter.${key} must be a string`);
+        }
+        settings.openrouter = { apiKey: or.apiKey || config.openrouter?.apiKey, model: or.model ?? config.openrouter?.model ?? '', imageModel: or.imageModel ?? config.openrouter?.imageModel ?? '' };
       }
-      settings.videoModels = { ...config.videoModels, ...vm };
-    }
-    // Validate and persist the complete patch before publishing it to running services.
-    await writeLLMSettings(settings);
-    Object.assign(config, settings);
-    Object.assign(studio.config, settings);
-    if (settings.ollamaHost !== undefined) llm.replace('ollama', ollamaProvider(fetch, settings.ollamaHost));
-    if (settings.openaiCompatible) llm.replace('openai-compatible', openAICompatibleProvider({ ...settings.openaiCompatible, fetchFn: fetch }));
-    if (settings.openrouter) llm.replace('openrouter', openRouterProvider({ ...settings.openrouter, fetchFn: fetch }));
+      if (b.videoModels !== undefined) {
+        const vm = record(b.videoModels, 'videoModels');
+        for (const [key, value] of Object.entries(vm)) {
+          if (!['research', 'script', 'storyboard'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
+        }
+        settings.videoModels = { ...config.videoModels, ...vm };
+      }
+      return settings;
+    }, (settings) => {
+      Object.assign(config, settings);
+      Object.assign(studio.config, settings);
+      if (settings.ollamaHost !== undefined) llm.replace('ollama', ollamaProvider(fetch, settings.ollamaHost));
+      if (settings.openaiCompatible) llm.replace('openai-compatible', openAICompatibleProvider({ ...settings.openaiCompatible, fetchFn: fetch }));
+      if (settings.openrouter) llm.replace('openrouter', openRouterProvider({ ...settings.openrouter, fetchFn: fetch }));
+    });
     return publicConfig();
   });
   app.get('/llm/config', async () => publicConfig());
