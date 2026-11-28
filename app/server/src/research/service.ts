@@ -121,7 +121,6 @@ export class ResearchService {
     const ai = this.s.pinAI();
     const batchId = this.insertBatch(projectId, { ...o, count, source: 'claude-code', state: 'queued' });
     const job = this.s.jobs.enqueue('research_topics', { projectId, params: { batchId, ai } });
-    this.db.prepare('UPDATE topic_batches SET job_id = ? WHERE id = ?').run(job.id, batchId);
     return { batch: this.batch(batchId), job };
   }
 

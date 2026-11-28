@@ -371,6 +371,12 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY(job_id, stage)
   );
   CREATE INDEX idx_checkpoints_job_order ON job_checkpoints(job_id, ordinal);`,
+  // v15: keep retry lineage even when a later attempt's history is deleted.
+  `ALTER TABLE jobs ADD COLUMN superseded_by TEXT;
+  UPDATE jobs SET superseded_by = (
+    SELECT retry.id FROM jobs AS retry WHERE retry.retry_of = jobs.id ORDER BY retry.id DESC LIMIT 1
+  ) WHERE EXISTS (SELECT 1 FROM jobs AS retry WHERE retry.retry_of = jobs.id);`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

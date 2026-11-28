@@ -28,9 +28,17 @@ export async function readLLMSettings(): Promise<LLMSettings> {
 /** Persist LLM settings to disk, merging over any existing file so unrelated fields (like the OpenRouter key) are never dropped. */
 let pendingWrite: Promise<void> = Promise.resolve();
 
-export function writeLLMSettings(settings: Partial<LLMSettings>): Promise<void> {
-  const snapshot = structuredClone(settings);
-  const task = pendingWrite.then(() => persist(snapshot));
+export function writeLLMSettings(
+  settings: Partial<LLMSettings> | (() => Partial<LLMSettings>),
+  publish?: (settings: Partial<LLMSettings>) => void,
+): Promise<void> {
+  const makePatch = typeof settings === 'function' ? settings : () => snapshot!;
+  const snapshot = typeof settings === 'function' ? undefined : structuredClone(settings);
+  const task = pendingWrite.then(async () => {
+    const patch = makePatch();
+    await persist(patch);
+    publish?.(patch);
+  });
   pendingWrite = task.catch(() => {});
   return task;
 }

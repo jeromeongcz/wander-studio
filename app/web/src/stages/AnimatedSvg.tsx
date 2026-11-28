@@ -152,6 +152,7 @@ interface Job {
   error?: { message?: string; recovery?: string };
   checkpoints?: {stage:string;state:string}[];
   waiting_for_exit?: boolean;
+  superseded_by?: string | null;
 }
 const busyJob = (j?: Job) => j?.state === 'queued' || j?.state === 'running';
 const stringify = (v?: ObjectRecord) => v ? JSON.stringify(v, null, 2) : '';
@@ -395,7 +396,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
       operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : isMotionRefinement ? motionNotes : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
       consent: true, expectedProvider: providerName,
-      ...(resumeSaved && pending && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
+      ...(resumeSaved && pending && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
       ...(strategy ? { artworkStrategy: strategy } : {}),
       ...(images.length ? { references: images, referenceVisionConsent: true } : {}),
       ...(allowReview ? { reviewVisionConsent: true } : {}),
@@ -527,7 +528,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
         {pending?.state === 'cancelled' && <p role="status" className="notice warn">The last animation job was cancelled.</p>}
         {busyJob(pending) && pending && <div><Btn small onClick={async () => { await api.post(`/jobs/${pending.id}/cancel`); jobs.reload(); }}>Cancel current job</Btn></div>}
         {pending?.state === 'failed' && <div role="alert" className="notice bad">{pending.error?.message ?? 'The animation job failed.'}{pending.error?.recovery && <div>{pending.error.recovery}</div>}</div>}
-        {pending?.kind === 'animated_svg_generate' && ['failed','cancelled'].includes(pending.state) && !!pending.checkpoints?.length && <div className="form">
+        {pending?.kind === 'animated_svg_generate' && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) && !!pending.checkpoints?.length && <div className="form">
           <label><input type="checkbox" checked={resumeSaved} onChange={e=>setResumeSaved(e.target.checked)} disabled={working || pending.waiting_for_exit} /> Resume saved responses when I confirm generation again</label>
           {resumeSaved && <Field label="Recovery point"><select value={repairStage} onChange={e=>setRepairStage(e.target.value)}>
             <option value="">Keep all completed responses</option>

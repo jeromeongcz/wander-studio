@@ -127,6 +127,7 @@ export function ollamaProvider(fetchFn: typeof fetch = fetch, host = DEFAULT_HOS
       }
     },
     async generateText({ prompt, model, temperature, signal, onChunk }) {
+      signal?.throwIfAborted();
       const usedModel = model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'Ollama requires a model; pick one from the model list');
       const start = Date.now();
@@ -145,8 +146,8 @@ export function ollamaProvider(fetchFn: typeof fetch = fetch, host = DEFAULT_HOS
         return j.response;
       } catch (e) {
         if (e instanceof LLMProviderError) throw e;
-        const h = await health();
-        throw new LLMProviderError('PROVIDER_ERROR', `${h.detail}. ${(e as Error).message}`);
+        signal?.throwIfAborted();
+        throw new LLMProviderError('PROVIDER_ERROR', (e as Error).message);
       } finally {
         // record latency even on success is handled by health(); keep simple here
       }

@@ -48,8 +48,8 @@ test('changed inputs and corrupt saved outputs stop before regeneration until ex
     const first = ctx.runner.enqueue('work', { projectId: ctx.projectId }); await ctx.runner.idle();
     input = 'changed'; const stale = ctx.runner.retry(first.id); await ctx.runner.idle();
     assert.equal(ctx.runner.get(stale.id).error?.code, 'STALE_CHECKPOINT'); assert.equal(calls, 1);
-    input = 'first'; ctx.db.prepare("UPDATE job_checkpoints SET output_json='\"corrupt\"' WHERE job_id=?").run(first.id);
-    const corrupt = ctx.runner.retry(first.id); await ctx.runner.idle();
+    input = 'first'; ctx.db.prepare("UPDATE job_checkpoints SET output_json='\"corrupt\"' WHERE job_id=?").run(stale.id);
+    const corrupt = ctx.runner.retry(stale.id); await ctx.runner.idle();
     assert.equal(ctx.runner.get(corrupt.id).error?.code, 'CHECKPOINT_INVALID'); assert.equal(calls, 1);
     const repaired = ctx.runner.retry(corrupt.id, { fromStage: 'art' }); await ctx.runner.idle();
     assert.equal(calls, 2); assert.equal(ctx.runner.get(repaired.id).error?.code, 'TOOL_FAILED');
@@ -176,4 +176,46 @@ test('sketch batch retry keeps the completed scene asset and repeats only the fa
     assert.equal(studio.jobs.get(second.id).state,'succeeded',JSON.stringify(studio.jobs.get(second.id).error));
     assert.deepEqual(calls,[1,2]);assert.equal(studio.sketches.list(board.id)[0].asset_id,saved);
   }finally{await studio.jobs.idle();db.close();await rm(root,{recursive:true,force:true});}
+});
+
+
+test('superseded attempts cannot replay paid stages even after deleting the later history', async () => {
+  let calls = 0;
+  const ctx = fixture({ work: async c => c.checkpoint('generate', {}, async () => {
+    if (++calls === 1) throw new Error('first attempt failed');
+    return 'complete';
+  }) });
+  try {
+    const first = ctx.runner.enqueue('work', { projectId: ctx.projectId });
+    await ctx.runner.idle();
+    const second = ctx.runner.retry(first.id);
+    await ctx.runner.idle();
+    assert.equal(ctx.runner.get(second.id).state, 'succeeded');
+    assert.throws(() => ctx.runner.retry(first.id), /later attempt/);
+    ctx.runner.delete(second.id);
+    assert.throws(() => ctx.runner.retry(first.id), /later attempt/);
+    assert.equal(calls, 2);
+  } finally { ctx.db.close(); }
+});
+
+test('research batches follow rejection, retry and cancellation before execution', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wander-research-admission-'));
+  const db = openDb();
+  const engine = new Engine(db);
+  const llm = new LLMProviderRegistry();
+  llm.register({ id: 'fixture', kind: 'claude', name: 'Fixture', terms: { freeTier: '', requiresKey: false, commercialUse: '', privacy: '' }, async healthCheck() { return { ok: true, detail: '' }; }, async generateText() { assert.fail('Unexpected generation'); } });
+  llm.setActive('fixture');
+  const studio = new Studio(engine, { root, jobResources: { minFreeMemoryBytes: Number.MAX_SAFE_INTEGER } }, llm);
+  try {
+    const projectId = engine.createProject('Admission failure', ['en']);
+    const { job, batch } = studio.research.startBatch(projectId, { count: 1 });
+    await studio.jobs.idle();
+    assert.equal(studio.jobs.get(job.id).error?.code, 'RESOURCE_LIMIT');
+    assert.equal(studio.research.batch(batch.id).state, 'failed');
+    const retry = studio.jobs.retry(job.id);
+    assert.equal(studio.research.batch(batch.id).state, 'queued');
+    assert.equal(studio.research.batch(batch.id).job_id, retry.id);
+    studio.jobs.cancel(retry.id);
+    assert.equal(studio.research.batch(batch.id).state, 'cancelled');
+  } finally { await studio.jobs.idle(); db.close(); await rm(root, { recursive: true, force: true }); }
 });

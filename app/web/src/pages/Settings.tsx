@@ -18,6 +18,7 @@ interface JobSummary {
   created_at: string;
   error: { message: string; recovery?: string } | null;
   waiting_for_exit?: boolean;
+  superseded_by?: string | null;
   checkpoints?: {stage:string;state:string}[];
 }
 
@@ -197,7 +198,7 @@ export function SettingsPage() {
         setOpenRouterApiKey('');
         setOpenRouterModelInput(c.openrouter.model || c.selectedModel || '');
         setOpenRouterImageModelInput(c.openrouter.imageModel || '');
-        if (c.openrouter.hasApiKey) setOpenRouterKeySaved(true);
+        setOpenRouterKeySaved(Boolean(c.openrouter.hasApiKey));
       }
       if (c.videoModels) {
         setVideoModels(c.videoModels);
@@ -217,8 +218,8 @@ export function SettingsPage() {
 
   // Auto-load the fetched OpenRouter models once the saved key is available (so they survive a refresh)
   useEffect(() => {
-    if (openRouterApiKey.trim() && openRouterModels.length === 0) loadOpenRouterModels();
-  }, [openRouterApiKey]);
+    if (openRouterKeySaved && openRouterModels.length === 0) loadOpenRouterModels();
+  }, [openRouterKeySaved]);
 
   const loadOpenRouterImageModels = async () => {
     try {
@@ -229,13 +230,13 @@ export function SettingsPage() {
 
   // Auto-load the fetched OpenRouter image models once the saved key is available
   useEffect(() => {
-    if (openRouterApiKey.trim() && openRouterImageModels.length === 0) loadOpenRouterImageModels();
-  }, [openRouterApiKey]);
+    if (openRouterKeySaved && openRouterImageModels.length === 0) loadOpenRouterImageModels();
+  }, [openRouterKeySaved]);
 
   // Persist the chosen OpenRouter model so it is still selected after a refresh
   const persistOpenRouterModel = async (modelId: string) => {
     setOpenRouterModelInput(modelId);
-    if (!openRouterApiKey.trim()) return;
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) return;
     try {
       await api.put('/llm/config', { openrouter: { apiKey: openRouterApiKey.trim(), model: modelId } });
       await activeLLM.reload();
@@ -245,7 +246,7 @@ export function SettingsPage() {
 
   const persistOpenRouterImageModel = async (modelId: string) => {
     setOpenRouterImageModelInput(modelId);
-    if (!openRouterApiKey.trim()) return;
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) return;
     try {
       await api.put('/llm/config', { openrouter: { apiKey: openRouterApiKey.trim(), imageModel: modelId } });
       await activeLLM.reload();
@@ -645,7 +646,8 @@ export function SettingsPage() {
                 {/* OpenRouter detailed card */}
                 {(() => {
                   const activeOR = isActive('openrouter');
-                  const hasKey = !!openRouterApiKey.trim();
+                  const hasNewKey = !!openRouterApiKey.trim();
+                  const hasKey = openRouterKeySaved || hasNewKey;
                   const currentModel = activeLLM.data?.active === 'openrouter' ? activeLLM.data?.selectedModel : null;
                   return (
                     <Card className={`provider-card${activeOR ? ' provider-card-active' : ''}`}>
@@ -720,12 +722,12 @@ export function SettingsPage() {
                                 Clear selection
                               </Btn>
                             )}
-                            {!openRouterKeySaved && hasKey && (
+                            {!openRouterKeySaved && hasNewKey && (
                               <Btn small onClick={saveOpenRouterConfig} disabled={savingOpenRouter || !hasKey}>
                                 {savingOpenRouter ? 'Saving…' : 'Save key'}
                               </Btn>
                             )}
-                            {openRouterKeySaved && hasKey && (
+                            {openRouterKeySaved && hasNewKey && (
                               <Btn small kind="ghost" onClick={updateOpenRouterKey} disabled={savingOpenRouter || !hasKey}>
                                 {savingOpenRouter ? 'Updating…' : 'Update key'}
                               </Btn>
@@ -951,12 +953,12 @@ export function SettingsPage() {
                         {j.error?.recovery && <p className="muted small">{j.error.recovery}</p>}
                         <div className="row gap wrap">
                           {(j.state === 'queued' || j.state === 'running') && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/cancel`); jobs.reload(); }}>Cancel</Btn>}
-                          {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>Resume saved stages</Btn>}
+                          {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>Resume saved stages</Btn>}
                           {j.kind === 'animated_svg_generate' && ['failed', 'cancelled'].includes(j.state) && <span className="hint">Resume from this scene in Storyboard to confirm the provider and references.</span>}
                         </div>
                         {!!j.checkpoints?.length && <details><summary>{j.checkpoints.filter((s: any) => s.state === 'complete').length} saved stage(s)</summary>
                           {j.checkpoints.map((s: any) => <div key={s.stage} className="row gap wrap"><code>{s.stage}</code><span>{s.state}</span>
-                            {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => {
+                            {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => {
                               if (!confirm('Repair this stage and all following stages? Earlier saved stages will be kept.')) return;
                               await api.post(`/jobs/${j.id}/retry`, {fromStage:s.stage}); jobs.reload();
                             }}>Repair from here</Btn>}

@@ -18,6 +18,7 @@ export interface Job {
   log: { t: string; level: string; msg: string }[];
   attempts: number;
   retry_of: string | null;
+  superseded_by: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -57,7 +58,7 @@ function rowToJob(r: any): Job {
   return {
     id: r.id, project_id: r.project_id, artifact_id: r.artifact_id, kind: r.kind, state: r.state, progress: r.progress, message: r.message,
     error: r.error ? JSON.parse(r.error) : null, params: JSON.parse(r.params_json), result: r.result_json ? JSON.parse(r.result_json) : null, log: JSON.parse(r.log_json),
-    attempts: r.attempts, retry_of: r.retry_of, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at,
+    attempts: r.attempts, retry_of: r.retry_of, superseded_by: r.superseded_by, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at,
   };
 }
 
@@ -83,7 +84,13 @@ export class JobRunner {
     if (!Number.isFinite(this.stallTimeoutMs) || this.stallTimeoutMs < 10) throw new EngineError('VALIDATION', 'Watchdog deadline must be at least 10 ms');
     // Never automatically replay a running job (it may have consumed a paid provider request).
     this.engine.db.prepare("UPDATE job_checkpoints SET state='failed',error_json=?,updated_at=? WHERE state='running'").run(JSON.stringify({code:'INTERRUPTED',message:'Stage interrupted by app restart',classification:'interrupted'}), now());
-    this.engine.db.prepare("UPDATE jobs SET state = 'failed', error = ?, finished_at = ? WHERE state = 'running'").run(JSON.stringify({ code: 'INTERRUPTED', message: 'The app stopped while this job was running', recovery: RECOVERY.INTERRUPTED, classification: 'interrupted' }), now());
+    this.engine.tx(() => {
+      const interrupted = this.engine.db.prepare("SELECT id FROM jobs WHERE state = 'running'").all() as { id: string }[];
+      for (const { id } of interrupted) {
+        const message = 'The app stopped while this job was running';
+        this.patch(id, { state: 'failed', message, finished_at: now(), error: JSON.stringify({ code: 'INTERRUPTED', message, recovery: RECOVERY.INTERRUPTED, classification: 'interrupted' }) });
+      }
+    });
     if ((this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued'").get() as { n: number }).n) queueMicrotask(() => void this.pump());
   }
 
@@ -120,7 +127,7 @@ export class JobRunner {
       const source = this.get(opts.retryOf);
       if (this.controllers.has(source.id)) throw new EngineError('BUSY', 'Wait for the previous operation to exit before retrying');
       if (source.project_id !== opts.projectId || source.kind !== kind || source.artifact_id !== (opts.artifactId ?? null) || !['failed', 'cancelled'].includes(source.state)) throw new EngineError('VALIDATION', 'Retry source does not match this failed job');
-      if (this.engine.db.prepare("SELECT id FROM jobs WHERE retry_of=? AND state IN ('queued','running')").get(source.id)) throw new EngineError('BUSY', 'A retry of this job is already queued or running');
+      if (source.superseded_by) throw new EngineError('BAD_TRANSITION', 'A later attempt already exists. Open that attempt to continue recovery.');
       if (opts.fromStage !== undefined && !this.checkpoints.list(source.id).some((s) => s.stage === opts.fromStage)) throw new EngineError('VALIDATION', 'Choose an existing stage to repair');
     }
     const id = ulid();
@@ -129,7 +136,13 @@ export class JobRunner {
       this.engine.db
         .prepare('INSERT INTO jobs (id, project_id, artifact_id, kind, state, params_json, retry_of, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, opts.projectId, opts.artifactId ?? null, kind, 'queued', JSON.stringify(opts.params ?? {}), opts.retryOf ?? null, t, t);
-      if (opts.retryOf) this.checkpoints.inherit(opts.retryOf, id, opts.fromStage);
+      if (opts.retryOf) {
+        this.checkpoints.inherit(opts.retryOf, id, opts.fromStage);
+        this.engine.db.prepare('UPDATE jobs SET superseded_by=? WHERE id=?').run(id, opts.retryOf);
+      }
+      if (kind === 'research_topics') {
+        this.engine.db.prepare("UPDATE topic_batches SET job_id=?, state='queued', message=NULL, finished_at=NULL WHERE id=?").run(id, String(opts.params?.batchId));
+      }
     });
     queueMicrotask(() => void this.pump());
     return this.get(id);
@@ -138,7 +151,7 @@ export class JobRunner {
   cancel(id: string): Job {
     const j = this.get(id);
     if (j.state === 'queued') {
-      this.engine.db.prepare("UPDATE jobs SET state = 'cancelled', finished_at = ?, updated_at = ?, message = 'Cancelled before it started' WHERE id = ?").run(now(), now(), id);
+      this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled before it started' });
     } else if (j.state === 'running') {
       this.controllers.get(id)?.abort(new EngineError('CANCELLED', 'Cancelled by user'));
       this.patch(id, { message: 'Cancellation requested; waiting for the active operation to stop' });
@@ -170,7 +183,17 @@ export class JobRunner {
 
   private patch(id: string, p: Record<string, unknown>) {
     const keys = Object.keys(p);
-    this.engine.db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(keys.map((k) => p[k]) as never[]), now(), id);
+    const update = () => {
+      this.engine.db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(keys.map((k) => p[k]) as never[]), now(), id);
+    };
+    if (p.state === 'failed' || p.state === 'cancelled') {
+      const finish = () => {
+        update();
+        const diagnostic = typeof p.error === 'string' ? JSON.parse(p.error).message : p.message;
+        this.engine.db.prepare("UPDATE topic_batches SET state=?, message=?, finished_at=? WHERE job_id=? AND state IN ('queued','running')").run(p.state as string, String(diagnostic ?? ''), String(p.finished_at), id);
+      };
+      if (this.engine.db.isTransaction) finish(); else this.engine.tx(finish);
+    } else update();
   }
 
   private async pump() {
