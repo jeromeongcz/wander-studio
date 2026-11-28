@@ -104,7 +104,7 @@ export class LLMProviderRegistry {
     });
   }
 
-  /** Generate text with the active provider, falling back to the configured fallback only on explicit error. */
+  /** Generate text with the selected provider only; fallback requires explicit user action. */
   async generateText(args: {
     prompt: string;
     model?: string;
@@ -115,19 +115,6 @@ export class LLMProviderRegistry {
   }): Promise<string> {
     const active = this.active();
     if (!active) throw new Error('No AI provider selected. Choose one in Settings → AI Provider.');
-    try {
-      return await active.generateText({ ...args });
-    } catch (e) {
-      const fb = this.fallback();
-      if (fb) {
-        // Record the failure on the active provider so Settings can show it.
-        try {
-          const h = await active.healthCheck();
-          this.setHealth(active.id, { ok: false, detail: h.detail, lastError: (e as Error).message, checkedAt: new Date().toISOString() });
-        } catch { /* health check itself failed; ignore */ }
-        return fb.generateText({ ...args });
-      }
-      throw e;
-    }
+    return active.generateText({ ...args });
   }
 }
