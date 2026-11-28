@@ -1,0 +1,38 @@
+# Wander Studio — roadmap v2
+
+Status: planned; branch creation is not implementation. Keep main unchanged. Integrate reviewed and tested phase branches into develop/roadmap-v2 in dependency order.
+
+## Phase 1A — feature/security-hardening
+
+- [ ] Credential redaction and secure storage; SSRF and download deadlines; explicit provider selection and pinned configuration; atomic settings and startup restoration.
+
+## Phase 1B — feature/job-reliability-recovery
+
+- [ ] Persistent checkpoints, stage resume, error classification, bounded retries, cancellation, restart recovery, watchdog, resource checks, targeted repair, job manager and render recovery.
+
+## Phase 2 — feature/ai-token-optimization
+
+- [ ] Usage metadata and budgets, quality profiles, adaptive multi-pass, prompt/reference caching, explicit model routing.
+
+## Phase 3 — feature/animation-engine-v2
+
+- [ ] Deterministic motion amplification, motion validation, timeline, keyframes, rig constraints, presets, secondary motion, parallax.
+
+## Phase 4 — feature/render-optimization
+
+- [ ] Proxy previews, cache integrity and reuse, SVG optimization, hardware-aware encoding, resource scheduling, benchmarks.
+
+## Phase 5 — feature/production-workflow
+
+- [ ] Storyboard and multi-shot editing, continuity, reusable library, visual style, sound design, video editor, quality inspector.
+
+## Phase 6 — feature/platform-expansion
+
+- [ ] Authenticated mobile access, responsive UI, backup and recovery, thumbnails, optional image-to-video, publishing preparation.
+
+## Phase 7 — refactor/code-quality
+
+- [ ] Incremental modularization, automated tests, structured redacted logs, documentation and regression checks.
+
+## Gates
+Audit existing code first; preserve approved assets and human approval; no silent provider fallback; CPU-only support; benchmark before claiming improvements; test recovery and cancellation; do not mark complete without tests. Phase 7 is ongoing. Rebase or merge integration changes into dependent branches before implementation.
