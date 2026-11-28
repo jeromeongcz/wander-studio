@@ -356,6 +356,21 @@ const MIGRATIONS: string[] = [
   `,
   // v13: approved vector assets may carry the joints for the saved character group.
   `ALTER TABLE animated_svg_library ADD COLUMN rig_json TEXT;`,
+  // v14: durable stage outputs, inherited only by explicit, input-matched retries.
+  `CREATE TABLE job_checkpoints (
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    input_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('running','complete','failed')),
+    output_json TEXT,
+    output_hash TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_json TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(job_id, stage)
+  );
+  CREATE INDEX idx_checkpoints_job_order ON job_checkpoints(job_id, ordinal);`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

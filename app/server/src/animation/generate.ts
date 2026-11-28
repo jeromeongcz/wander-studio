@@ -82,6 +82,7 @@ export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls
   motionOnly?: { svg: string; scene?: unknown; rig?: unknown };
   /** Scope the model to already named selected layers and merge only validated track changes. */
   refineMotion?: { svg: string; animation: unknown; rig?: unknown; scene?: unknown; notes: string; targetLayerIds: string[] };
+  checkpoint?: (stage: string, input: unknown, operation: () => Promise<string>) => Promise<string>;
   signal?: AbortSignal;
   onProgress?: (value: number, message: string) => void;
   /** Capture the exact base artwork or motion request, including all completed prerequisite stages. */
@@ -447,17 +448,23 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   };
   const optionalFailure = (name: string, error: unknown, note: string) => {
     checkCancel();
-    if ((error as {code?: unknown})?.code === 'CANCELLED') throw error;
+    if (['CANCELLED', 'CHECKPOINT_INVALID', 'STALE_CHECKPOINT'].includes(String((error as {code?: unknown})?.code))) throw error;
     record(name, 'failed', note);
   };
   let lastProgress = 0;
   const step = (value: number, detail: string) => { checkCancel(); lastProgress = Math.max(lastProgress, value); o.onProgress?.(lastProgress, detail); };
   const bounded = <T>(key: AnimatedBudgetStage, label: string, run: (signal?: AbortSignal) => Promise<T>) => runWithAnimatedStageDeadline({label, timeoutMs: getBudget(key).timeoutMs, signal, run});
   const boundedOutput = (key: AnimatedBudgetStage, label: string, output: string) => checkAnimatedStageOutput(label, output, getBudget(key).maxOutputBytes);
+  let responseIndex = 0;
   const sendRaw = (label: string, prompt: string, opSignal?: AbortSignal, stage?: AnimatedBudgetStage) => {
     const request = generationRequestPrompt(label, prompt);
     if (stage === 'baseArtwork' || stage === 'motion') o.onPromptRequest?.(stage, request);
-    return provider.generateText({ model, prompt: request, signal: opSignal, tools: '' });
+    const operation = async () => {
+      const output = await provider.generateText({ model, prompt: request, signal: opSignal, tools: '' });
+      opSignal?.throwIfAborted();
+      return stage ? boundedOutput(stage, label, output) : output;
+    };
+    return o.checkpoint ? o.checkpoint(`llm:${++responseIndex}:${stage ?? 'sourceReview'}`, { provider: provider.id, model: model ?? null, prompt: request }, operation) : operation();
   };
   async function send(key: AnimatedBudgetStage, label: string, prompt: string): Promise<string> {
     try {

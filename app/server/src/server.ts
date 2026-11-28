@@ -11,7 +11,7 @@ import { codexProvider } from './providers/llm/codex.ts';
 import { ollamaProvider } from './providers/llm/ollama.ts';
 import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
-import { readLLMSettings, writeLLMSettings } from './llm-settings.ts';
+import { readLLMSettings } from './llm-settings.ts';
 
 const appRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 // WANDER_ROOT keeps data (projects, db, cache) somewhere other than the source tree, e.g. for demos.
@@ -52,17 +52,6 @@ llm.applySettings({
   selectedModel: settings.selectedModel ?? undefined,
 });
 
-// Free-first default: when no provider is explicitly chosen and Ollama is reachable, prefer it.
-if (!llm.activeIdOrNull() && settings.defaultToFreeFirst) {
-  const ollama = llm.list().find((p) => p.id === 'ollama');
-  if (ollama) {
-    try {
-      const h = await ollama.healthCheck();
-      if (h.ok) llm.setActive('ollama');
-    } catch { /* leave unset; user picks in Settings */ }
-  }
-}
-
 const config = {
   root,
   activeLLMProvider: llm.activeIdOrNull(),
@@ -72,6 +61,7 @@ const config = {
   openaiCompatible: settings.openaiCompatible ?? undefined,
   openrouter: settings.openrouter ?? undefined,
   selectedLLMModel: settings.selectedModel ?? null,
+  videoModels: settings.videoModels ?? undefined,
 };
 
 const app = buildApi(new Engine(openDb(dbPath)), config, llm, process.env.WANDER_ALLOWED_HOST?.trim() || undefined);

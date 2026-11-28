@@ -212,7 +212,7 @@ export class ScriptWriter {
     try {
       const active = this.s.llm.active();
       if (!active) throw new EngineError('PROVIDER_ERROR', 'No AI provider selected. Choose one in Settings → AI Provider before writing a script.');
-      const answer = await this.s.llm.generateText({ prompt: buildScriptPrompt(b), model: this.s.config.selectedLLMModel ?? undefined });
+      const answer = await active.generateText({ prompt: buildScriptPrompt(b), model: this.s.config.selectedLLMModel ?? undefined });
       return this.store(scriptId, b, answer, o.reopen);
     } finally {
       this.writing.delete(scriptId);
