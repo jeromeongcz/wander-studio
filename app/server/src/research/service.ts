@@ -89,6 +89,18 @@ export class ResearchService {
 
   private insertIdeas(batchId: string, projectId: string | null, topics: Topic[], links?: Map<string, LinkResult>) {
     for (const t of topics) {
+      const existing = this.db.prepare('SELECT id,facts_json FROM topic_ideas WHERE batch_id=? AND title=?').get(batchId,t.title) as {id:string;facts_json:string}|undefined;
+      if (existing) {
+        // Replay may refresh link diagnostics; preserve the topic, fact text and human approval/use state.
+        if (links) {
+          const facts = (JSON.parse(existing.facts_json) as Record<string,unknown>[]).map(fact => {
+            const link = links.get(String(fact.source_url));
+            return link ? {...fact,link_status:link.status,link_note:link.note} : fact;
+          });
+          this.db.prepare('UPDATE topic_ideas SET facts_json=? WHERE id=?').run(JSON.stringify(facts),existing.id);
+        }
+        continue;
+      }
       const facts = t.facts.map((f) => {
         const r = links?.get(f.source_url);
         return { ...f, link_status: r?.status ?? 'unchecked', ...(r ? { link_note: r.note } : {}) };
@@ -106,9 +118,9 @@ export class ResearchService {
   /** Queue an automatic research run (a background job). */
   startBatch(projectId: string, o: { count: unknown; focus?: string; notes?: string }) {
     const count = checkCount(o.count);
+    const ai = this.s.pinAI('research');
     const batchId = this.insertBatch(projectId, { ...o, count, source: 'claude-code', state: 'queued' });
-    const job = this.s.jobs.enqueue('research_topics', { projectId, params: { batchId } });
-    this.db.prepare('UPDATE topic_batches SET job_id = ? WHERE id = ?').run(job.id, batchId);
+    const job = this.s.jobs.enqueue('research_topics', { projectId, params: { batchId, ai } });
     return { batch: this.batch(batchId), job };
   }
 
@@ -116,13 +128,14 @@ export class ResearchService {
   startStudioBatch(o: { count: unknown; focus?: string; notes?: string; category?: string }) {
     const count = checkCount(o.count);
     if (this.running.size >= 1) throw new EngineError('BUSY', 'A research run is already going. Wait for it to finish or cancel it.');
+    const ai = this.s.pinAI('research');
     const batchId = this.insertBatch(null, { ...o, count, source: 'claude-code', state: 'queued' });
     const ctl = new AbortController();
     const ctx: JobCtx = {
       signal: ctl.signal,
       progress: (_p: number, message?: string) => { if (message) this.db.prepare('UPDATE topic_batches SET message = ? WHERE id = ?').run(message, batchId); },
       log: () => {},
-      params: { batchId },
+      params: { batchId, ai },
     } as unknown as JobCtx;
     const done = this.run(batchId, ctx).then(() => {}, () => {}).finally(() => this.running.delete(batchId));
     this.running.set(batchId, { ctl, done });
@@ -144,13 +157,9 @@ export class ResearchService {
   /** The job body. Researches in small chunks, then checks every cited link. Cancelling keeps whatever was found. */
   async run(batchId: string, ctx: JobCtx) {
     const b = this.batch(batchId);
+    try {
     this.db.prepare("UPDATE topic_batches SET state = 'running' WHERE id = ?").run(batchId);
-    const active = this.s.llm.active();
-    if (!active) {
-      const msg = 'No AI provider selected. Choose one in Settings → AI Provider before running research.';
-      this.finish(batchId, 'failed', msg);
-      throw new EngineError('PROVIDER_ERROR', msg);
-    }
+    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
     const st = await active.healthCheck();
     if (!st.ok) {
       let msg = st.detail;
@@ -159,7 +168,8 @@ export class ResearchService {
       this.finish(batchId, 'failed', msg);
       throw new EngineError('PROVIDER_ERROR', msg);
     }
-    const existing = this.existingTitles(b.project_id);
+    const initialTitles = () => Promise.resolve(this.existingTitles(b.project_id));
+    const existing = ctx.checkpoint ? await ctx.checkpoint('research:initial-titles', {batchId,category:b.category,focus:b.focus,notes:b.notes,count:b.requested_count}, initialTitles) : await initialTitles();
     const found: Topic[] = [];
     const rejected: { title: string; reason: string }[] = [];
     const attempts = Math.ceil(b.requested_count / TOPICS_PER_RUN) + 1;
@@ -170,7 +180,9 @@ export class ResearchService {
         ctx.progress(Math.min(0.85, found.length / b.requested_count), `Researching topics ${found.length + 1} to ${found.length + want} of ${b.requested_count}. This can take a few minutes.`);
         ctx.log(`Asking ${active.name} for ${want} topic(s)`);
         const avoid = [...existing, ...found.map((t) => t.title)];
-        const text = await this.s.llm.generateText({ prompt: buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid }), tools: 'WebSearch,WebFetch', model: this.s.config.selectedLLMModel ?? undefined, signal: ctx.signal });
+        const prompt = buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid });
+        const request = () => active.generateText({ prompt, tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
+        const text = ctx.checkpoint ? await ctx.checkpoint(`research:response:${i}`, { provider: active.id, model: model ?? null, prompt }, request) : await request();
         try {
           const v = validateTopics(parseModelJson(text), { max: want, avoid });
           found.push(...v.topics);
@@ -194,10 +206,15 @@ export class ResearchService {
     }
     ctx.progress(0.9, 'Checking that each source link exists…');
     const links = await checkLinks(found.flatMap((t) => t.facts.map((f) => f.source_url)), this.s.config.fetchFn);
+    ctx.signal.throwIfAborted();
     this.insertIdeas(batchId, b.project_id, found, links);
     const state = found.length >= b.requested_count ? 'done' : 'partial';
     this.finish(batchId, state, state === 'done' ? `Found ${found.length} topics.` : `Found ${found.length} of ${b.requested_count} topics.`, rejected);
     return { found: found.length, requested: b.requested_count, rejected: rejected.length };
+    } catch (error) {
+      if (['queued','running'].includes(this.batch(batchId).state)) this.finish(batchId, ctx.signal.aborted ? 'cancelled' : 'failed', (error as Error).message);
+      throw error;
+    }
   }
 
   /** Manual path: paste the JSON answer from any AI. It goes through the same validation and link checks. */

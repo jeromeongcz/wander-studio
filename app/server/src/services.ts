@@ -1,3 +1,6 @@
+import { requireJobResources } from './job-resources.ts';
+import { createHash } from 'node:crypto';
+import { redact } from './redact.ts';
 import { AnimatedSvgStudio } from './animation/service.ts';
 import { Engine, EngineError, canonical } from './engine.ts';
 import type { Artifact } from './engine.ts';
@@ -110,10 +113,31 @@ export class Studio {
     this.cache = new CacheService(this.config);
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers());
+    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => redact(value, [this.config.openaiCompatible?.apiKey ?? '', this.config.openrouter?.apiKey ?? '']), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+  }
+
+  /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */
+  modelForStage(stage: 'research' | 'script' | 'storyboard') {
+    const owner = this.config.videoModelsProvider;
+    const override = owner === undefined || owner === this.llm.activeIdOrNull() ? this.config.videoModels?.[stage] : undefined;
+    return override?.trim() || this.config.selectedLLMModel?.trim() || undefined;
+  }
+
+  pinAI(stage?: 'research' | 'script' | 'storyboard') {
+    const provider = this.llm.active();
+    if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
+    const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
+    const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
+    return { provider: provider.id, model, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+  }
+
+  resolvePinnedAI(snapshot: unknown, stage?: 'research' | 'script' | 'storyboard') {
+    const selection = this.pinAI(stage);
+    if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
+    return { provider: this.llm.active()!, model: selection.model ?? undefined };
   }
 
   estimateScript(sc: ScriptContent): number {
@@ -875,7 +899,16 @@ export class Studio {
     const finalArt = this.engine.list(comp.project_id, { kind: 'final_render', lang_code: comp.lang_code ?? undefined, format: comp.format ?? undefined })[0];
     if (finalArt?.state === 'approved' && !opts.reopen) throw new EngineError('PROTECTED', 'The final render is approved; pass reopen to render again');
     if (this.render.isStale(compId)) throw new EngineError('VALIDATION', 'The timeline is out of date; rebuild it before rendering');
-    const result = await this.render.render(compId, variants, { signal: opts.signal, onProgress: opts.onProgress });
+    const requireCurrent = () => {
+      if (this.engine.get(compId).current_version_id !== comp.current_version_id || this.render.isStale(compId)) {
+        throw new EngineError('STALE', 'The composition changed during this render. Start a new render from the current timeline.');
+      }
+      if (finalArt && this.engine.get(finalArt.id).state === 'approved' && !opts.reopen) {
+        throw new EngineError('PROTECTED', 'The final render is approved; pass reopen to render again');
+      }
+    };
+    const result = await this.render.render(compId, variants, { signal: opts.signal, onProgress: opts.onProgress, beforeStart: requireCurrent });
+    requireCurrent();
     if (finalArt) {
       const prev = (this.engine.getContent(finalArt.id) as { renders?: Record<string, unknown>[] } | null)?.renders ?? [];
       const latest = new Map<string, Record<string, unknown>>(prev.map((r) => [String(r.variant), r]));

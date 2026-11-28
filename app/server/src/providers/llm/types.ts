@@ -40,11 +40,20 @@ export interface LLMStreamResult {
   done: boolean;
 }
 
+export interface LLMTokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
 export interface TextLLMProvider extends BaseLLMProvider {
+  supportsTextTokenLimit?: boolean;
   generateText(args: {
     prompt: string;
     model?: string;
     temperature?: number;
+    maxOutputTokens?: number;
+    onUsage?: (usage: LLMTokenUsage) => void;
     tools?: string;        // Claude-only: comma-separated tool names; '' or omitted = no tools
     signal?: AbortSignal;
     onChunk?: (chunk: string) => void; // streaming callback
@@ -78,6 +87,7 @@ export interface LLMSettings {
   defaultToFreeFirst?: boolean;
   openaiCompatible?: { baseUrl: string; apiKey?: string; model: string };
   openrouter?: { apiKey?: string; model: string; imageModel?: string };
+  videoModelsProvider?: string | null;
   videoModels?: { research?: string; script?: string; storyboard?: string };
   selectedModel?: string | null;
 }

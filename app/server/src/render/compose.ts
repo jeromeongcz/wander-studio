@@ -1,5 +1,4 @@
 // The video graph of the final pass: scene clips joined by their transitions.
-import { parseFormat } from './formats.ts';
 import { coverCrop } from './motion.ts';
 import { boundaryFilters } from './transitions.ts';
 import type { TransitionSpec } from './transitions.ts';
@@ -15,7 +14,7 @@ function subject(tl: Timeline, s: TimelineScene) {
 
 /** Filter chains for inputs 0..n-1 (one per scene clip); `out` is the label of the joined picture. */
 export function videoGraph(tl: Timeline): { filters: string[]; out: string } {
-  const { fps, width, height } = parseFormat(tl.format.id, { fps: tl.format.fps });
+  const { fps, width, height } = tl.format;
   // xfade needs constant-rate inputs. FFmpeg 7 can clear this metadata in setpts, so normalize
   // after resetting timestamps for blends. Keep the established path for all-cut timelines.
   const usesBlend = tl.scenes.slice(1).some(s => s.transition_in.type !== 'cut');

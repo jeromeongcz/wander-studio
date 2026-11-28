@@ -1,3 +1,4 @@
+import { fetchPublic, publicURL } from './public-network.ts';
 import { copyFile, constants, mkdir, stat, unlink } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { isInside } from './platform.ts';
@@ -70,14 +71,7 @@ function rowToAsset(r: any): Asset {
   };
 }
 
-export function isPrivateHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === '::1') return true;
-  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-}
+export { isPrivateHost } from './public-network.ts';
 
 export class AssetService {
   engine: Engine;
@@ -190,34 +184,34 @@ export class AssetService {
   }
 
   private async download(url: string, tmpBase: string): Promise<string> {
-    const f = this.config.fetchFn ?? fetch;
+    const signal = AbortSignal.timeout(this.config.remoteDownloadTimeoutMs ?? 60_000);
     let current = url;
     for (let hop = 0; hop < 4; hop++) {
       let u: URL;
       try {
-        u = new URL(current);
+        u = publicURL(current);
       } catch {
         throw new EngineError('PROVIDER_ERROR', 'Provider returned an invalid download URL');
       }
       if (u.protocol !== 'https:') throw new EngineError('PROVIDER_ERROR', 'Refusing non-HTTPS download');
-      if (isPrivateHost(u.hostname)) throw new EngineError('PROVIDER_ERROR', 'Refusing download from a local or private address');
       let res: Response;
       try {
-        res = await f(current, { redirect: 'manual', headers: { 'user-agent': 'WanderAIDirector/0.1 (local app)' } });
+        res = await fetchPublic(current, { signal, headers: { 'user-agent': 'WanderAIDirector/0.1 (local app)' } }, this.config.fetchFn);
       } catch (e) {
         throw new EngineError('PROVIDER_ERROR', `Download failed: ${(e as Error).message}`);
       }
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+        await res.body?.cancel();
         current = new URL(res.headers.get('location')!, current).toString();
         continue;
       }
-      if (!res.ok || !res.body) throw new EngineError('PROVIDER_ERROR', `Download failed with HTTP ${res.status}`);
+      if (!res.ok || !res.body) { await res.body?.cancel(); throw new EngineError('PROVIDER_ERROR', `Download failed with HTTP ${res.status}`); }
       const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
       const ext = EXT_FOR_MIME[type];
-      if (!ext) throw new EngineError('MEDIA_INVALID', `Remote file is not a supported image (content-type "${type || 'missing'}")`);
+      if (!ext) { await res.body.cancel(); throw new EngineError('MEDIA_INVALID', `Remote file is not a supported image (content-type "${type || 'missing'}")`); }
       const declared = Number(res.headers.get('content-length') ?? 0);
       const cap = this.config.maxRemoteBytes;
-      if (declared > cap) throw new EngineError('MEDIA_INVALID', 'Remote file is too large');
+      if (declared > cap) { await res.body.cancel(); throw new EngineError('MEDIA_INVALID', 'Remote file is too large'); }
       const dest = tmpBase + ext;
       let seen = 0;
       const limiter = new Transform({
@@ -228,7 +222,7 @@ export class AssetService {
         },
       });
       try {
-        await pipeline(Readable.fromWeb(res.body as any), limiter, createWriteStream(dest));
+        await pipeline(Readable.fromWeb(res.body as any), limiter, createWriteStream(dest), { signal });
       } catch (e) {
         await unlink(dest).catch(() => {});
         throw e instanceof EngineError ? e : new EngineError('PROVIDER_ERROR', `Download failed: ${(e as Error).message}`);
