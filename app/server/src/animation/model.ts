@@ -151,7 +151,10 @@ function compileIK(value:unknown,d:Drawing):unknown[] {
       const k=record(key);
       return {time:k.time,target:k.target,ease:k.ease};
     });
-    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake).tracks;
+    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake).tracks.map(track => ({
+      ...track,
+      id: 'ik-v1-' + createHash('sha256').update(track.target + ' ' + track.property).digest('hex').slice(0,22),
+    }));
   });
 }
 
@@ -251,7 +254,8 @@ export function readMotion(input:unknown,d:Drawing):Motion {
   });
   return {duration,tracks};
 }
-export function readRig(input:unknown,d:Drawing,m:Motion):unknown {
+export type Rig = { joints: { id:string; target:string; parent?:string; pivot:[number,number]; min?:number; max?:number }[] };
+export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
   if(input===undefined||input===null)return undefined;
   const {joints}=record(input);
   if(!Array.isArray(joints)||!joints.length||joints.length>64)return bad('Use 1–64 rig joints.');

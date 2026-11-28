@@ -171,7 +171,7 @@ test('ollama: listModels and generateText', async () => {
   assert.equal(body.model, 'qwen2.5:32b');
   assert.equal(body.prompt, 'Draw a scene');
   assert.equal(body.stream, false);
-  assert.equal(body.temperature, 0.5);
+  assert.equal(body.options.temperature, 0.5);
 });
 
 test('ollama: generateText requires a model', async () => {
@@ -196,6 +196,7 @@ test('ollama: generateText surfaces HTTP errors and empty answers', async () => 
 test('openai-compatible: health check and generateText', async () => {
   const calls: unknown[] = [];
   const fetch = fakeFetch({
+    '/models': (req) => { calls.push(req); return Response.json({ data: [] }); },
     '/chat/completions': (req) => { calls.push(req); return new Response(JSON.stringify({ choices: [{ message: { content: 'The answer' } }] })); },
   });
   const p = openAICompatibleProvider({ baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', model: 'qwen-max', fetchFn: fetch });
@@ -286,4 +287,47 @@ test('API: GET /llm/providers/:id/health 404s on unknown provider', async () => 
   const { call } = bootApi({ providers: [{ id: 'claude', name: 'claude' }] });
   const r = await call('GET', '/llm/providers/nope/health');
   assert.equal(r.status, 404);
+});
+
+
+test('cancelled compatible generation never sends a follow-up provider request', async () => {
+  const controller = new AbortController();
+  const requests: string[] = [];
+  const provider = openAICompatibleProvider({
+    baseUrl: 'https://example.test/v1', model: 'fixture',
+    fetchFn: async (url, init) => {
+      requests.push(String(url));
+      controller.abort();
+      init?.signal?.throwIfAborted();
+      return Response.json({});
+    },
+  });
+  await assert.rejects(provider.generateText({ prompt: 'Title', signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(requests, ['https://example.test/v1/chat/completions']);
+});
+
+test('text adapters send output token limits and return provider-reported usage', async () => {
+  const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
+  const reports: unknown[] = [];
+  const openAIResponse = { choices: [{ message: { content: 'answer' } }], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 } };
+  const chatFetch = fakeFetch({ '/chat/completions': (req) => {
+    assert.equal(JSON.parse(String(req.body)).max_tokens, 80);
+    return Response.json(openAIResponse);
+  } });
+  const providers = [
+    openAICompatibleProvider({ baseUrl: 'https://example.test/v1', apiKey: 'fixture', model: 'test', fetchFn: chatFetch }),
+    openRouterProvider({ apiKey: 'fixture', model: 'test', fetchFn: chatFetch }),
+    ollamaProvider(fakeFetch({ '/api/generate': (req) => {
+      assert.equal(JSON.parse(String(req.body)).options.num_predict, 80);
+      return Response.json({ response: 'answer', prompt_eval_count: 9, eval_count: 2 });
+    } })),
+  ];
+  for (const provider of providers) {
+    assert.equal(await provider.generateText({ prompt: 'Title', model: 'test', maxOutputTokens: 80, onUsage: usage => reports.push(usage) }), 'answer');
+  }
+  assert.deepEqual(reports, [
+    { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
+    { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
+    { inputTokens: 9, outputTokens: 2 },
+  ]);
 });

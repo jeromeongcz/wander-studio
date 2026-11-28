@@ -1,4 +1,4 @@
-import { isPrivateHost } from '../assets.ts';
+import { fetchPublic, publicURL } from '../public-network.ts';
 
 export type LinkStatus = 'reachable' | 'unclear' | 'dead' | 'unchecked';
 export interface LinkResult {
@@ -9,20 +9,20 @@ export interface LinkResult {
 const UA = 'WanderAIDirector/0.1 (link check)';
 
 async function checkOne(url: string, fetchFn: typeof fetch): Promise<LinkResult> {
+  const signal = AbortSignal.timeout(8000);
   let current = url;
   for (let hop = 0; hop < 5; hop++) {
     let u: URL;
     try {
-      u = new URL(current);
+      u = publicURL(current);
     } catch {
       return { status: 'dead', note: 'not a valid address' };
     }
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return { status: 'dead', note: 'not a web address' };
     // Addresses come from AI output, so never let one point this machine at its own or a private network.
-    if (isPrivateHost(u.hostname) || u.username || u.password) return { status: 'dead', note: 'points at a private or local address' };
     let res: Response;
     try {
-      res = await fetchFn(current, { method: 'GET', redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,*/*;q=0.5' }, signal: AbortSignal.timeout(8000) });
+      res = await fetchPublic(current, { headers: { 'user-agent': UA, accept: 'text/html,*/*;q=0.5' }, signal }, fetchFn);
     } catch (e) {
       const code = (e as { cause?: { code?: string } }).cause?.code;
       if (code === 'ENOTFOUND' || code === 'ERR_INVALID_URL') return { status: 'dead', note: 'domain not found' };
