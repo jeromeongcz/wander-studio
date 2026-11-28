@@ -81,10 +81,10 @@ export class LLMProviderRegistry {
   applySettings(settings: Partial<LLMSettings>): string | null {
     this.defaults = { ...this.defaults, ...settings };
     if (settings.activeProvider !== undefined) {
-      try { this.setActive(settings.activeProvider); } catch { /* unknown provider in saved settings; leave unset */ }
+      try { this.setActive(settings.activeProvider); } catch { this.activeId = null; }
     }
     if (settings.fallbackProvider !== undefined) {
-      try { this.setFallback(settings.fallbackProvider); } catch { /* unknown fallback; ignore */ }
+      try { this.setFallback(settings.fallbackProvider); } catch { this.fallbackId = null; }
     }
     return this.activeId;
   }

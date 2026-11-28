@@ -151,6 +151,7 @@ export class ResearchService {
       this.finish(batchId, 'failed', msg);
       throw new EngineError('PROVIDER_ERROR', msg);
     }
+    const model = this.s.config.selectedLLMModel ?? undefined;
     const st = await active.healthCheck();
     if (!st.ok) {
       let msg = st.detail;
@@ -170,7 +171,7 @@ export class ResearchService {
         ctx.progress(Math.min(0.85, found.length / b.requested_count), `Researching topics ${found.length + 1} to ${found.length + want} of ${b.requested_count}. This can take a few minutes.`);
         ctx.log(`Asking ${active.name} for ${want} topic(s)`);
         const avoid = [...existing, ...found.map((t) => t.title)];
-        const text = await this.s.llm.generateText({ prompt: buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid }), tools: 'WebSearch,WebFetch', model: this.s.config.selectedLLMModel ?? undefined, signal: ctx.signal });
+        const text = await active.generateText({ prompt: buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid }), tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
         try {
           const v = validateTopics(parseModelJson(text), { max: want, avoid });
           found.push(...v.topics);

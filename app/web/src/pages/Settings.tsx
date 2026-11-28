@@ -180,7 +180,7 @@ export function SettingsPage() {
   const [videoModels, setVideoModels] = useState({ research: '', script: '', storyboard: '' });
   const [videoModelsInput, setVideoModelsInput] = useState({ research: '', script: '', storyboard: '' });
 
-  // Load saved provider config so fields (API keys, hosts, model) survive a refresh
+  // Restore hosts/models and credential presence; saved secrets stay on the server.
   useEffect(() => {
     let cancelled = false;
     api.get<any>('/llm/config').then((c) => {
@@ -188,14 +188,14 @@ export function SettingsPage() {
       if (c.ollamaHost) setOllamaHostInput(c.ollamaHost);
       if (c.openaiCompatible) {
         setApiBaseUrlInput(c.openaiCompatible.baseUrl || '');
-        setApiKeyInput(c.openaiCompatible.apiKey || '');
+        setApiKeyInput('');
         setApiModelInput(c.openaiCompatible.model || '');
       }
       if (c.openrouter) {
-        setOpenRouterApiKey(c.openrouter.apiKey || '');
+        setOpenRouterApiKey('');
         setOpenRouterModelInput(c.openrouter.model || c.selectedModel || '');
         setOpenRouterImageModelInput(c.openrouter.imageModel || '');
-        if (c.openrouter.apiKey) setOpenRouterKeySaved(true);
+        if (c.openrouter.hasApiKey) setOpenRouterKeySaved(true);
       }
       if (c.videoModels) {
         setVideoModels(c.videoModels);
@@ -316,7 +316,7 @@ export function SettingsPage() {
   };
 
   const selectOpenRouterModel = async (modelId: string) => {
-    if (!openRouterApiKey.trim()) {
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) {
       push('error', 'Please enter your OpenRouter API key first');
       return;
     }
