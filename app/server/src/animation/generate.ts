@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { SaxesParser } from 'saxes';
 import { drawingTarget, parseArtwork as parseSafeDrawing } from './model.ts';
 import { EngineError } from '../engine.ts';
-import type { TextLLMProvider } from '../providers/llm/types.ts';
+import type { LLMTokenUsage, TextLLMProvider } from '../providers/llm/types.ts';
 import { checkAnimatedStageOutput, readAnimatedGenerationControls, readTimedMouthCues, runWithAnimatedStageDeadline, type AnimatedBudgetStage, type AnimatedGenerationControls, type AnimatedOptionalStage } from './generation-controls.ts';
 import { ANIMATED_SVG_ARTWORK_RULES, buildAnimatedMotionPrompt, buildAnimationPreparationPrompt, buildBaseArtworkPrompt, buildRenderedReviewPrompt, buildTargetedArtworkRefinementPrompt, buildTargetedMotionRefinementPrompt, generationRequestPrompt, type TimedMouthCue } from './prompt-directives.ts';
 export { readAnimatedGenerationControls, readTimedMouthCues, runBoundedAnimatedStage } from './generation-controls.ts';
@@ -65,7 +65,7 @@ export interface AnimatedCandidate { svg: string; animation: unknown; rig?: unkn
 export interface GenerationPass { name: string; status: 'complete' | 'skipped' | 'preserved' | 'failed'; note?: string }
 export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls {
   /** The caller resolves (and pins) this provider from the existing registry. Never re-resolve or fall back mid-job. */
-  provider: Pick<TextLLMProvider, 'id' | 'generateText'>;
+  provider: Pick<TextLLMProvider, 'id' | 'generateText' | 'supportsTextTokenLimit'>;
   model?: string;
   scene: { id?: string; visualDescription: string; duration: number; width: number; height: number; context?: string };
   /** Only use host-provided, verified, scene-local timing, never AI-estimated speech alignment. */
@@ -82,6 +82,8 @@ export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls
   motionOnly?: { svg: string; scene?: unknown; rig?: unknown };
   /** Scope the model to already named selected layers and merge only validated track changes. */
   refineMotion?: { svg: string; animation: unknown; rig?: unknown; scene?: unknown; notes: string; targetLayerIds: string[] };
+  onTokenUsage?: (stage: string, usage: LLMTokenUsage) => void;
+  checkpoint?: (stage: string, input: unknown, operation: () => Promise<string>) => Promise<string>;
   signal?: AbortSignal;
   onProgress?: (value: number, message: string) => void;
   /** Capture the exact base artwork or motion request, including all completed prerequisite stages. */
@@ -431,6 +433,10 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   const s = o.settings ?? {};
   const settings = readAnimatedGenerationControls(s), overrides = readAnimatedGenerationControls(o);
   const stages = { ...settings.stages, ...overrides.stages };
+  const maxOutputTokens = overrides.textOutputTokenLimit ?? settings.textOutputTokenLimit;
+  if (maxOutputTokens !== undefined && !provider.supportsTextTokenLimit) {
+    throw new EngineError('VALIDATION', 'The selected provider adapter cannot apply the configured text token limit. Clear the limit or explicitly select a supported provider.');
+  }
   const getBudget = (stage: AnimatedBudgetStage) => ({ ...settings.stageBudgets?.[stage], ...overrides.stageBudgets?.[stage] });
   const maxRevisions = overrides.maxRevisions ?? settings.maxRevisions ?? 1;
   const reviewFallback = overrides.reviewFallback ?? settings.reviewFallback ?? 'source-only';
@@ -447,17 +453,27 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   };
   const optionalFailure = (name: string, error: unknown, note: string) => {
     checkCancel();
-    if ((error as {code?: unknown})?.code === 'CANCELLED') throw error;
+    if (['CANCELLED', 'CHECKPOINT_INVALID', 'STALE_CHECKPOINT'].includes(String((error as {code?: unknown})?.code))) throw error;
     record(name, 'failed', note);
   };
   let lastProgress = 0;
   const step = (value: number, detail: string) => { checkCancel(); lastProgress = Math.max(lastProgress, value); o.onProgress?.(lastProgress, detail); };
   const bounded = <T>(key: AnimatedBudgetStage, label: string, run: (signal?: AbortSignal) => Promise<T>) => runWithAnimatedStageDeadline({label, timeoutMs: getBudget(key).timeoutMs, signal, run});
   const boundedOutput = (key: AnimatedBudgetStage, label: string, output: string) => checkAnimatedStageOutput(label, output, getBudget(key).maxOutputBytes);
+  let responseIndex = 0;
   const sendRaw = (label: string, prompt: string, opSignal?: AbortSignal, stage?: AnimatedBudgetStage) => {
     const request = generationRequestPrompt(label, prompt);
     if (stage === 'baseArtwork' || stage === 'motion') o.onPromptRequest?.(stage, request);
-    return provider.generateText({ model, prompt: request, signal: opSignal, tools: '' });
+    const operation = async () => {
+      const output = await provider.generateText({
+        model, prompt: request, signal: opSignal, tools: '',
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        ...(o.onTokenUsage ? { onUsage: (usage: LLMTokenUsage) => o.onTokenUsage?.(label, usage) } : {}),
+      });
+      opSignal?.throwIfAborted();
+      return stage ? boundedOutput(stage, label, output) : output;
+    };
+    return o.checkpoint ? o.checkpoint(`llm:${++responseIndex}:${stage ?? 'sourceReview'}`, { provider: provider.id, model: model ?? null, prompt: request, maxOutputTokens }, operation) : operation();
   };
   async function send(key: AnimatedBudgetStage, label: string, prompt: string): Promise<string> {
     try {

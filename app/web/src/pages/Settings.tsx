@@ -16,7 +16,11 @@ interface JobSummary {
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   created_at: string;
-  error: { message: string } | null;
+  error: { message: string; recovery?: string } | null;
+  waiting_for_exit?: boolean;
+  log?: { msg: string }[];
+  superseded_by?: string | null;
+  checkpoints?: {stage:string;state:string}[];
 }
 
 /** A small catalogue of popular Ollama models to pick from when downloading. Sizes are approximate. */
@@ -177,10 +181,9 @@ export function SettingsPage() {
   const [openRouterKeySaved, setOpenRouterKeySaved] = useState(false);
 
   // Video production models (Research, Script, Storyboard) - for Claude/OpenRouter
-  const [videoModels, setVideoModels] = useState({ research: '', script: '', storyboard: '' });
   const [videoModelsInput, setVideoModelsInput] = useState({ research: '', script: '', storyboard: '' });
 
-  // Load saved provider config so fields (API keys, hosts, model) survive a refresh
+  // Restore hosts/models and credential presence; saved secrets stay on the server.
   useEffect(() => {
     let cancelled = false;
     api.get<any>('/llm/config').then((c) => {
@@ -188,23 +191,21 @@ export function SettingsPage() {
       if (c.ollamaHost) setOllamaHostInput(c.ollamaHost);
       if (c.openaiCompatible) {
         setApiBaseUrlInput(c.openaiCompatible.baseUrl || '');
-        setApiKeyInput(c.openaiCompatible.apiKey || '');
+        setApiKeyInput('');
         setApiModelInput(c.openaiCompatible.model || '');
       }
       if (c.openrouter) {
-        setOpenRouterApiKey(c.openrouter.apiKey || '');
+        setOpenRouterApiKey('');
         setOpenRouterModelInput(c.openrouter.model || c.selectedModel || '');
         setOpenRouterImageModelInput(c.openrouter.imageModel || '');
-        if (c.openrouter.apiKey) setOpenRouterKeySaved(true);
+        setOpenRouterKeySaved(Boolean(c.openrouter.hasApiKey));
       }
-      if (c.videoModels) {
-        setVideoModels(c.videoModels);
-        setVideoModelsInput(c.videoModels);
-      }
+      const models = { research: '', script: '', storyboard: '', ...c.videoModels };
+      setVideoModelsInput(models);
       if (c.selectedModel) setSelectedModel(c.selectedModel);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, []);
+  }, [activeLLM.data?.active]);
 
   const loadOpenRouterModels = async () => {
     try {
@@ -215,8 +216,8 @@ export function SettingsPage() {
 
   // Auto-load the fetched OpenRouter models once the saved key is available (so they survive a refresh)
   useEffect(() => {
-    if (openRouterApiKey.trim() && openRouterModels.length === 0) loadOpenRouterModels();
-  }, [openRouterApiKey]);
+    if (openRouterKeySaved && openRouterModels.length === 0) loadOpenRouterModels();
+  }, [openRouterKeySaved]);
 
   const loadOpenRouterImageModels = async () => {
     try {
@@ -227,13 +228,13 @@ export function SettingsPage() {
 
   // Auto-load the fetched OpenRouter image models once the saved key is available
   useEffect(() => {
-    if (openRouterApiKey.trim() && openRouterImageModels.length === 0) loadOpenRouterImageModels();
-  }, [openRouterApiKey]);
+    if (openRouterKeySaved && openRouterImageModels.length === 0) loadOpenRouterImageModels();
+  }, [openRouterKeySaved]);
 
   // Persist the chosen OpenRouter model so it is still selected after a refresh
   const persistOpenRouterModel = async (modelId: string) => {
     setOpenRouterModelInput(modelId);
-    if (!openRouterApiKey.trim()) return;
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) return;
     try {
       await api.put('/llm/config', { openrouter: { apiKey: openRouterApiKey.trim(), model: modelId } });
       await activeLLM.reload();
@@ -243,7 +244,7 @@ export function SettingsPage() {
 
   const persistOpenRouterImageModel = async (modelId: string) => {
     setOpenRouterImageModelInput(modelId);
-    if (!openRouterApiKey.trim()) return;
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) return;
     try {
       await api.put('/llm/config', { openrouter: { apiKey: openRouterApiKey.trim(), imageModel: modelId } });
       await activeLLM.reload();
@@ -252,7 +253,6 @@ export function SettingsPage() {
   };
 
   const persistVideoModels = async () => {
-    if (!videoModelsInput.research && !videoModelsInput.script && !videoModelsInput.storyboard) return;
     try {
       await api.put('/llm/config', { videoModels: videoModelsInput });
       await activeLLM.reload();
@@ -316,7 +316,7 @@ export function SettingsPage() {
   };
 
   const selectOpenRouterModel = async (modelId: string) => {
-    if (!openRouterApiKey.trim()) {
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) {
       push('error', 'Please enter your OpenRouter API key first');
       return;
     }
@@ -337,13 +337,13 @@ export function SettingsPage() {
     }
   };
 
-  const selectable = (jobs.data ?? []).filter((j) => j.state !== 'queued' && j.state !== 'running');
+  const selectable = (jobs.data ?? []).filter((j) => j.state !== 'queued' && j.state !== 'running' && !j.waiting_for_exit);
   const allSel = selectable.length > 0 && selectable.every((j) => sel.includes(j.id));
   const toggleAll = () => setSel(allSel ? [] : selectable.map((j) => j.id));
   const toggle = (id: string) => setSel(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]);
   const deleteSelected = async () => {
     if (!sel.length) return;
-    if (!confirm(`Delete ${sel.length} job${sel.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
+    if (!confirm(`Delete ${sel.length} job${sel.length === 1 ? '' : 's'}? Their saved recovery stages will also be removed. This cannot be undone.`)) return;
     for (const id of sel) await api.del(`/jobs/${id}`);
     setSel([]);
     jobs.reload();
@@ -643,7 +643,8 @@ export function SettingsPage() {
                 {/* OpenRouter detailed card */}
                 {(() => {
                   const activeOR = isActive('openrouter');
-                  const hasKey = !!openRouterApiKey.trim();
+                  const hasNewKey = !!openRouterApiKey.trim();
+                  const hasKey = openRouterKeySaved || hasNewKey;
                   const currentModel = activeLLM.data?.active === 'openrouter' ? activeLLM.data?.selectedModel : null;
                   return (
                     <Card className={`provider-card${activeOR ? ' provider-card-active' : ''}`}>
@@ -718,12 +719,12 @@ export function SettingsPage() {
                                 Clear selection
                               </Btn>
                             )}
-                            {!openRouterKeySaved && hasKey && (
+                            {!openRouterKeySaved && hasNewKey && (
                               <Btn small onClick={saveOpenRouterConfig} disabled={savingOpenRouter || !hasKey}>
                                 {savingOpenRouter ? 'Saving…' : 'Save key'}
                               </Btn>
                             )}
-                            {openRouterKeySaved && hasKey && (
+                            {openRouterKeySaved && hasNewKey && (
                               <Btn small kind="ghost" onClick={updateOpenRouterKey} disabled={savingOpenRouter || !hasKey}>
                                 {savingOpenRouter ? 'Updating…' : 'Update key'}
                               </Btn>
@@ -778,42 +779,18 @@ export function SettingsPage() {
                 })()}
               </div>
 
-              {/* Video Production Models card — shown only when active provider is Claude or OpenRouter */}
-              {(activeLLM.data?.active === 'claude' || activeLLM.data?.active === 'openrouter') && (
+              {activeLLM.data?.active && (
                 <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
                   <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
                     <strong style={{ fontSize: 15 }}>Video Production Models</strong>
                     <span className="muted small">Per-stage model overrides for Research, Script, and Storyboard generation</span>
                   </div>
                   <div className="form" style={{ marginTop: 8 }}>
-                    <Field label="Research model">
-                      <select value={videoModelsInput.research} onChange={(e) => setVideoModelsInput({ ...videoModelsInput, research: e.target.value })} disabled={switching !== null}>
-                        <option value="">Default (provider's active model)</option>
-                        <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet</option>
-                        <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku</option>
-                        <option value="gpt-4o">GPT-4o</option>
-                        <option value="gpt-4o-mini">GPT-4o Mini</option>
-                      </select>
-                      <span className="muted small">Used for topic research, fact-gathering, and content analysis</span>
-                    </Field>
-                    <Field label="Script model" hint="Used for script writing, dialogue, and narrative structure">
-                      <select value={videoModelsInput.script} onChange={(e) => setVideoModelsInput({ ...videoModelsInput, script: e.target.value })} disabled={switching !== null}>
-                        <option value="">Default (provider's active model)</option>
-                        <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet</option>
-                        <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku</option>
-                        <option value="gpt-4o">GPT-4o</option>
-                        <option value="gpt-4o-mini">GPT-4o Mini</option>
-                      </select>
-                    </Field>
-                    <Field label="Storyboard model" hint="Used for scene descriptions, shot lists, and visual planning">
-                      <select value={videoModelsInput.storyboard} onChange={(e) => setVideoModelsInput({ ...videoModelsInput, storyboard: e.target.value })} disabled={switching !== null}>
-                        <option value="">Default (provider's active model)</option>
-                        <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet</option>
-                        <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku</option>
-                        <option value="gpt-4o">GPT-4o</option>
-                        <option value="gpt-4o-mini">GPT-4o Mini</option>
-                      </select>
-                    </Field>
+                    {([['research', 'Research model'], ['script', 'Script model'], ['storyboard', 'Storyboard and artwork model']] as const).map(([stage, label]) => (
+                      <Field key={stage} label={label} hint="Use the model ID from the active provider. Leave blank to use its selected model.">
+                        <input value={videoModelsInput[stage]} onChange={(e) => setVideoModelsInput({ ...videoModelsInput, [stage]: e.target.value })} disabled={switching !== null} />
+                      </Field>
+                    ))}
                     <div className="row gap" style={{ marginTop: 8 }}>
                       <Btn small kind="primary" disabled={switching !== null} onClick={persistVideoModels}>
                         {switching !== null ? 'Saving…' : 'Save video models'}
@@ -931,12 +908,13 @@ export function SettingsPage() {
             {jobs.data && jobs.data.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {jobs.data.map((j) => {
+                  const usage = j.log?.filter(entry => entry.msg.startsWith('Token usage · ')) ?? [];
                   const createdAt = new Date(j.created_at);
                   return (
                     <Card key={j.id} title="" className="card-padded">
                       <div className="row gap wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
                         <div className="row gap wrap" style={{ gap: 12, alignItems: 'center' }}>
-                          <input type="checkbox" checked={sel.includes(j.id)} onChange={() => toggle(j.id)} />
+                          <input type="checkbox" checked={sel.includes(j.id)} disabled={j.state === 'queued' || j.state === 'running' || j.waiting_for_exit} onChange={() => toggle(j.id)} />
                           <strong>{j.kind.replace(/_/g, ' ')}</strong>
                           <span className="muted small">{j.id.slice(0, 12)}…</span>
                           <Pill tone={j.state === 'succeeded' ? 'good' : j.state === 'failed' ? 'bad' : j.state === 'running' ? 'warn' : 'neutral'}>{j.state}</Pill>
@@ -945,6 +923,23 @@ export function SettingsPage() {
                           ) : <span className="muted small">Date unavailable</span>}
                         </div>
                         {j.state === 'failed' && j.error?.message && <span className="muted small">{j.error.message}</span>}
+                        {j.waiting_for_exit && <p className="notice warn">Waiting for the active operation to exit. The next heavy job will wait.</p>}
+                        {usage.length > 0 && <details><summary>Reported token usage</summary><ul>{usage.map((entry, i) => <li key={i}>{entry.msg.slice('Token usage · '.length)}</li>)}</ul></details>}
+                        {j.error?.recovery && <p className="muted small">{j.error.recovery}</p>}
+                        <div className="row gap wrap">
+                          {(j.state === 'queued' || j.state === 'running') && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/cancel`); jobs.reload(); }}>Cancel</Btn>}
+                          {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>Resume saved stages</Btn>}
+                          {j.kind === 'animated_svg_generate' && ['failed', 'cancelled'].includes(j.state) && <span className="hint">Resume from this scene in Storyboard to confirm the provider and references.</span>}
+                        </div>
+                        {!!j.checkpoints?.length && <details><summary>{j.checkpoints.filter((s: any) => s.state === 'complete').length} saved stage(s)</summary>
+                          {j.checkpoints.map((s: any) => <div key={s.stage} className="row gap wrap"><code>{s.stage}</code><span>{s.state}</span>
+                            {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => {
+                              if (!confirm('Repair this stage and all following stages? Earlier saved stages will be kept.')) return;
+                              await api.post(`/jobs/${j.id}/retry`, {fromStage:s.stage}); jobs.reload();
+                            }}>Repair from here</Btn>}
+                          </div>)}
+                        </details>}
+
                       </div>
                     </Card>
                   );

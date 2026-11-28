@@ -173,7 +173,8 @@ test('Storyboard serves a PNG, queues a verified fallback MP4, preserves it on s
     };
     const exported = await render();
     assert.equal(exported.state, 'succeeded', JSON.stringify(exported));
-    assert.deepEqual(exported.result?.video, { width: 360, height: 640, fps: 15, backend: 'librsvg', frames: 3, durationSeconds: 0.2 });
+    assert.ok(['resvg', 'librsvg'].includes(exported.result?.video?.backend ?? ''));
+    assert.deepEqual({ ...exported.result?.video, backend: undefined }, { width: 360, height: 640, fps: 15, backend: undefined, frames: 3, durationSeconds: 0.2 });
     const firstVideo = await app.inject({ method: 'GET', url: `${route}/video?revision=${revision}` });
     assert.equal(firstVideo.statusCode, 200);
     assert.equal(firstVideo.headers['content-type'], 'video/mp4');

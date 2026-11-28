@@ -34,7 +34,7 @@ const OWN = { type: 'own', commercial_use: 'yes' };
 function boot(fetchFn?: typeof fetch) {
   const root = mkdtempSync(join(tmpdir(), 'wander-root-'));
   const engine = new Engine(openDb());
-  const app = buildApi(engine, { root, fetchFn, maxRemoteBytes: 1024 * 1024 });
+  const app = buildApi(engine, { root, fetchFn, maxRemoteBytes: 1024 * 1024, remoteDownloadTimeoutMs: 500 });
   const call = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => {
     const r = await app.inject({ method, url, payload: payload as any });
     let json: any = null;
@@ -308,7 +308,7 @@ test('openverse license mapping covers CC0, PDM, BY, NC and ND codes', () => {
 });
 
 const RESULT_ID = '5137e260-7d40-4c67-a4d3-e6364777b58f';
-function mockFetch(opts: { imageType?: string; imageBytes?: Buffer; downloadUrl?: string; redirectTo?: string; calls?: string[] } = {}): typeof fetch {
+function mockFetch(opts: { imageType?: string; imageBytes?: Buffer; downloadUrl?: string; redirectTo?: string; calls?: string[]; stalledBody?: boolean } = {}): typeof fetch {
   const png = opts.imageBytes ?? readFileSync(files.png);
   return (async (input: any) => {
     const url = String(input);
@@ -317,6 +317,7 @@ function mockFetch(opts: { imageType?: string; imageBytes?: Buffer; downloadUrl?
     if (url.startsWith('https://api.openverse.org/v1/images/?')) return new Response(JSON.stringify({ results: [result] }), { status: 200 });
     if (url.startsWith(`https://api.openverse.org/v1/images/${RESULT_ID}/`)) return new Response(JSON.stringify(result), { status: 200 });
     if (opts.redirectTo && url === 'https://img.example.test/a.jpg') return new Response(null, { status: 302, headers: { location: opts.redirectTo } });
+    if (opts.stalledBody) return new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(png)); } }), { status: 200, headers: { 'content-type': 'image/png' } });
     return new Response(new Uint8Array(png), { status: 200, headers: { 'content-type': opts.imageType ?? 'image/png', 'content-length': String(png.length) } });
   }) as typeof fetch;
 }
@@ -370,6 +371,7 @@ test('remote import refuses unsafe or wrong downloads and leaves nothing behind'
   assert.equal((await run({ downloadUrl: 'https://192.168.1.5/a.jpg' })).status, 502);
   assert.equal((await run({ downloadUrl: 'https://localhost/a.jpg' })).status, 502);
   assert.equal((await run({ redirectTo: 'https://10.0.0.1/secret.png' })).status, 502); // redirect into private network
+  assert.equal((await run({ stalledBody: true })).status, 502); // deadline covers a body that never finishes
   assert.equal((await run({ imageType: 'text/html' })).status, 422);
   assert.equal((await run({ imageBytes: Buffer.alloc(2 * 1024 * 1024, 1) })).status, 422); // over the 1MB test cap
   assert.equal((await run({ imageBytes: Buffer.from('definitely not a png') })).status, 422); // header check

@@ -1,3 +1,4 @@
+import { redact, publicProviderConfig } from './redact.ts';
 import Fastify from 'fastify';
 import { createReadStream } from 'node:fs';
 import { isInside } from './platform.ts';
@@ -46,6 +47,9 @@ const STATUS: Record<string, number> = {
   RENDER_VERIFY: 500,
   DUPLICATE_PROJECT: 409,
   PREFLIGHT: 503,
+  RESOURCE_LIMIT: 503,
+  STALE_CHECKPOINT: 409,
+  CHECKPOINT_INVALID: 409,
   CANCELLED: 409,
   BUSY: 409,
   BATCH_PARTIAL: 500,
@@ -90,6 +94,11 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     }
   });
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: 512 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+
+  app.addHook('onSend', async (_req, reply, payload) => {
+    if (typeof payload !== 'string' || !String(reply.getHeader('content-type') ?? '').includes('application/json')) return payload;
+    return JSON.stringify(redact(JSON.parse(payload), [config.openaiCompatible?.apiKey ?? '', config.openrouter?.apiKey ?? '']));
+  });
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof EngineError) {
@@ -456,7 +465,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
       await p.pullModel({ model, onProgress: (pr) => send({ type: 'progress', ...pr }) });
       send({ type: 'done', model });
     } catch (e) {
-      send({ type: 'error', message: (e as Error).message });
+      send({ type: 'error', message: redact((e as Error).message, [config.openaiCompatible?.apiKey ?? '', config.openrouter?.apiKey ?? '']) });
     }
     reply.raw.end();
   });
@@ -518,16 +527,24 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     if (b.selectedModel !== undefined) settings.selectedModel = b.selectedModel;
     if (b.defaultToFreeFirst !== undefined) settings.defaultToFreeFirst = b.defaultToFreeFirst;
 
-    llm.applySettings(settings);
-    if (settings.selectedModel !== undefined) { config.selectedLLMModel = settings.selectedModel; studio.config.selectedLLMModel = settings.selectedModel; }
-    await writeLLMSettings({
-      activeProvider: llm.activeIdOrNull(),
-      fallbackProvider: llm.fallbackIdOrNull(),
-      defaultToFreeFirst: settings.defaultToFreeFirst ?? config.defaultToFreeFirst ?? false,
-      selectedModel: config.selectedLLMModel ?? null,
-      ollamaHost: config.ollamaHost,
-      openaiCompatible: config.openaiCompatible,
-      openrouter: config.openrouter,
+    if (settings.activeProvider) llm.text(settings.activeProvider);
+    if (settings.fallbackProvider) llm.text(settings.fallbackProvider);
+    await writeLLMSettings(() => {
+      if (settings.activeProvider && settings.activeProvider !== llm.activeIdOrNull() && settings.selectedModel === undefined) {
+        settings.selectedModel = null;
+      }
+      if (config.videoModels && config.videoModelsProvider !== undefined) settings.videoModelsProvider = config.videoModelsProvider;
+      return settings;
+    }, (saved) => {
+      llm.applySettings(saved);
+      if (saved.selectedModel !== undefined) {
+        config.selectedLLMModel = saved.selectedModel;
+        studio.config.selectedLLMModel = saved.selectedModel;
+      }
+      if (saved.defaultToFreeFirst !== undefined) {
+        config.defaultToFreeFirst = saved.defaultToFreeFirst;
+        studio.config.defaultToFreeFirst = saved.defaultToFreeFirst;
+      }
     });
     return {
       active: llm.activeIdOrNull(),
@@ -536,76 +553,72 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
       selectedModel: settings.selectedModel ?? config.selectedLLMModel ?? undefined,
     };
   });
+  const publicConfig = () => ({
+    ollamaHost: config.ollamaHost,
+    openaiCompatible: publicProviderConfig(config.openaiCompatible),
+    openrouter: publicProviderConfig(config.openrouter),
+    videoModels: config.videoModelsProvider === undefined || config.videoModelsProvider === llm?.activeIdOrNull() ? config.videoModels : undefined,
+    selectedModel: config.selectedLLMModel ?? null,
+  });
   app.put('/llm/config', async (req) => {
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');
     const b = body(req);
-    const settings: Partial<LLMSettings> = {};
-    if (b.ollamaHost !== undefined) {
-      if (typeof b.ollamaHost !== 'string') throw new EngineError('VALIDATION', 'ollamaHost must be a string');
-      settings.ollamaHost = b.ollamaHost;
-      llm.replace('ollama', ollamaProvider(fetch, b.ollamaHost));
-    }
-    if (b.openaiCompatible !== undefined) {
-      const oc = b.openaiCompatible;
-      if (typeof oc.baseUrl !== 'string' || !oc.baseUrl.trim()) throw new EngineError('VALIDATION', 'openaiCompatible.baseUrl is required');
-      settings.openaiCompatible = { baseUrl: oc.baseUrl.trim(), apiKey: oc.apiKey ?? undefined, model: oc.model ?? '' };
-      llm.replace('openai-compatible', openAICompatibleProvider({
-        baseUrl: settings.openaiCompatible.baseUrl,
-        apiKey: settings.openaiCompatible.apiKey,
-        model: settings.openaiCompatible.model,
-        fetchFn: fetch,
-      }));
-    }
-    if (b.openrouter !== undefined) {
-          const or = b.openrouter;
-          if (or.apiKey !== undefined && typeof or.apiKey !== 'string') throw new EngineError('VALIDATION', 'openrouter.apiKey must be a string');
-          if (or.model !== undefined && typeof or.model !== 'string') throw new EngineError('VALIDATION', 'openrouter.model must be a string');
-          if (or.imageModel !== undefined && typeof or.imageModel !== 'string') throw new EngineError('VALIDATION', 'openrouter.imageModel must be a string');
-          const prev = config.openrouter;
-          const apiKey = or.apiKey !== undefined && or.apiKey !== '' ? or.apiKey : prev?.apiKey;
-          const model = or.model !== undefined ? or.model : (prev?.model ?? '');
-          const imageModel = or.imageModel !== undefined ? or.imageModel : (prev?.imageModel ?? '');
-          settings.openrouter = { apiKey, model, imageModel };
-          config.openrouter = settings.openrouter;
-          llm.replace('openrouter', openRouterProvider({
-            apiKey: settings.openrouter.apiKey,
-            model: settings.openrouter.model,
-            fetchFn: fetch,
-          }));
+    await writeLLMSettings(() => {
+      const settings: Partial<LLMSettings> = {};
+      const record = (v: unknown, label: string): Record<string, any> => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new EngineError('VALIDATION', `${label} must be an object`);
+        return v as Record<string, any>;
+      };
+      const endpoint = (v: unknown): string => {
+        if (typeof v !== 'string') throw new EngineError('VALIDATION', 'Endpoint must be a web address');
+        let u: URL;
+        try { u = new URL(v); } catch { throw new EngineError('VALIDATION', 'Invalid endpoint URL'); }
+        if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw new EngineError('VALIDATION', 'Endpoint must use HTTP or HTTPS without embedded credentials');
+        // Local AI servers are explicitly user-configured and may use loopback/private addresses.
+        return v.trim();
+      };
+      if (b.ollamaHost !== undefined) settings.ollamaHost = endpoint(b.ollamaHost);
+      if (b.openaiCompatible !== undefined) {
+        const oc = record(b.openaiCompatible, 'openaiCompatible');
+        if (oc.apiKey !== undefined && typeof oc.apiKey !== 'string') throw new EngineError('VALIDATION', 'apiKey must be a string');
+        if (oc.model !== undefined && typeof oc.model !== 'string') throw new EngineError('VALIDATION', 'model must be a string');
+        const baseUrl = endpoint(oc.baseUrl);
+        const previous = config.openaiCompatible;
+        const sameOrigin = previous && URL.canParse(previous.baseUrl) && new URL(previous.baseUrl).origin === new URL(baseUrl).origin;
+        settings.openaiCompatible = {
+          baseUrl,
+          apiKey: oc.apiKey?.trim() || (sameOrigin ? previous.apiKey : undefined),
+          model: oc.model ?? previous?.model ?? '',
+        };
+      }
+      if (b.openrouter !== undefined) {
+        const or = record(b.openrouter, 'openrouter');
+        for (const key of ['apiKey', 'model', 'imageModel']) {
+          if (or[key] !== undefined && typeof or[key] !== 'string') throw new EngineError('VALIDATION', `openrouter.${key} must be a string`);
         }
-        if (b.videoModels !== undefined) {
-          const vm = b.videoModels;
-          if (vm.research !== undefined && typeof vm.research !== 'string') throw new EngineError('VALIDATION', 'videoModels.research must be a string');
-          if (vm.script !== undefined && typeof vm.script !== 'string') throw new EngineError('VALIDATION', 'videoModels.script must be a string');
-          if (vm.storyboard !== undefined && typeof vm.storyboard !== 'string') throw new EngineError('VALIDATION', 'videoModels.storyboard must be a string');
-          settings.videoModels = { ...config.videoModels, ...vm };
-          config.videoModels = settings.videoModels;
+        settings.openrouter = { apiKey: or.apiKey || config.openrouter?.apiKey, model: or.model ?? config.openrouter?.model ?? '', imageModel: or.imageModel ?? config.openrouter?.imageModel ?? '' };
+      }
+      if (b.videoModels !== undefined) {
+        const vm = record(b.videoModels, 'videoModels');
+        for (const [key, value] of Object.entries(vm)) {
+          if (!['research', 'script', 'storyboard'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
         }
-        if (settings.selectedModel !== undefined) { config.selectedLLMModel = settings.selectedModel; studio.config.selectedLLMModel = settings.selectedModel; }
-    await writeLLMSettings({
-      activeProvider: llm.activeIdOrNull(),
-      fallbackProvider: llm.fallbackIdOrNull(),
-      defaultToFreeFirst: settings.defaultToFreeFirst ?? config.defaultToFreeFirst ?? false,
-      selectedModel: settings.selectedModel ?? config.selectedLLMModel ?? undefined,
-      ollamaHost: settings.ollamaHost ?? config.ollamaHost,
-      openaiCompatible: settings.openaiCompatible ?? config.openaiCompatible,
-      openrouter: settings.openrouter ?? config.openrouter,
-      videoModels: settings.videoModels ?? config.videoModels,
+        const provider = llm.activeIdOrNull();
+        const previous = config.videoModelsProvider === undefined || config.videoModelsProvider === provider ? config.videoModels : undefined;
+        settings.videoModels = { ...previous, ...vm };
+        settings.videoModelsProvider = provider;
+      }
+      return settings;
+    }, (settings) => {
+      Object.assign(config, settings);
+      Object.assign(studio.config, settings);
+      if (settings.ollamaHost !== undefined) llm.replace('ollama', ollamaProvider(fetch, settings.ollamaHost));
+      if (settings.openaiCompatible) llm.replace('openai-compatible', openAICompatibleProvider({ ...settings.openaiCompatible, fetchFn: fetch }));
+      if (settings.openrouter) llm.replace('openrouter', openRouterProvider({ ...settings.openrouter, fetchFn: fetch }));
     });
-    return {
-      ollamaHost: settings.ollamaHost ?? config.ollamaHost,
-      openaiCompatible: settings.openaiCompatible ?? config.openaiCompatible,
-      openrouter: settings.openrouter ?? config.openrouter,
-      videoModels: settings.videoModels ?? config.videoModels,
-    };
+    return publicConfig();
   });
-  app.get('/llm/config', async () => ({
-    ollamaHost: config.ollamaHost,
-    openaiCompatible: config.openaiCompatible,
-    openrouter: config.openrouter,
-    videoModels: config.videoModels,
-    selectedModel: config.selectedLLMModel ?? null,
-  }));
+  app.get('/llm/config', async () => publicConfig());
   app.get('/llm/providers/ollama/status', async () => {
     const running = ollamaProcessRunning();
     const installed = isOllamaInstalled();
@@ -855,7 +868,11 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
-  app.post('/jobs/:id/retry', async (req, reply) => reply.status(202).send(studio.jobs.retry((req.params as { id: string }).id)));
+  app.get('/jobs/:id/checkpoints', async (req) => studio.jobs.get((req.params as { id: string }).id).checkpoints);
+  app.post('/jobs/:id/retry', async (req, reply) => {
+    if (body(req).fromStage !== undefined && typeof body(req).fromStage !== 'string') throw new EngineError('VALIDATION', 'fromStage must be a saved stage name');
+    return reply.status(202).send(studio.jobs.retry((req.params as { id: string }).id, {fromStage:body(req).fromStage}));
+  });
   app.delete('/jobs/:id', async (req) => studio.jobs.delete((req.params as { id: string }).id));
   app.get('/cache', async () => studio.cache.stats());
   app.post('/cache/prune', async (req) => {

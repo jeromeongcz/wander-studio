@@ -403,3 +403,20 @@ test('a stale vision callback cannot send another review request after its deadl
   await new Promise<void>(resolve=>setImmediate(resolve));
   assert.deepEqual(f.marks, ['Layered vector artwork', 'Rig and motion']);
 });
+
+test('animated artwork sends the configured output cap and rejects unsupported adapters before sending', async () => {
+  const f = fake({ 'Layered vector artwork': svg }, { settings: { strategy: 'single-pass', quality: 'draft' }, textOutputTokenLimit: 500 });
+  await assert.rejects(generateAnimatedArtwork(f.opts), /cannot apply the configured text token limit/);
+  assert.equal(f.marks.length, 0);
+
+  const reports: unknown[] = [];
+  const generateText = f.opts.provider.generateText;
+  f.opts.provider = { ...f.opts.provider, supportsTextTokenLimit: true, async generateText(args) {
+    assert.equal(args.maxOutputTokens, 500);
+    args.onUsage?.({ outputTokens: 100 });
+    return generateText(args);
+  }};
+  f.opts.onTokenUsage = (stage, usage) => reports.push({ stage, usage });
+  await generateAnimatedArtwork(f.opts);
+  assert.deepEqual(reports, [{ stage: 'Layered vector artwork', usage: { outputTokens: 100 } }]);
+});
