@@ -72,6 +72,7 @@ const config = {
   openaiCompatible: settings.openaiCompatible ?? undefined,
   openrouter: settings.openrouter ?? undefined,
   selectedLLMModel: settings.selectedModel ?? null,
+  videoModels: settings.videoModels ?? undefined,
 };
 
 const app = buildApi(new Engine(openDb(dbPath)), config, llm, process.env.WANDER_ALLOWED_HOST?.trim() || undefined);
