@@ -1,3 +1,4 @@
+import { redact } from './redact.ts';
 import { Engine, EngineError } from './engine.ts';
 import { ulid } from '../../shared/src/index.ts';
 
@@ -35,6 +36,7 @@ const RECOVERY: Record<string, string> = {
   RENDER_INPUT: 'An asset or audio file is missing. Restore it or relink the scene, rebuild the timeline, then retry.',
   RENDER_VERIFY: 'The output did not pass verification and was discarded. Retry; if it repeats, check disk space and FFmpeg.',
   PROVIDER_ERROR: 'The provider could not be reached or refused the request. Check your network or choose another provider, then retry.',
+  ANIMATION_MISSING_LAYERS: 'The model left out required artwork layers twice. Try a simpler scene description or fewer separate layers, then retry.',
   PROTECTED: 'Approved work is protected. Retry with reopen enabled if you intend to replace it.',
   VALIDATION: 'Fix the input described in the message and retry.',
 };
@@ -55,10 +57,12 @@ export class JobRunner {
   handlers: Record<string, JobHandler>;
   private controllers = new Map<string, AbortController>();
   private pumping = false;
+  private sanitize: (value: unknown) => any;
   private waiters: (() => void)[] = [];
 
-  constructor(engine: Engine, handlers: Record<string, JobHandler>) {
+  constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact) {
     this.engine = engine;
+    this.sanitize = sanitize;
     this.handlers = handlers;
     // A restart cannot resume a half-finished render: mark it failed so it is never reported as done.
     this.engine.db.prepare("UPDATE jobs SET state = 'failed', error = ?, finished_at = ? WHERE state = 'running'").run(JSON.stringify({ code: 'INTERRUPTED', message: 'The app stopped while this job was running', recovery: 'Retry the job.' }), now());
@@ -156,7 +160,7 @@ export class JobRunner {
       signal: ac.signal,
       progress: (pct, message) => this.patch(id, { progress: Math.max(0, Math.min(1, pct)), ...(message ? { message } : {}) }),
       log: (msg, level = 'info') => {
-        log.push({ t: now(), level, msg });
+        log.push({ t: now(), level, msg: this.sanitize(msg) });
         flush();
       },
     };
@@ -170,8 +174,8 @@ export class JobRunner {
         log.push({ t: now(), level: 'warn', msg: 'Cancelled by user' });
         this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled', log_json: JSON.stringify(log) });
       } else {
-        log.push({ t: now(), level: 'error', msg: `${err.code}: ${err.message}` });
-        this.patch(id, { state: 'failed', finished_at: now(), message: 'Failed', log_json: JSON.stringify(log), error: JSON.stringify({ code: err.code, message: err.message, recovery: RECOVERY[err.code], details: err.details }) });
+        log.push({ t: now(), level: 'error', msg: this.sanitize(`${err.code}: ${err.message}`) });
+        this.patch(id, { state: 'failed', finished_at: now(), message: 'Failed', log_json: JSON.stringify(log), error: JSON.stringify(this.sanitize({ code: err.code, message: err.message, recovery: RECOVERY[err.code], details: err.details })) });
       }
     } finally {
       this.controllers.delete(id);

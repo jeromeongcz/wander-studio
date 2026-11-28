@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
 import { withReopen } from '../actions';
 import { useAsync, useInterval } from '../hooks';
-import { Btn, CopyBtn, Field, Loading, Modal, Pill, useToast } from '../ui';
+import { Btn, CopyBtn, Field, Icon, Loading, Modal, Pill, Tabs, useToast } from '../ui';
 import { MAX_REFERENCE_IMAGES, prepareSceneReference, topLevelSvgGroups } from './animatedReferences';
 import type { SceneReferenceImage } from './animatedReferences';
 import { listAnimatedVectors, VECTOR_KINDS } from '../animatedLibrary';
@@ -145,7 +145,8 @@ interface Job {
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   progress?: number;
   kind?: string;
-  params?: { sceneId?: string };
+  params?: { sceneId?: string; operation?: 'artwork' | 'motion' | 'refine-motion' };
+  result?: { warnings?: string[] };
   created_at?: string;
   message?: string | null;
   error?: { message?: string; recovery?: string };
@@ -178,14 +179,14 @@ function PackageField({ label, value, change, accept, max, required }: { label: 
   );
 }
 
-export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, title, brief, targetDuration, approvedStoryboard, hasApprovedStill, projectStrategy, onAttached, onClose }: {
-  artifactId: string; projectId: string; sceneId?: string; index: number; title: string; brief: string; targetDuration: number; approvedStoryboard: boolean; hasApprovedStill?: boolean; projectStrategy?: AnimatedSvgSettings['strategy']; onAttached: () => void; onClose: () => void;
+export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, title, brief, targetDuration, approvedStoryboard, hasApprovedStill, projectStrategy, refreshToken, onAttached }: {
+  artifactId: string; projectId: string; sceneId?: string; index: number; title: string; brief: string; targetDuration: number; approvedStoryboard: boolean; hasApprovedStill?: boolean; projectStrategy?: AnimatedSvgSettings['strategy']; refreshToken?: number; onAttached: () => void;
 }) {
   const path = `/artifacts/${artifactId}/animated-svg/${index}`;
-  const data = useAsync(() => api.get<(AnimatedRecord | null)[]>(`/artifacts/${artifactId}/animated-svg`), [artifactId]);
-  const jobs = useAsync(() => api.get<Job[]>(`/jobs?project_id=${projectId}`), [projectId]);
+  const data = useAsync(() => api.get<(AnimatedRecord | null)[]>(`/artifacts/${artifactId}/animated-svg`), [artifactId, refreshToken]);
+  const jobs = useAsync(() => api.get<Job[]>(`/jobs?project_id=${projectId}`), [projectId, refreshToken]);
   const library = useAsync(listAnimatedVectors, []);
-  const history = useAsync(() => api.get<{revision:string;saved_at:string;state:string;current:boolean;hasVideo?:number}[]>(`${path}/history`), [path]);
+  const history = useAsync(() => api.get<{revision:string;saved_at:string;state:string;current:boolean;parentRevision?:string;artworkHash?:string;hasAnimation?:number;hasVideo?:number}[]>(`${path}/history`), [path]);
   const provider = useAsync(() => api.get<{ active: string | null; selectedModel?: string | null }>('/llm/active'), []);
   const { push, fail } = useToast();
   const record = data.data?.[index] ?? null;
@@ -204,6 +205,7 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
   const [reviewPreview, setReviewPreview] = useState(false);
   const [artworkStrategy, setArtworkStrategy] = useState<'inherit' | AnimatedSvgSettings['strategy']>('inherit');
   const [motionBrief, setMotionBrief] = useState('');
+  const [motionVisibility, setMotionVisibility] = useState<'clear' | 'bold' | 'x4' | 'x5' | 'x6'>('clear');
   const [dialogueCues, setDialogueCues] = useState('');
   const [dialogueRecognizer, setDialogueRecognizer] = useState('phonetic');
   const [timingAudio, setTimingAudio] = useState<File>();
@@ -216,6 +218,8 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
   const [clipBindings, setClipBindings] = useState('');
   const [artworkPreviewed, setArtworkPreviewed] = useState<string>();
   const [artworkPreviewError, setArtworkPreviewError] = useState(false);
+  const [artworkPreviewFallback, setArtworkPreviewFallback] = useState<{ revision: string; src: string }>();
+  const [artworkLightbox, setArtworkLightbox] = useState(false);
   const [reuseSource, setReuseSource] = useState('');
   const [reuseGroup, setReuseGroup] = useState('');
   const [reuseTarget, setReuseTarget] = useState('');
@@ -238,6 +242,14 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
   const editRevision = useRef<string | undefined>(undefined);
   const [time, setTime] = useState(0);
   const [previewTime, setPreviewTime] = useState(0);
+  const [previewFrame, setPreviewFrame] = useState<{ src: string; revision: string; time: number }>();
+  const [motionLightbox, setMotionLightbox] = useState(false);
+  const [motionFullscreen, setMotionFullscreen] = useState(false);
+  const motionLightboxRef = useRef<HTMLDivElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const playbackStartedAt = useRef(0);
+  const playbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queuePreviewFrameRef = useRef<() => void>(() => {});
   const [previewError, setPreviewError] = useState(false);
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [previewedRevision, setPreviewedRevision] = useState<string>();
@@ -248,28 +260,65 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
     if (pending && !busyJob(pending) && pending.id !== completedJob.current) {
       completedJob.current = pending.id;
       data.reload();
+      if (jobId === pending.id) {
+        if (pending.state === 'succeeded') {
+          const successMessage = pending.kind === 'animated_svg_render'
+            ? 'Animation render completed.'
+            : pending.params?.operation === 'refine-motion'
+              ? 'Motion refinement succeeded. A new motion draft is ready to review; the artwork was preserved.'
+              : pending.params?.operation === 'motion'
+                ? 'Motion generation succeeded. Review the new motion draft.'
+                : 'Layered artwork generated. Review and approve the new draft.';
+          if (pending.result?.warnings?.length) push('warn', `${successMessage} Some optional stages were skipped.`, pending.result.warnings);
+          else push('ok', successMessage);
+        } else if (pending.state === 'failed') {
+          const failure = pending.error?.message ?? 'The animated SVG job failed.';
+          fail(new Error(pending.params?.operation === 'refine-motion' ? `Motion refinement failed: ${failure}` : failure));
+        } else if (pending.state === 'cancelled') {
+          push('warn', pending.params?.operation === 'refine-motion'
+            ? 'Motion refinement was cancelled. No new motion draft was saved.'
+            : 'The animated SVG job was cancelled. No new result was saved.');
+        }
+      }
     }
-  }, [pending, data.reload]);
+  }, [pending, data.reload, jobId, push, fail]);
   useEffect(() => {
-    setTime(0); setPreviewTime(0); setPreviewError(false);
+    setPlaying(false); setTime(0); setPreviewTime(0); setPreviewFrame(undefined); setPreviewError(false); setMotionLightbox(false);
     history.reload();
     setTargetLayers([]);
     setMotionTargets([]);
     setArtworkPreviewError(false);
+    setArtworkPreviewed(undefined);
+    setArtworkPreviewFallback(undefined);
     setProviderPrompt(undefined);
     setLibrarySourceGroup('');
     setLibraryName('');
   }, [revision]);
+  useEffect(() => () => {
+    if (artworkPreviewFallback) URL.revokeObjectURL(artworkPreviewFallback.src);
+  }, [artworkPreviewFallback]);
   useEffect(() => {
+    if (previewError) return;
+    if (playing) { setPreviewTime(time); return; }
     const timer = setTimeout(() => { setPreviewTime(time); setPreviewError(false); }, 220);
     return () => clearTimeout(timer);
-  }, [time]);
+  }, [time, playing, previewError]);
+  useEffect(() => {
+    const syncFullscreen = () => setMotionFullscreen(document.fullscreenElement === motionLightboxRef.current?.closest('.modal'));
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
 
   const start = async (action: 'generate' | 'render', body: ObjectRecord) => {
+    const hasAnimationWork = (jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'));
     const r = await api.post<{ job: { id: string } }>(`${path}/${action}`, { revision, ...body });
     setJob(r.job.id);
     jobs.reload();
     data.reload();
+    if (action === 'generate') {
+      const label = body.operation === 'motion' ? 'Motion generation' : body.operation === 'refine-motion' ? 'Motion refinement' : 'Animated artwork';
+      push(hasAnimationWork ? 'warn' : 'ok', hasAnimationWork ? `${label} queued. It will start after the current animation job.` : `${label} started.`);
+    }
   };
   const mutate = async (action: 'import' | 'approve' | 'approve-artwork' | 'from-still' | 'library/place-character' | 'restore' | 'attach' | 'reuse', body?: ObjectRecord) => {
     if (action === 'attach') await withReopen((reopen) => api.post(`${path}/attach`, { revision, reopen, ...body }));
@@ -310,7 +359,7 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
     } catch (error) { fail(error); }
     finally { setPreparingImages(false); }
   };
-  const generateScene = async (operation: 'artwork' | 'motion' | 'refine-motion', targeted = false) => {
+  const generateScene = async (operation: 'artwork' | 'motion' | 'refine-motion', targeted = false, visibility?: 'clear' | 'bold' | 'x4' | 'x5' | 'x6') => {
     const isArt = operation === 'artwork';
     const isMotionRefinement = operation === 'refine-motion';
     // Refresh before displaying consent: Settings may have changed in another tab.
@@ -318,7 +367,7 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
     if (!active.active) throw new Error('Select an AI provider in Settings first.');
     provider.setData(active);
     const providerName = active.active;
-    const intent = isMotionRefinement ? 'Refine motion on the selected targets?' : !isArt ? 'Generate motion for this approved artwork?' : targeted ? 'Refine the selected artwork layers only?' : 'Generate layered artwork?';
+    const intent = isMotionRefinement ? visibility ? `Make selected motion ${visibility === 'bold' ? 'bold and obvious' : visibility.startsWith('x') ? `${visibility.slice(1)}× stronger` : 'more visible'}?` : 'Refine motion on the selected targets?' : !isArt ? 'Generate motion for this approved artwork?' : targeted ? 'Refine the selected artwork layers only?' : 'Generate layered artwork?';
     if (!confirm(`${intent} The scene brief and reference notes will be sent to ${providerName}. The result will need fresh human approval.`)) return;
     const images = isArt ? referenceImages : [];
     if (images.length && !confirm(`Send ${images.length} resized reference image(s) to ${providerName} for analysis? Only include images you have permission to share.`)) return;
@@ -332,8 +381,13 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
       try { cues = JSON.parse(dialogueCues); } catch { throw new Error('Dialogue cues must be a valid JSON array.'); }
       if(!Array.isArray(cues)) throw new Error('Dialogue cues must be a JSON array.');
     }
+    const multiplier = visibility === 'clear' ? 1.5 : visibility === 'bold' ? 2 : visibility?.startsWith('x') ? Number(visibility.slice(1)) : undefined;
+    const visibilityNote = multiplier
+      ? `Increase the selected motion excursions to approximately ${multiplier} times their current amplitude, measured away from each track's resting pose (not by multiplying absolute coordinates). Make the result clearly visible at normal preview size. Preserve timing, easing and direction; maintain anatomy, pivots, and contacts. Avoid clipping, impossible poses, jitter, or changes to unselected tracks. If the requested amplitude would break anatomy or contacts, use the largest safe amplitude and report that limitation.`
+      : '';
+    const motionNotes = [visibility ? visibilityNote : '', motionBrief.trim()].filter(Boolean).join('\nAdditional direction: ');
     await start('generate', {
-      operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : motionBrief,
+      operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : isMotionRefinement ? motionNotes : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
       consent: true, expectedProvider: providerName,
       ...(strategy ? { artworkStrategy: strategy } : {}),
@@ -347,7 +401,26 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
   };
   const duration = record?.duration ?? (typeof record?.animation?.duration === 'number' ? record.animation.duration : targetDuration);
   const maxTime = Number.isFinite(duration) ? Math.max(0, duration - 0.001) : 0;
+  const queuePreviewFrame = () => {
+    if (playbackTimer.current) clearTimeout(playbackTimer.current);
+    if (!playing || tab !== 'animation' || previewError) return;
+    playbackTimer.current = setTimeout(() => {
+      const next = Math.min(maxTime, (performance.now() - playbackStartedAt.current) / 1000);
+      setTime(next);
+      if (next >= maxTime) setPlaying(false);
+    }, 100);
+  };
+  queuePreviewFrameRef.current = queuePreviewFrame;
+  useEffect(() => {
+    if (!playing) return;
+    if (tab !== 'animation' || !record?.animation || previewError || maxTime <= 0) { setPlaying(false); return; }
+    playbackStartedAt.current = performance.now() - (time >= maxTime - 0.02 ? 0 : time) * 1000;
+    queuePreviewFrame();
+    return () => { if (playbackTimer.current) clearTimeout(playbackTimer.current); };
+  }, [playing, tab, revision, previewError, maxTime, !!record?.animation]);
   const tracks = Array.isArray(record?.animation?.tracks) ? record.animation.tracks as ObjectRecord[] : [];
+  const previousMotion = record?.parentRevision ? history.data?.find((entry) => entry.revision === record.parentRevision) : undefined;
+  const canUndoMotionRefinement = !!record?.animation && !!previousMotion?.hasAnimation && !!record.artworkHash && previousMotion.artworkHash === record.artworkHash;
   const layerIds = record?.layers ?? (record?.svg ? [...new Set([...record.svg.matchAll(/<g\b[^>]*\bid=["']([^"'<>]+)["']/g)].map((m) => m[1]))] : []);
   const hasVideo = record?.state === 'rendered' || record?.state === 'attached';
   const reusable = (data.data ?? []).flatMap((entry, i) => i < index && entry && entry.state !== 'draft' ? [i] : []);
@@ -366,7 +439,36 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
   const partFiles = record ? ['scene.svg', ...(record.animation ? ['animation.json'] : []), ...(record.rig ? ['rig.json'] : []), 'scene.json'] : [];
   const packageUrl = (file: string) => url(`${path}/package/${file}?revision=${encodeURIComponent(revision ?? '')}`);
   const artworkPreviewUrl = url(`${path}/preview?revision=${encodeURIComponent(revision ?? '')}&artwork=1`);
+  const visibleArtworkPreviewUrl = artworkPreviewFallback && artworkPreviewFallback.revision === revision ? artworkPreviewFallback.src : artworkPreviewUrl;
+  const handleArtworkPreviewError = () => {
+    if (record?.svg && artworkPreviewFallback?.revision !== revision && revision) {
+      setArtworkPreviewFallback({ revision, src: URL.createObjectURL(new Blob([record.svg], { type: 'image/svg+xml' })) });
+      return;
+    }
+    setArtworkPreviewError(true);
+  };
   const previewUrl = url(`${path}/preview?revision=${encodeURIComponent(revision ?? '')}&time=${previewTime}&attempt=${previewAttempt}`);
+  useEffect(() => {
+    if (tab !== 'animation' || !record?.animation || !revision) return;
+    const controller = new AbortController();
+    void fetch(previewUrl, { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error(`Preview frame failed: HTTP ${response.status}`);
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      const src = URL.createObjectURL(blob);
+      const image = new Image();
+      image.src = src;
+      try { await image.decode(); } catch (error) { URL.revokeObjectURL(src); throw error; }
+      if (controller.signal.aborted) { URL.revokeObjectURL(src); return; }
+      setPreviewFrame({ src, revision, time: previewTime });
+      setPreviewedRevision(revision);
+      queuePreviewFrameRef.current();
+    }).catch(() => {
+      if (!controller.signal.aborted) { setPlaying(false); setPreviewError(true); }
+    });
+    return () => controller.abort();
+  }, [previewUrl, tab, revision, !!record?.animation]);
+  useEffect(() => () => { if (previewFrame) URL.revokeObjectURL(previewFrame.src); }, [previewFrame]);
 
   const exactPrompt = (stage: 'artwork' | 'motion') => {
     if (!revision || !(stage === 'artwork' ? record?.hasArtworkPrompt : record?.hasMotionPrompt)) return null;
@@ -385,33 +487,56 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
     </div>;
   };
 
+  const stage = {
+    artwork: { number: '01', title: 'Build the artwork', detail: 'Create and approve the layered drawing that the motion will use.' },
+    animation: { number: '02', title: 'Shape the motion', detail: 'Preview timing, direct movement and approve the animated scene.' },
+    layers: { number: '03', title: 'Work with layers', detail: 'Inspect groups, refine artwork and save reusable elements.' },
+    render: { number: '04', title: 'Render the scene', detail: 'Export the finished clip and place it in the composition.' },
+  }[tab];
+
   return (
-    <Modal title={`Animated SVG · Scene ${index + 1}${title ? ` · ${title}` : ''}`} wide onClose={onClose}>
+    <section aria-label={`Animated SVG · Scene ${index + 1}${title ? ` · ${title}` : ''}`}>
       <div className="stack animated-svg-studio">
-        <p className="muted small">Create or import detailed layered SVG art with a separate motion timeline. This is optional and does not replace the static scene workflow.</p>
+        <Tabs value={tab} onChange={setTab} items={[
+          { id: 'artwork', label: <><span className="animated-step-number">1</span> Artwork</> },
+          { id: 'animation', label: <><span className="animated-step-number">2</span> Animation</> },
+          { id: 'layers', label: <><span className="animated-step-number">3</span> Layers</> },
+          { id: 'render', label: <><span className="animated-step-number">4</span> Render</> },
+        ]} />
+        <div className="animated-studio-main">
         {data.loading && !data.data && <Loading />}
         {data.error && <div className="notice bad" role="alert">{data.error.message}</div>}
-        {!data.error && <div className="row gap wrap">
+        {!data.error && <div className="animated-studio-status">
+          <span className="animated-studio-label">Animated SVG studio</span>
+          <div className="row gap wrap">
           {record && <Pill tone={record.state === 'draft' ? 'warn' : 'good'}>{record.state}</Pill>}
           <Pill>{duration.toFixed(2)} s</Pill>
+          {layerIds.length > 0 && <Pill>{layerIds.length} layer{layerIds.length === 1 ? '' : 's'}</Pill>}
           {record?.assetId && <Pill tone="good">In Asset Library</Pill>}
           {working && <span className="muted small" role="status">{pending?.message ?? (pending?.state === 'running' ? 'Working…' : 'Queued…')}</span>}
+          </div>
         </div>}
         {working && typeof pending?.progress === 'number' && <progress aria-label="Current animation job progress" max={1} value={Math.max(0, Math.min(1, pending.progress))} />}
         {jobs.error && working && <div className="notice warn">Could not check the job. <Btn small onClick={jobs.reload}>Retry status</Btn></div>}
         {pending?.state === 'cancelled' && <p role="status" className="notice warn">The last animation job was cancelled.</p>}
         {busyJob(pending) && pending && <div><Btn small onClick={async () => { await api.post(`/jobs/${pending.id}/cancel`); jobs.reload(); }}>Cancel current job</Btn></div>}
         {pending?.state === 'failed' && <div role="alert" className="notice bad">{pending.error?.message ?? 'The animation job failed.'}{pending.error?.recovery && <div>{pending.error.recovery}</div>}</div>}
-        <div className="row gap wrap" role="group" aria-label="Animated SVG sections">
-          {(['artwork', 'animation', 'layers', 'render'] as const).map((name) => <button key={name} type="button" className={`chip${tab === name ? ' on' : ''}`} aria-pressed={tab === name} onClick={() => setTab(name)}>{name[0].toUpperCase() + name.slice(1)}</button>)}
-        </div>
+        <div className="animated-stage">
+        <div className="animated-stage-heading"><span className="animated-stage-index">{stage.number}</span><div><h3>{stage.title}</h3><p>{stage.detail}</p></div></div>
         {tab === 'artwork' && <>
-          {record && revision && <>
-            <Pill tone={record.artworkApproved ? 'good' : 'warn'}>{record.artworkApproved ? 'Artwork approved' : 'Artwork awaiting approval'}</Pill>
-            {!artworkPreviewError && <img className="animated-preview" key={artworkPreviewUrl} src={artworkPreviewUrl} alt="Current layered artwork without motion" onLoad={() => setArtworkPreviewed(revision)} onError={() => setArtworkPreviewError(true)} />}
-            {artworkPreviewError && <p role="status" className="notice warn">The artwork preview could not be loaded.</p>}
+          <div className="animated-artwork-grid">
+          <div className="animated-artwork-preview">
+            <div className="animated-preview-heading"><span>Layered artwork preview</span><Pill tone={record?.artworkApproved ? 'good' : 'warn'}>{record?.artworkApproved ? 'Artwork approved' : record ? 'Awaiting approval' : 'No artwork yet'}</Pill></div>
+            {record && revision ? <>
+            {!artworkPreviewError && <button type="button" className="animated-artwork-zoom" onClick={() => setArtworkLightbox(true)} aria-label="Open layered artwork preview full size" title="Open full size">
+              <img className="animated-preview" key={visibleArtworkPreviewUrl} src={visibleArtworkPreviewUrl} alt="Current layered artwork without motion" onLoad={() => setArtworkPreviewed(revision)} onError={handleArtworkPreviewError} />
+              <span>Click to enlarge</span>
+            </button>}
+            {artworkPreviewError && <p role="status" className="notice warn">Neither the rendered preview nor the saved SVG could be displayed. Refresh the scene and check the server error details if it continues.</p>}
             {!record.artworkApproved && <Btn kind="primary" disabled={working || artworkPreviewError || artworkPreviewed !== revision} onClick={() => mutate('approve-artwork')}>Approve previewed artwork</Btn>}
-          </>}
+            </> : <div className="animated-empty-preview">Your layered artwork will appear here.</div>}
+          </div>
+          <div className="animated-artwork-direction">
           <Field label="Scene art direction" wide><textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={4000} rows={3} placeholder="Anatomy, materials, foreground, background, lighting and mood…" /></Field>
           <Field label="Reference notes (optional)" wide><textarea value={references} onChange={(e) => setReferences(e.target.value)} maxLength={3000} rows={2} placeholder="Describe an approved character, background, costume, palette or style reference." /></Field>
           <Field label="Reference images (optional)" hint="Choose up to two PNG, JPEG, or WebP files. They are resized on this device and not sent until you explicitly agree. A compatible vision model is required." wide>
@@ -439,7 +564,9 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
           </Field>
           {artworkStrategy === 'single-pass' && <p className="hint">Skips optional planning, AI review and automatic refinements. Adding reference images can still require a separate analysis call.</p>}
           <label className="row gap small"><input type="checkbox" checked={reviewPreview} disabled={working}
-            onChange={(e) => setReviewPreview(e.target.checked)} /> Allow AI preview review when the selected workflow uses it (requires a compatible vision model)</label>
+            onChange={(e) => setReviewPreview(e.target.checked)} /> Allow the model to review rendered previews (optional; compatible vision model required)</label>
+          </div>
+          </div>
           {reusable.some((i) => data.data?.[i]?.layers?.length) && <details className="stack animated-reuse">
             <summary>Keep one approved artwork layer during generation</summary>
             <div className="form">
@@ -486,7 +613,7 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
               }}>Place rigged character without AI</Btn>
             </>}
           </details>
-          <div className="row gap wrap">
+          <div className="row gap wrap animated-primary-actions">
             <Btn kind="primary" disabled={!provider.data?.active || !prompt.trim() || !reuseReady || !libraryReady || working || preparingImages || !!data.error || (data.loading && !data.data)}
               onClick={() => generateScene('artwork')}>Generate layered artwork</Btn>
             {hasApprovedStill && <Btn disabled={working} onClick={async () => {
@@ -513,9 +640,23 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
           {record?.passes && record.passes.length > 0 && <details><summary>Generation passes ({record.passes.length})</summary><pre>{JSON.stringify(record.passes, null, 2)}</pre></details>}
         </>}
         {tab === 'animation' && <>
+          <div className="animated-motion-grid">
+          <div className="animated-motion-preview">
+          <div className="animated-preview-heading"><span>Motion preview</span><div className="row gap"><Pill>{time.toFixed(2)} / {duration.toFixed(2)} s</Pill>{record?.animation && previewFrame?.revision === revision && <Btn small onClick={() => setMotionLightbox(true)}>Enlarge</Btn>}</div></div>
+          {record?.animation && previewFrame && previewFrame.revision === revision && <button type="button" className="animated-motion-zoom" onClick={() => setMotionLightbox(true)} aria-label="Open animation preview enlarged" title="Open enlarged preview"><img className="animated-preview" src={previewFrame.src} alt={`Scene ${index + 1} at ${previewFrame.time.toFixed(2)} seconds`} /></button>}
+          {record?.animation && previewFrame?.revision !== revision && !previewError && <div className="animated-preview-loading" role="status">Loading preview frame…</div>}
+          {record?.animation && previewError && <div className="notice warn">This frame could not be previewed. <Btn small onClick={() => { setPreviewError(false); setPreviewAttempt((x) => x + 1); }}>Retry frame</Btn></div>}
+          {record?.animation ? <div className="animated-playback"><Btn small disabled={previewError || maxTime <= 0} onClick={() => {
+            if (playing) setPlaying(false);
+            else { if (time >= maxTime - 0.02) setTime(0); setPlaying(true); }
+          }}><Icon name={playing ? 'pause' : 'play'} small /> {playing ? 'Pause' : 'Play'}</Btn>
+            <Field label={`Preview playhead · ${time.toFixed(2)} s`} wide><input type="range" aria-label="Preview playhead in seconds" min={0} max={maxTime} step={0.02} value={time} onChange={(e) => { setPlaying(false); setPreviewError(false); setTime(Number(e.target.value)); }} /></Field>
+          </div> : <p className="animated-empty-preview">Generate or import motion to preview this scene.</p>}
+          </div>
+          <div className="animated-motion-direction">
           {exactPrompt('motion')}
           {record?.artworkApproved ? <>
-            <Field label="Motion direction" wide><textarea value={motionBrief} onChange={e => setMotionBrief(e.target.value)} maxLength={3000} rows={2} placeholder="Describe the beats, contacts, holds, atmosphere and camera." /></Field>
+            <Field label="Motion direction (optional)" wide><textarea value={motionBrief} onChange={e => setMotionBrief(e.target.value)} maxLength={3000} rows={2} placeholder="Describe beats, contacts, holds, atmosphere or camera, or leave blank to focus on the selected tracks." /></Field>
             <p className="hint">In Advanced complexity, a side-profile rig with separate thigh, shin and foot groups can use a planted-foot walk. Ask for up to four steps in this shot.</p>
             <details className="stack"><summary>Optional dialogue timing</summary>
               <Field label="Scene-relative viseme cues (JSON array)" wide><textarea value={dialogueCues} onChange={e => setDialogueCues(e.target.value)} maxLength={7000} rows={3} placeholder='[{"start":0.2,"end":0.4,"shape":"open"}]' /></Field>
@@ -572,23 +713,42 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
             </details>
             {record.animation && tracks.length > 0 && <fieldset className="choices">
               <legend>Refine selected motion targets only</legend>
+              <Field label="Motion visibility" hint="Creates a new motion draft. Artwork and unselected tracks stay unchanged.">
+                <select value={motionVisibility} disabled={working} onChange={e => setMotionVisibility(e.target.value as typeof motionVisibility)}>
+                  <option value="clear">Clearer · about 1.5× current movement</option>
+                  <option value="bold">Bold · about 2× current movement</option>
+                  <option value="x4">Very bold · about 4× current movement</option>
+                  <option value="x5">Extreme · about 5× current movement</option>
+                  <option value="x6">Maximum · about 6× current movement</option>
+                </select>
+              </Field>
               <div className="row gap wrap">
                 {[...new Set(tracks.map(t => String(t.target)))].map(id => <label className="row gap small" key={id}>
                   <input type="checkbox" checked={motionTargets.includes(id)} disabled={working || (!motionTargets.includes(id) && motionTargets.length >= 6)}
                     onChange={e => setMotionTargets(old => e.target.checked ? [...old,id] : old.filter(x => x !== id))}/><code>{id}</code>
                 </label>)}
               </div>
-              <Btn disabled={!provider.data?.active || working || !motionTargets.length || !motionBrief.trim()} onClick={() => generateScene('refine-motion')}>Refine selected motion</Btn>
+              <div className="row gap wrap">
+                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}>Refine motion</Btn>
+                <Btn kind="primary" disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target above' : 'Strengthen only the selected motion tracks'} onClick={() => generateScene('refine-motion', false, motionVisibility)}>Make motion more visible</Btn>
+                {canUndoMotionRefinement && <Btn disabled={working} title="Restore the motion from the previous revision; artwork remains unchanged" onClick={async () => {
+                  if (!previousMotion || !confirm('Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.')) return;
+                  try {
+                    await mutate('restore', { sourceRevision: previousMotion.revision });
+                    history.reload();
+                    push('ok', 'Previous motion restored as a new draft. The artwork is unchanged.');
+                  } catch (error) { fail(error); }
+                }}>Undo latest</Btn>}
+              </div>
             </fieldset>}
           </> : <p className="hint">Review and approve the layered artwork before asking for motion.</p>}
-          {record?.animation && !previewError && <img className="animated-preview" key={previewUrl} src={previewUrl} alt={`Scene ${index + 1} at ${previewTime.toFixed(2)} seconds`} onLoad={() => setPreviewedRevision(revision)} onError={() => setPreviewError(true)} />}
-          {record?.animation && previewError && <div className="notice warn">This frame could not be previewed. <Btn small onClick={() => { setPreviewError(false); setPreviewAttempt((x) => x + 1); }}>Retry frame</Btn></div>}
-          {record?.animation ? <Field label={`Preview playhead · ${time.toFixed(2)} s`} wide><input type="range" aria-label="Preview playhead in seconds" min={0} max={maxTime} step={0.02} value={time} onChange={(e) => setTime(Number(e.target.value))} /></Field> : <p className="muted small">Generate or import motion to use the playhead.</p>}
+          </div>
+          </div>
           {tracks.length > 0 && <details className="stack"><summary>Track timeline</summary>
             {tracks.map((track,idx)=><div key={String(track.id ?? idx)} className="row gap wrap">
               <code>{String(track.target)} · {String(track.property)}</code>
               {Array.isArray(track.keys) && (track.keys as {time:number}[]).map((key,i)=><button key={i} type="button" className="chip"
-                title={`Preview ${String(track.target)} at ${key.time.toFixed(2)} seconds`} onClick={()=>setTime(key.time)}>{key.time.toFixed(2)}s</button>)}
+                title={`Preview ${String(track.target)} at ${key.time.toFixed(2)} seconds`} onClick={() => { setPlaying(false); setPreviewError(false); setTime(key.time); }}>{key.time.toFixed(2)}s</button>)}
             </div>)}
           </details>}
           {tracks.length > 0 && <p className="muted small">{tracks.length} motion track{tracks.length === 1 ? '' : 's'} over {duration.toFixed(2)} seconds.</p>}
@@ -669,6 +829,7 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
           </div>
           {!approvedStoryboard && <p className="hint">Approve the storyboard before attaching the clip to composition.</p>}
         </>}
+        </div>
         {editing && <section className="stack animated-import" aria-label="Edit layered scene package">
           <h3>Layered scene package</h3>
           <p className="muted small">The artwork must be a standalone, inert SVG. Its named groups are animated by the JSON tracks, not by scripts embedded in the SVG.</p>
@@ -678,7 +839,32 @@ export function AnimatedSvgSceneModal({ artifactId, projectId, sceneId, index, t
           <PackageField label="Scene JSON (optional)" value={scene} change={setScene} accept=".json,application/json" max={100_000} />
           <div className="row gap"><Btn kind="primary" disabled={working || !svg.trim() || !animation.trim()} onClick={savePackage}>Save as draft</Btn><Btn kind="ghost" onClick={() => setEditing(false)}>Cancel editing</Btn></div>
         </section>}
+        </div>
       </div>
-    </Modal>
+      {artworkLightbox && record && revision && <Modal title={`Layered artwork · Scene ${index + 1}`} wide onClose={() => setArtworkLightbox(false)}>
+        <img className="animated-artwork-full" src={visibleArtworkPreviewUrl} alt={`Full size layered artwork for scene ${index + 1}`} onError={handleArtworkPreviewError} />
+      </Modal>}
+      {motionLightbox && record?.animation && <Modal title={`Motion preview · Scene ${index + 1}`} wide onClose={() => setMotionLightbox(false)}>
+        <div className="animated-motion-lightbox" ref={motionLightboxRef}>
+          {previewFrame && previewFrame.revision === revision
+            ? <img className="animated-preview" src={previewFrame.src} alt={`Enlarged scene ${index + 1} at ${previewFrame.time.toFixed(2)} seconds`} />
+            : <div className="animated-preview-loading" role="status">Loading preview frame…</div>}
+          <div className="animated-playback">
+            <Btn small disabled={previewError || maxTime <= 0} onClick={() => {
+              if (playing) setPlaying(false);
+              else { if (time >= maxTime - 0.02) setTime(0); setPlaying(true); }
+            }}><Icon name={playing ? 'pause' : 'play'} small /> {playing ? 'Pause' : 'Play'}</Btn>
+            <Field label={`Preview playhead · ${time.toFixed(2)} s`} wide><input type="range" aria-label="Enlarged preview playhead in seconds" min={0} max={maxTime} step={0.02} value={time} onChange={(e) => { setPlaying(false); setPreviewError(false); setTime(Number(e.target.value)); }} /></Field>
+            <Btn small onClick={async () => {
+              const dialog = motionLightboxRef.current?.closest<HTMLElement>('.modal');
+              try {
+                if (document.fullscreenElement) await document.exitFullscreen();
+                else await dialog?.requestFullscreen();
+              } catch (error) { fail(error); }
+            }}>{motionFullscreen ? 'Exit full screen' : 'Full screen'}</Btn>
+          </div>
+        </div>
+      </Modal>}
+    </section>
   );
 }
