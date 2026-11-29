@@ -81,3 +81,39 @@ test('the profile is saved through the settings endpoint and validated', async (
   const w = world();
   assert.equal((await w.app.inject({ method: 'PUT', url: '/llm/config', payload: { aiProfile: 'nonsense' } })).statusCode, 422);
 });
+
+test('benchmark report is measured from the ledger and jobs; unavailable tokens are not zero; a comparison needs confirmation and records each run', async () => {
+  const w = world();
+  const { recordUsage } = await import('../src/ai-usage.ts');
+  const row = (over: Record<string, unknown>) => recordUsage(w.engine, { project_id: w.p, job_id: null, stage: 'direction', provider: 'fake', model: 'm1', reasoning: 'low', input_tokens: null, output_tokens: null, total_tokens: null, cost_usd: null, duration_ms: 1000, ok: 1, error_code: null, ...over } as never);
+  row({ duration_ms: 1000 }); row({ duration_ms: 3000, input_tokens: 100, output_tokens: 40 }); row({ duration_ms: 2000, ok: 0, error_code: 'PROVIDER_ERROR' });
+  const r = (await w.app.inject({ url: '/ai/benchmark' })).json();
+  const g = r.measured[0];
+  assert.deepEqual({ calls: g.calls, failed: g.failed, rate: g.success_rate, codes: g.error_codes, median: g.duration_ms.median, max: g.duration_ms.max }, { calls: 3, failed: 1, rate: 0.667, codes: { PROVIDER_ERROR: 1 }, median: 2000, max: 3000 });
+  assert.deepEqual(g.tokens, { reported_calls: 1, unavailable_calls: 2, input: 100, output: 40 }, 'two calls reported nothing: unavailable, not zero');
+  assert.ok(r.notes.some((n: string) => /No provider here reports cost/.test(n)));
+  // comparison: refused without confirmation; with it, the same request runs once per setting and is recorded
+  assert.equal((await w.app.inject({ method: 'POST', url: '/ai/compare', payload: { candidates: [{ reasoning: 'low' }] } })).statusCode, 422);
+  assert.equal((await w.app.inject({ method: 'POST', url: '/ai/compare', payload: { confirm: true, candidates: [] } })).statusCode, 422);
+  const c = (await w.app.inject({ method: 'POST', url: '/ai/compare', payload: { confirm: true, project_id: w.p, candidates: [{ reasoning: 'low' }, { reasoning: 'high', model: 'm2' }] } })).json();
+  assert.equal(c.results.length, 2);
+  assert.deepEqual(c.results.map((x: { reasoning: string }) => x.reasoning), ['low', 'high']);
+  assert.ok(c.results.every((x: { usable_scenes: number }) => x.usable_scenes === 2));
+  assert.deepEqual(w.seen.map((s) => s.reasoning), ['low', 'high']);
+  assert.equal((w.engine.db.prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE stage = 'benchmark'").get() as { n: number }).n, 2);
+});
+
+test('a chosen model the provider no longer lists is warned about, never replaced; providers that cannot list say unchecked', async () => {
+  const w = world({ videoModels: { direction: 'old-model', motion: 'new-model' }, videoModelsProvider: 'fake' });
+  const unchecked = (await w.app.inject({ url: '/ai/assignments/check' })).json();
+  assert.equal(unchecked.can_check, false);
+  assert.ok(unchecked.stages.every((s: { status: string }) => s.status === 'unchecked'));
+  const prov = (w.studio.llm.active() as unknown) as { listModels?: () => Promise<{ id: string; name: string }[]> };
+  prov.listModels = async () => [{ id: 'new-model', name: 'New' }];
+  const checked = (await w.app.inject({ url: '/ai/assignments/check' })).json();
+  const by = Object.fromEntries(checked.stages.map((s: { stage: string }) => [s.stage, s]));
+  assert.equal(by.motion.status, 'available');
+  assert.equal(by.direction.status, 'not offered by the provider now');
+  assert.match(by.direction.warning, /nothing will be switched for you/);
+  assert.equal(w.studio.assignments().find((a) => a.stage === 'direction')!.model, 'old-model', 'the choice is untouched');
+});

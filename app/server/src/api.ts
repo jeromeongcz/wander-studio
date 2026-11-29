@@ -25,6 +25,7 @@ import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequireme
 import { assetProgress } from './job-progress.ts';
 import { summarizeUsage } from './ai-usage.ts';
 import { budgetStatus } from './ai-budget.ts';
+import { benchmarkReport, compareSettings } from './ai-benchmark.ts';
 import { artifactImpact, backfillSceneBasis, renderFreshness, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
@@ -895,6 +896,17 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     discovery: (() => { const p = llm?.active(); return { provider: p?.id ?? null, can_list_models: !!p && 'listModels' in p, note: !p ? 'No provider selected.' : 'listModels' in p ? 'This provider can list its available models: use Refresh available models in Settings.' : `${p.name} does not offer a model list this app can read, so there is no verified catalogue: type the model name the provider accepts, or leave it blank to use the provider's own default. Exact versions are therefore not discovered.` }; })(),
     notes: ['Reasoning effort is sent only to providers that support it (Claude Code does); the others ignore it.', 'Models are never recommended here: the app has no verified cost or quality data for them. Set a model per stage yourself, or leave it to the provider’s own default.'],
   }));
+  // Is each explicitly chosen model still offered by the provider? Only providers that can list models can answer; others say so.
+  app.get('/ai/assignments/check', async () => {
+    const p = llm?.active();
+    const listed = p && 'listModels' in p && typeof p.listModels === 'function' ? new Set((await p.listModels().catch(() => [])).map((m: { id: string }) => m.id)) : null;
+    return { provider: p?.id ?? null, can_check: !!listed && listed.size > 0, stages: studio.assignments().filter((a) => a.model).map((a) => ({ stage: a.stage, model: a.model, status: !listed || !listed.size ? 'unchecked' : listed.has(a.model!) ? 'available' : 'not offered by the provider now', warning: listed && listed.size && !listed.has(a.model!) ? `"${a.model}" is not in ${p!.id}'s current model list. It may have been renamed, retired or deprecated; nothing will be switched for you.` : null })) };
+  });
+  app.get('/ai/benchmark', async (req) => benchmarkReport(studio, { project_id: (req.query as { project_id?: string }).project_id || undefined }));
+  app.post('/ai/compare', async (req) => {
+    const b = body(req);
+    return compareSettings(studio, { candidates: (b.candidates as never) ?? [], confirm: b.confirm, project_id: typeof b.project_id === 'string' ? b.project_id : undefined });
+  });
   app.get('/ai/usage', async (req) => summarizeUsage(studio.engine, { project_id: (req.query as { project_id?: string }).project_id || undefined, stage: (req.query as { stage?: string }).stage || undefined }));
   app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
   app.get('/artifacts/:id/timeline-findings', async (req) => {
