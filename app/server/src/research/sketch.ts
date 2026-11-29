@@ -211,13 +211,13 @@ export class SketchArtist {
     if (protectedOnes.length && !o.reopen) throw new EngineError('PROTECTED', `Scene ${protectedOnes[0] + 1} is approved; pass reopen to replace its picture`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'sketch_scenes' AND state IN ('queued','running')").get(a.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'Scenes are already being drawn. Wait for that to finish or cancel it.');
-    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI(), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
+    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard'), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
     return { job, scenes: picked.length };
   }
 
   async run(ctx: JobCtx) {
     const { storyboardId, sceneIds, reopen, captionSpace } = ctx.params as { storyboardId: string; sceneIds: string[]; reopen?: boolean; captionSpace?: boolean };
-    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai);
+    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'storyboard');
     ctx.progress(0, 'Checking local SVG-to-PNG support before drawing.');
     await verifySketchRenderer(this.s.config.root, ffmpegBinary(this.s.config.ffprobePath), ctx.signal);
     const st = await active.healthCheck();

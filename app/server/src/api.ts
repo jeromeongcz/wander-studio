@@ -308,6 +308,10 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.post('/artifacts/:id/animated-svg/:index/restore', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.restoreRevision(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/from-still', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.copyApprovedStill(id,i,body(req).revision);});
   app.post('/artifacts/:id/animated-svg/:index/approve-artwork', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.approveArtwork(id,i,body(req).revision);});
+  app.post('/artifacts/:id/animated-svg/:index/motion/edit', async (req) => {
+    const {id,i}=sceneAnimation(req);
+    return studio.animation.editMotion(id,i,body(req));
+  });
   app.post('/artifacts/:id/animated-svg/:index/motion-clip/export', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.exportClip(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/motion-clip/save', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.saveMotionClip(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/motion-clip/bind', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.bindClip(id,i,body(req));});
@@ -534,10 +538,23 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
 
     if (settings.activeProvider) llm.text(settings.activeProvider);
     if (settings.fallbackProvider) llm.text(settings.fallbackProvider);
-    await writeLLMSettings(settings);
-    llm.applySettings(settings);
-    if (settings.selectedModel !== undefined) { config.selectedLLMModel = settings.selectedModel; studio.config.selectedLLMModel = settings.selectedModel; }
-    if (settings.defaultToFreeFirst !== undefined) { config.defaultToFreeFirst = settings.defaultToFreeFirst; studio.config.defaultToFreeFirst = settings.defaultToFreeFirst; }
+    await writeLLMSettings(() => {
+      if (settings.activeProvider && settings.activeProvider !== llm.activeIdOrNull() && settings.selectedModel === undefined) {
+        settings.selectedModel = null;
+      }
+      if (config.videoModels && config.videoModelsProvider !== undefined) settings.videoModelsProvider = config.videoModelsProvider;
+      return settings;
+    }, (saved) => {
+      llm.applySettings(saved);
+      if (saved.selectedModel !== undefined) {
+        config.selectedLLMModel = saved.selectedModel;
+        studio.config.selectedLLMModel = saved.selectedModel;
+      }
+      if (saved.defaultToFreeFirst !== undefined) {
+        config.defaultToFreeFirst = saved.defaultToFreeFirst;
+        studio.config.defaultToFreeFirst = saved.defaultToFreeFirst;
+      }
+    });
     return {
       active: llm.activeIdOrNull(),
       fallback: llm.fallbackIdOrNull(),
@@ -549,7 +566,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     ollamaHost: config.ollamaHost,
     openaiCompatible: publicProviderConfig(config.openaiCompatible),
     openrouter: publicProviderConfig(config.openrouter),
-    videoModels: config.videoModels,
+    videoModels: config.videoModelsProvider === undefined || config.videoModelsProvider === llm?.activeIdOrNull() ? config.videoModels : undefined,
     selectedModel: config.selectedLLMModel ?? null,
   });
   app.put('/llm/config', async (req) => {
@@ -591,7 +608,10 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
         for (const [key, value] of Object.entries(vm)) {
           if (!['research', 'script', 'storyboard'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
         }
-        settings.videoModels = { ...config.videoModels, ...vm };
+        const provider = llm.activeIdOrNull();
+        const previous = config.videoModelsProvider === undefined || config.videoModelsProvider === provider ? config.videoModels : undefined;
+        settings.videoModels = { ...previous, ...vm };
+        settings.videoModelsProvider = provider;
       }
       return settings;
     }, (settings) => {
@@ -776,8 +796,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return studio.setCompositionOverride((req.params as { id: string }).id, { camera: b.camera, transition: b.transition, look: b.look }, { reopen: b.reopen === true });
   });
   app.get('/artifacts/:id/preview-frame', async (req, reply) => {
-    const q = req.query as { t?: string; captions?: string };
-    return reply.type('image/png').send(await studio.render.previewFrame((req.params as { id: string }).id, Number(q.t ?? 0), q.captions !== 'false'));
+    const q = req.query as { t?: string; captions?: string; quality?: string };
+    return reply.type('image/png').send(await studio.render.previewFrame((req.params as { id: string }).id, Number(q.t ?? 0), q.captions !== 'false', q.quality === 'proxy'));
   });
   app.post('/artifacts/:id/render', async (req, reply) => {
     const b = body(req);

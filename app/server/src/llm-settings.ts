@@ -34,8 +34,8 @@ export function isProviderEndpoint(value: unknown): value is string {
 
 function parseSettings(value: unknown): LLMSettings {
   const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
-    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels']);
-  for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel']) {
+    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider']);
+  for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel', 'videoModelsProvider']) {
     if (record[key] !== null) strings(record, [key]);
   }
   if (record.defaultToFreeFirst !== undefined && typeof record.defaultToFreeFirst !== 'boolean') throw new Error('Invalid provider preference');

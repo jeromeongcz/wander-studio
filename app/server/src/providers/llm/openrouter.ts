@@ -1,3 +1,4 @@
+import { readTokenUsage } from './token-usage.ts';
 import type { TextLLMProvider, LLMProviderTerms, LLMHealthStatus } from './types.ts';
 import { LLMProviderError } from './types.ts';
 
@@ -146,7 +147,8 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
         return [];
       }
     },
-    async generateText({ prompt, model, temperature, signal, onChunk }) {
+    supportsTextTokenLimit: true,
+    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage }) {
       signal?.throwIfAborted();
       const usedModel = model ?? opts.model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'No model configured for OpenRouter');
@@ -161,6 +163,7 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
             model: usedModel,
             messages: [{ role: 'user', content: prompt }],
             stream: !!onChunk,
+            ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),
             ...(temperature !== undefined ? { temperature } : {}),
           }),
         });
@@ -169,9 +172,12 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
           try { const j = await res.json() as { error?: { message?: string } }; if (j.error?.message) detail = j.error.message; } catch { /* ignore */ }
           throw new LLMProviderError('PROVIDER_ERROR', detail);
         }
-        const text = await sseStreamText(res, onChunk);
-        const j = JSON.parse(text) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+        const text = await sseStreamText(res, res.headers.get('content-type')?.includes('text/event-stream') ? onChunk : undefined);
+        if (onChunk && res.headers.get('content-type')?.includes('text/event-stream')) return text;
+        const j = JSON.parse(text) as { usage?: unknown; choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
         if (j.error?.message) throw new LLMProviderError('PROVIDER_ERROR', `OpenRouter: ${j.error.message}`);
+        const usage = readTokenUsage(j.usage);
+        if (usage) onUsage?.(usage);
         const content = j.choices?.[0]?.message?.content ?? text;
         if (!content.trim()) throw new LLMProviderError('PROVIDER_ERROR', 'OpenRouter returned an empty answer');
         return content;

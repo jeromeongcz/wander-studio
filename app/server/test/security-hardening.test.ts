@@ -144,6 +144,30 @@ test('saved compatible provider keys stay bound to their original origin', async
   } finally { await app.close(); db.close(); }
 });
 
+test('stage model overrides are scoped to the selected provider and can be cleared', async () => {
+  const db = openDb();
+  const registry = new LLMProviderRegistry();
+  for (const id of ['first', 'second']) registry.register({
+    id, kind: 'claude', name: id, terms: { freeTier: '', requiresKey: false, commercialUse: '', privacy: '' },
+    async healthCheck() { return { ok: true, detail: '' }; },
+    async generateText() { return ''; },
+  });
+  registry.setActive('first');
+  const app = buildApi(new Engine(db), { root, selectedLLMModel: 'global-model' }, registry);
+  try {
+    assert.equal((await app.inject({ method: 'PUT', url: '/llm/config', payload: { videoModels: { research: 'first-research-model' } } })).statusCode, 200);
+    const changed = await app.inject({ method: 'PUT', url: '/llm/active', payload: { providerId: 'second' } });
+    assert.equal(changed.statusCode, 200);
+    const current = (await app.inject({ url: '/llm/config' })).json();
+    assert.equal(current.selectedModel, null);
+    assert.equal(current.videoModels, undefined);
+    await app.inject({ method: 'PUT', url: '/llm/active', payload: { providerId: 'first', selectedModel: 'global-model' } });
+    assert.equal((await app.inject({ url: '/llm/config' })).json().videoModels.research, 'first-research-model');
+    await app.inject({ method: 'PUT', url: '/llm/config', payload: { videoModels: { research: '' } } });
+    assert.equal((await readLLMSettings()).videoModels?.research, '');
+  } finally { await app.close(); db.close(); }
+});
+
 test('running progress is already safe in SQLite before the terminal status replaces it', async () => {
   const { JobRunner } = await import('../src/jobs.ts');
   const db = openDb();

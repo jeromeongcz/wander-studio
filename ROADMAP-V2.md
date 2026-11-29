@@ -1,6 +1,6 @@
 # Wander Studio — roadmap v2
 
-Status: Phase 1A implemented and locally verified; integration review pending. Phase 1B project-job recovery is implemented and locally verified; its remaining scope is listed below. Phases 2–7 remain planned. Keep main unchanged. Integrate reviewed and tested phase branches into develop/roadmap-v2 in dependency order.
+Status: Phase 1A security and Phase 1B recovery are implemented; Phase 2 remains partial; the baseline Phase 3 and Phase 4 implementations are present. Follow-ups and later phases are tracked below. Review and integration are pending.
 
 ## Phase 1A — feature/security-hardening
 
@@ -35,6 +35,8 @@ Phase 1B follow-up verified standalone Research Studio recovery through the API 
 
 - [ ] Usage metadata and budgets, quality profiles, adaptive multi-pass, prompt/reference caching, explicit model routing.
 
+Phase 2 currently covers provider-scoped model overrides, optional Animated SVG text output caps, and provider-reported usage for supported text requests. Adaptive passes, prompt/reference caching, aggregate budgets and broader usage reporting remain open. See `docs/roadmap-v2/phase-2.md`.
+
 ### Phase 2 extension — Provider-aware workflow model and reasoning defaults
 
 Implementation branch: feature/ai-token-optimization. Audit and extend existing routing and settings infrastructure; do not duplicate completed features.
@@ -58,7 +60,9 @@ Implementation branch: feature/ai-token-optimization. Audit and extend existing 
 
 ## Phase 3 — feature/animation-engine-v2
 
-- [ ] Deterministic motion amplification, motion validation, timeline, keyframes, rig constraints, presets, secondary motion, parallax.
+- [x] Deterministic motion amplification, motion validation, timeline, keyframes, rig constraints, presets, secondary motion, parallax.
+
+Phase 3 adds local motion strengthening, numeric keyframe editing and undo, rig-aware bounds, and local float, sway, and parallax presets. A six-second CPU preview fixture measured 6 pixels of subject travel before amplification and 24 pixels at 4×. Server and web typechecks and production build passed. Full suite: **290 passed, 0 failed, 3 capability skips**. See `docs/roadmap-v2/phase-3.md`. Integration review is pending.
 
 ### Phase 3 extension — Deterministic and AI-assisted motion correction
 
@@ -79,7 +83,9 @@ Implementation branch: feature/animation-engine-v2. Coordinate with fix/phase-3-
 
 ## Phase 4 — feature/render-optimization
 
-- [ ] Proxy previews, cache integrity and reuse, SVG optimization, hardware-aware encoding, resource scheduling, benchmarks.
+- [x] Proxy previews, cache integrity and reuse, SVG optimization, hardware-aware encoding, resource scheduling, benchmarks.
+
+Phase 4 uses smaller composition proxies, verified render caches, shared render scheduling, static SVG serialization reuse and optional hardware encoding for composition masters. A CPU fixture measured 859 ms for the cold full-size frame, 277 ms for the cold proxy, and 2 ms for a repeat proxy. Typechecks and the production build passed. Full suite: **295 passed, 0 failed, 3 capability skips**. See `docs/roadmap-v2/phase-4.md`. Integration review is pending.
 
 ### Phase 4 review follow-up (fix/phase-4-render-review)
 

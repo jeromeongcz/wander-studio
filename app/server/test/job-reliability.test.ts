@@ -219,3 +219,24 @@ test('research batches follow rejection, retry and cancellation before execution
     assert.equal(studio.research.batch(batch.id).state, 'cancelled');
   } finally { await studio.jobs.idle(); db.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('project research sends its explicitly configured stage model', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wander-research-model-'));
+  const db = openDb();
+  const engine = new Engine(db);
+  const llm = new LLMProviderRegistry();
+  const calls: (string | undefined)[] = [];
+  llm.register({
+    id: 'fixture', kind: 'claude', name: 'Fixture', terms: { freeTier: '', requiresKey: false, commercialUse: '', privacy: '' },
+    async healthCheck() { return { ok: true, detail: '' }; },
+    async generateText({ model }) { calls.push(model); throw new Error('fixture ends the request'); },
+  });
+  llm.setActive('fixture');
+  const studio = new Studio(engine, { root, selectedLLMModel: 'global', videoModelsProvider: 'fixture', videoModels: { research: 'research-model' } }, llm);
+  try {
+    const projectId = engine.createProject('Research model', ['en']);
+    studio.research.startBatch(projectId, { count: 1 });
+    await studio.jobs.idle();
+    assert.deepEqual(calls, ['research-model']);
+  } finally { await studio.jobs.idle(); db.close(); await rm(root, { recursive: true, force: true }); }
+});

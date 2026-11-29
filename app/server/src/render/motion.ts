@@ -156,11 +156,11 @@ export function sceneClipKey(s: SceneClipSpec): string {
   return createHash('sha256').update(JSON.stringify({ v: 1, asset, focal: s.focal, camera: s.camera, crop: s.crop ?? null, d: Math.round(s.duration * 1000), w: s.width, h: s.height, fps: s.fps, effects: s.effects, glitch: s.glitch, hold: s.hold, look: s.look })).digest('hex').slice(0, 32);
 }
 
-export function sceneClipArgs(s: SceneClipSpec, out: string): string[] {
+export function sceneClipArgs(s: SceneClipSpec, out: string, threads?: number): string[] {
   const frames = Math.max(2, Math.round(s.duration * s.fps));
   const crop = coverCrop({ w: s.asset.width, h: s.asset.height }, { w: s.width, h: s.height }, s.focal, s.crop);
   const cropF = `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}`;
-  const enc = ['-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(s.fps), out];
+  const enc = ['-an', '-c:v', 'libx264', ...(threads === undefined ? [] : ['-threads', String(threads)]), '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(s.fps), out];
   if (s.asset.kind === 'video' && s.asset.animated) {
     // Authored clips play forward once. Hold their final frame if narration or the incoming transition needs more time.
     const size = { w: s.width, h: s.height };

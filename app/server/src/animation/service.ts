@@ -8,12 +8,13 @@ import type { TextLLMProvider } from '../providers/llm/types.ts';
 import type { Studio } from '../services.ts';
 import type { StoryboardContent } from '../studios/storyboard.ts';
 import { FRAME } from '../research/sketch.ts';
-import { bad, canonicalArtwork, drawFrame, drawingTarget, parseArtwork, readMotion, readRig } from './model.ts';
+import { bad, canonicalArtwork, drawFrame, drawingTarget, parseArtwork, prepareFrameRenderer, readMotion, readRig } from './model.ts';
 import { ANIMATED_SVG_PRESETS, animatedSvgRenderPreference, animatedSvgRenderCacheMatches, renderAnimatedSvg, renderAnimatedSvgFrame, type AnimatedSvgBackend } from './render.ts';
 import { generateAnimatedArtwork, generateAnimatedScene, type GenerateAnimatedSceneOptions, type ImageReference } from './generate.ts';
 import { buildAnimatedSketchPrompt } from './prompts.ts';
 import { combineCharacterRigs, extractCharacter, placeCharacter, selectCharacterRig } from './character-rig.ts';
 import { bindMotionClip, exportMotionClip } from './motion-clip.ts';
+import { addMotionPreset, amplifyMotion, editMotionKey } from './motion-editor.ts';
 import { suggestDialogueCues } from './dialogue-timing.ts';
 import { ANIMATED_OPTIONAL_STAGES, readAnimatedGenerationControls, readTimedMouthCues } from './generation-controls.ts';
 
@@ -180,6 +181,54 @@ export class AnimatedSvgStudio {
     return this.savePackage(k,{svg:e.svg,animation,rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
       artworkSource:e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash??createHash('sha256').update(e.svg).digest('hex')}});
   }
+  editMotion(id:string, index:number, request:Record<string,unknown>) {
+    const key = this.locate(id,index);
+    const source = this.check(key,request.revision)!;
+    this.current(key,source);
+    this.assertNoAnimationWork(key.project.id);
+    if (!source.artworkApproved) return bad('Approve the artwork before editing motion.');
+    const drawing = parseArtwork(source.svg);
+    const current = source.animation ? readMotion(source.animation,drawing) : undefined;
+    const rig = readRig(source.rig,drawing,current ?? {duration:source.duration,tracks:[]});
+    let animation: NonNullable<Stored['animation']>;
+    let report: ReturnType<typeof amplifyMotion>['report'] | undefined;
+    switch (request.operation) {
+      case 'preset':
+        animation = addMotionPreset(drawing,current,rig,source.duration,request.preset,request.targets);
+        break;
+      case 'amplify': {
+        if (!current) return bad('Save an animation before strengthening its motion.');
+        const result = amplifyMotion(drawing,current,rig,request.targets,request.multiplier);
+        animation = result.animation;
+        report = result.report;
+        break;
+      }
+      case 'undo': {
+        if (typeof request.sourceRevision !== 'string' || request.sourceRevision !== source.parentRevision) {
+          return bad('Choose the immediately previous motion revision.');
+        }
+        const parent = this.revision(key,request.sourceRevision);
+        if (!parent.animation || parent.svg !== source.svg || canonical(parent.rig) !== canonical(source.rig)) {
+          return bad('The previous revision does not share the current artwork and rig.');
+        }
+        animation = readMotion(parent.animation,drawing);
+        readRig(rig,drawing,animation);
+        break;
+      }
+      case 'keyframe':
+        if (!current) return bad('Save an animation before editing its keyframes.');
+        animation = editMotionKey(drawing,current,rig,request);
+        if (canonical(animation) === canonical(current)) return bad('Change the time, value or easing before saving.');
+        break;
+      default:
+        return bad('Choose a local motion edit.');
+    }
+    // Retain source art, rig, metadata and prompts verbatim. Old renders and attached assets belong to their original revision.
+    const {video:_video,verifiedOutput:_output,assetId:_asset,cameraBaked:_baked,...previous} = source;
+    const revision = randomUUID();
+    this.put(key,{...previous,animation,revision,parentRevision:source.revision,state:'draft',duration:animation.duration});
+    return {revision, report};
+  }
   approveArtwork(id:string,i:number,revision:unknown){
     const k=this.locate(id,i),e=this.check(k,revision)!;
     this.current(k,e);
@@ -216,7 +265,7 @@ export class AnimatedSvgStudio {
       const provider=this.s.llm.active();
       if(!provider)throw new EngineError('PROVIDER_ERROR','Choose an AI provider in Settings first.');
       if(b.expectedProvider!==undefined&&b.expectedProvider!==provider.id)throw new EngineError('STALE','The active provider changed. Review its name and confirm again.');
-      const model=this.s.config.videoModels?.storyboard??this.s.config.selectedLLMModel??undefined;
+      const model=this.s.modelForStage('storyboard');
       const targetLayerIds=b.targetLayerIds;
       const artworkStrategy=b.artworkStrategy;
       if(artworkStrategy!==undefined&&(
@@ -368,7 +417,7 @@ export class AnimatedSvgStudio {
     if(pending)return pending;
     if(this.previewsInFlight.size>=3)throw new EngineError('BUSY','Other frames are previewing; retry shortly.');
     const d=parseArtwork(e.svg),m=e.animation&&!artworkOnly?readMotion(e.animation,d):{duration:e.duration,tracks:[]};
-    const run=this.raster(drawFrame(d,m,time,width,height),width,height).then(bytes=>{
+    const run=this.s.render.scheduler.run('preview',()=>this.raster(drawFrame(d,m,time,width,height),width,height)).then(bytes=>{
       for(const [entry,old] of this.previews)if(old.until<=Date.now())this.previews.delete(entry);
       if(bytes.byteLength<=1_000_000){
         if(this.previews.size>=8)this.previews.delete(this.previews.keys().next().value!);
@@ -430,6 +479,7 @@ export class AnimatedSvgStudio {
     const motionOperation=operation==='motion'||operation==='refine-motion';
     const prompts:CapturedPrompts=motionOperation?{baseArtwork:e?.prompts?.baseArtwork}:{};
     const opts:GenerateAnimatedSceneOptions={
+      onTokenUsage: (stage, usage) => ctx.log(`Token usage · ${stage}: ${Object.entries(usage).map(([key, count]) => `${key}=${count}`).join(', ')}`),
       checkpoint:(stage,input,operation)=>ctx.checkpoint(stage,input,operation),
       provider,model,settings:{...settings,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
       baseArtworkPrompt:additionalArt?baseArtworkPrompt+'\nAdditional scene artwork direction: '+additionalArt:baseArtworkPrompt,
@@ -447,7 +497,10 @@ export class AnimatedSvgStudio {
       onProgress:(fraction,message)=>ctx.progress(fraction,message),
       validateArtwork:parseArtwork,
       validate:(v)=>{const d=parseArtwork(v.svg);const m=readMotion(v.animation,d);readRig(reusedRig??v.rig,d,m);},
-      rasterizePreview:(svg,signal)=>{const d=parseArtwork(svg);const {width,height}=this.dims(k,360);return this.raster(drawFrame(d,{duration:1,tracks:[]},0,width,height),width,height,signal);},
+      rasterizePreview:(svg,signal)=>this.s.render.scheduler.run('preview',()=>{
+        const d=parseArtwork(svg);const {width,height}=this.dims(k,360);
+        return this.raster(drawFrame(d,{duration:1,tracks:[]},0,width,height),width,height,signal);
+      }, signal),
     };
     this.check(k,p.revision,true);
     if(motionOperation&&(!e?.artworkApproved))return bad('This artwork revision has not been approved.');
@@ -467,7 +520,10 @@ export class AnimatedSvgStudio {
     const warnings=generated.passes.filter((pass)=>pass.status==='failed').map((pass)=>`${pass.name}: ${pass.note??'This optional generation stage could not be completed.'}`);
     return {revision:saved.revision,state:saved.state,...(warnings.length?{warnings}:{})};
   }
-  async render(ctx:JobCtx){
+  render(ctx:JobCtx) {
+    return this.s.render.scheduler.run('export', () => this.renderRevision(ctx), ctx.signal);
+  }
+  private async renderRevision(ctx:JobCtx){
     const p=ctx.params,k=this.jobKey(ctx),e=this.check(k,p.revision)!;
     this.current(k,e);
     if(!e.animation||e.state==='draft'||e.state==='attached')return bad('Approve an unattached animation first.');
@@ -485,7 +541,7 @@ export class AnimatedSvgStudio {
       const temporary=join(staging,'scene.mp4');
       let lastBucket=-1,lastStage='';
       const {outputPath:_,...video}=await renderAnimatedSvg({outputPath:temporary,width,height,fps,durationSeconds:m.duration,backend,
-        onBackend:(name)=>ctx.progress(.01,`Preparing ${name} animation frames`),frameAt:(t)=>drawFrame(d,m,t,width,height),
+        onBackend:(name)=>ctx.progress(.01,`Preparing ${name} animation frames`),frameAt:prepareFrameRenderer(d,m,width,height),
         assertSafeSvg:parseArtwork,ffprobeOverride:this.s.config.ffprobePath,signal:ctx.signal,onProgress:p=>{
           const part=p.completed/Math.max(1,p.total);
           const raw=p.stage==='frames'?.02+.76*part:p.stage==='encoding'?.79+.17*part:.98;

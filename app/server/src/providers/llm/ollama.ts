@@ -1,3 +1,4 @@
+import { readTokenUsage } from './token-usage.ts';
 import type { TextLLMProvider, LLMProviderTerms, LLMHealthStatus } from './types.ts';
 import { LLMProviderError } from './types.ts';
 
@@ -126,7 +127,8 @@ export function ollamaProvider(fetchFn: typeof fetch = fetch, host = DEFAULT_HOS
         return [];
       }
     },
-    async generateText({ prompt, model, temperature, signal, onChunk }) {
+    supportsTextTokenLimit: true,
+    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage }) {
       signal?.throwIfAborted();
       const usedModel = model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'Ollama requires a model; pick one from the model list');
@@ -136,11 +138,13 @@ export function ollamaProvider(fetchFn: typeof fetch = fetch, host = DEFAULT_HOS
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: usedModel, prompt, stream: !!onChunk, ...(temperature !== undefined ? { temperature } : {}) }),
+          body: JSON.stringify({ model: usedModel, prompt, stream: !!onChunk, ...(temperature !== undefined || maxOutputTokens !== undefined ? { options: { temperature, num_predict: maxOutputTokens } } : {}) }),
         });
         if (!res.ok) throw new LLMProviderError('PROVIDER_ERROR', `Ollama generate returned HTTP ${res.status}`);
         const text = await readStreamBody(res, onChunk);
         const j = JSON.parse(text) as { response?: string; error?: string };
+        const usage = readTokenUsage(j);
+        if (usage) onUsage?.(usage);
         if (j.error) throw new LLMProviderError('PROVIDER_ERROR', `Ollama: ${j.error}`);
         if (!j.response || !j.response.trim()) throw new LLMProviderError('PROVIDER_ERROR', 'Ollama returned an empty answer');
         return j.response;

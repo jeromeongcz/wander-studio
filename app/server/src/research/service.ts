@@ -125,7 +125,7 @@ export class ResearchService {
   /** Queue an automatic research run (a background job). */
   startBatch(projectId: string, o: { count: unknown; focus?: string; notes?: string }) {
     const count = checkCount(o.count);
-    const ai = this.s.pinAI();
+    const ai = this.s.pinAI('research');
     const batchId = this.insertBatch(projectId, { ...o, count, source: 'claude-code', state: 'queued' });
     const job = this.s.jobs.enqueue('research_topics', { projectId, params: { batchId, ai } });
     return { batch: this.batch(batchId), job };
@@ -135,7 +135,7 @@ export class ResearchService {
   startStudioBatch(o: { count: unknown; focus?: string; notes?: string; category?: string }) {
     const count = checkCount(o.count);
     if (this.running.size >= 1) throw new EngineError('BUSY', 'A research run is already going. Wait for it to finish or cancel it.');
-    const ai = this.s.pinAI();
+    const ai = this.s.pinAI('research');
     const batchId = this.s.engine.tx(() => {
       const id = this.insertBatch(null, { ...o, count, source: 'claude-code', state: 'queued' });
       this.db.prepare('UPDATE topic_batches SET provider_pin=? WHERE id=?').run(JSON.stringify(ai), id);
@@ -150,7 +150,7 @@ export class ResearchService {
     const batch = this.batch(batchId);
     if (!batch.can_resume || typeof row?.provider_pin !== 'string') throw new EngineError('BAD_TRANSITION', 'This research batch has no recoverable attempt.');
     const ai = JSON.parse(row.provider_pin);
-    this.s.resolvePinnedAI(ai);
+    this.s.resolvePinnedAI(ai, 'research');
     this.s.engine.tx(() => {
       this.db.prepare(`INSERT INTO studio_batch_attempts(batch_id,attempt,state,message,rejected_json,finished_at)
         SELECT id,(SELECT COUNT(*)+1 FROM studio_batch_attempts WHERE batch_id=?),state,message,rejected_json,finished_at
@@ -204,7 +204,7 @@ export class ResearchService {
     const b = this.batch(batchId);
     try {
     this.db.prepare("UPDATE topic_batches SET state = 'running', finished_at=NULL WHERE id = ?").run(batchId);
-    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai);
+    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
     if (b.project_id === null) {
       await requireJobResources(this.s.config.root, this.s.config.jobResources);
       ctx.signal.throwIfAborted();

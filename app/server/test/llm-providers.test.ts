@@ -171,7 +171,7 @@ test('ollama: listModels and generateText', async () => {
   assert.equal(body.model, 'qwen2.5:32b');
   assert.equal(body.prompt, 'Draw a scene');
   assert.equal(body.stream, false);
-  assert.equal(body.temperature, 0.5);
+  assert.equal(body.options.temperature, 0.5);
 });
 
 test('ollama: generateText requires a model', async () => {
@@ -304,4 +304,30 @@ test('cancelled compatible generation never sends a follow-up provider request',
   });
   await assert.rejects(provider.generateText({ prompt: 'Title', signal: controller.signal }), { name: 'AbortError' });
   assert.deepEqual(requests, ['https://example.test/v1/chat/completions']);
+});
+
+test('text adapters send output token limits and return provider-reported usage', async () => {
+  const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
+  const reports: unknown[] = [];
+  const openAIResponse = { choices: [{ message: { content: 'answer' } }], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 } };
+  const chatFetch = fakeFetch({ '/chat/completions': (req) => {
+    assert.equal(JSON.parse(String(req.body)).max_tokens, 80);
+    return Response.json(openAIResponse);
+  } });
+  const providers = [
+    openAICompatibleProvider({ baseUrl: 'https://example.test/v1', apiKey: 'fixture', model: 'test', fetchFn: chatFetch }),
+    openRouterProvider({ apiKey: 'fixture', model: 'test', fetchFn: chatFetch }),
+    ollamaProvider(fakeFetch({ '/api/generate': (req) => {
+      assert.equal(JSON.parse(String(req.body)).options.num_predict, 80);
+      return Response.json({ response: 'answer', prompt_eval_count: 9, eval_count: 2 });
+    } })),
+  ];
+  for (const provider of providers) {
+    assert.equal(await provider.generateText({ prompt: 'Title', model: 'test', maxOutputTokens: 80, onUsage: usage => reports.push(usage) }), 'answer');
+  }
+  assert.deepEqual(reports, [
+    { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
+    { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
+    { inputTokens: 9, outputTokens: 2 },
+  ]);
 });
