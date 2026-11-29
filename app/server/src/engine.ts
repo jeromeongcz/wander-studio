@@ -286,7 +286,9 @@ export class Engine {
       this.db.prepare('UPDATE artifacts SET current_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, now(), id);
       const fresh = this.get(id);
       if (fresh.state !== 'in_progress') this.transition(fresh, 'in_progress', actor, { versionId, note: `Saved version ${seq}` });
-      const invalidated = this.invalidateDownstream(id);
+      // The first version of an artifact cannot change work that was built before it had content (for example a
+      // migrated project whose scenes were approved before Animation Direction existed), so nothing is invalidated.
+      const invalidated = a.current_version_id ? this.invalidateDownstream(id) : [];
       return { versionId, changed: true, invalidated };
     });
   }

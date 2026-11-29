@@ -19,7 +19,7 @@ import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
 import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
-import { addFormat, addLanguage, createProject, removeFormat, removeLanguage } from './pipeline.ts';
+import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
 import { estimate, isPreset, PRESETS } from './studios/estimator.ts';
 import { newResearchContent } from './studios/research.ts';
 import { listCategories, profileFor } from './studios/storyboard.ts';
@@ -856,7 +856,9 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.post('/archive/restore', async (req, reply) => {
     const b = body(req);
     if (typeof b.path !== 'string') throw new EngineError('VALIDATION', 'path is required');
-    return reply.status(201).send(await studio.archive.restore(b.path, { asCopy: b.as_copy === true }));
+    const restored = await studio.archive.restore(b.path, { asCopy: b.as_copy === true });
+    migrateProjectsToDirection(studio.engine);
+    return reply.status(201).send(restored);
   });
 
   // ---- operations: preflight, jobs, cache ----

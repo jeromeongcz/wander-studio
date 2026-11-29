@@ -105,6 +105,9 @@ async function runBalete(twoScenes: boolean) {
     });
     await ok('PUT', `/artifacts/${storyboard.id}/content`, { content: { ...current.content, scenes } });
     await approve(storyboard.id);
+    const directionId = (await json('GET', `/projects/${project.id}`)).artifacts.find((a: { kind: string }) => a.kind === 'animation_direction').id;
+    await ok('PUT', `/artifacts/${directionId}/content`, { content: { schema: 1, mode: 'static', scenes: [] } });
+    await approve(directionId);
     await ok('PUT', `/projects/${projectId}/animated-svg-settings`, { mode: 'animated', style: 'dark-folklore', fps: 24 });
     const animations = `/artifacts/${storyboard.id}/animated-svg`;
     assert.deepEqual(await json('GET', animations), scenes.map(() => null));

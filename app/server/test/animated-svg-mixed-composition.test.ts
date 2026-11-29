@@ -88,6 +88,8 @@ test('mixed storyboard composes the approved still plus baked SVG clip, obeys na
     }));
     await json('PUT',`/artifacts/${board}/content`,{content:{...original,scenes}});
     await approve(board);
+    await json('PUT',`/artifacts/${artifact('animation_direction')}/content`,{ content: { schema: 1, mode: 'static', scenes: [] } });
+    await approve(artifact('animation_direction'));
     await json('PUT',`/projects/${projectId}/animated-svg-settings`,{mode:'mixed'});
     const png = join(root,'still.png');
     ffmpeg('-f','lavfi','-i','color=blue:s=360x640:r=10:d=0.1','-frames:v','1','-threads','1',png);

@@ -193,6 +193,10 @@ test('focal point: validated, stored, and changing an approved asset needs reope
   const sbArt = (await ctx.call('GET', `/projects/${id}`)).json.artifacts.find((a: any) => a.kind === 'storyboard');
   await ctx.call('POST', `/artifacts/${sbArt.id}/submit`);
   await ctx.call('POST', `/artifacts/${sbArt.id}/approve`, {});
+  const dirArt = (await ctx.call('GET', `/projects/${id}`)).json.artifacts.find((a: any) => a.kind === 'animation_direction');
+  await ctx.call('PUT', `/artifacts/${dirArt.id}/content`, { content: { schema: 1, mode: 'static', scenes: [] } });
+  await ctx.call('POST', `/artifacts/${dirArt.id}/submit`);
+  await ctx.call('POST', `/artifacts/${dirArt.id}/approve`, {});
   for (const s of sb) {
     assert.equal((await ctx.call('POST', `/artifacts/${s.id}/submit`)).status, 200);
     assert.equal((await ctx.call('POST', `/artifacts/${s.id}/approve`, {})).status, 200);

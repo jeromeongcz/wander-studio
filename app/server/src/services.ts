@@ -19,7 +19,8 @@ import type { Scene, StoryboardContent } from './studios/storyboard.ts';
 import { validateCameraOverride, validateTransitionOverride } from './render/resolve.ts';
 import { validateLook } from './render/styles.ts';
 import { validateCinematic } from './studios/direction.ts';
-import { addScene } from './pipeline.ts';
+import { addScene, migrateProjectsToDirection } from './pipeline.ts';
+import { validateDirectionShape, directionReadiness } from './studios/animation-direction.ts';
 import { AssetService } from './assets.ts';
 import { resolveConfig } from './config.ts';
 import { AudioService, validateNarrationShape } from './audio/service.ts';
@@ -117,6 +118,7 @@ export class Studio {
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+    migrateProjectsToDirection(engine); // projects made before the eight-step workflow gain an (unapproved) Animation Direction
   }
 
   /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */
@@ -325,7 +327,8 @@ export class Studio {
         const problems = checkAgainstScript(t.words, script);
         if (problems.length) throw new EngineError('VALIDATION', 'Caption text must match the approved script', problems);
       }
-    } else if (a.kind === 'composition') validateTimelineShape(content);
+    } else if (a.kind === 'animation_direction') validateDirectionShape(content);
+    else if (a.kind === 'composition') validateTimelineShape(content);
     else if (a.kind === 'script_lang') {
       const s = validateScriptShape(content);
       // Per-language isolation: a language's script artifact only ever holds that language.
@@ -362,6 +365,7 @@ export class Studio {
       else if (a.kind === 'audio') r = this.audio.readiness(validateNarrationShape(content), this.scriptSections(a) ?? []);
       else if (a.kind === 'caption') r = await this.captionReadiness(a, content as CaptionTrack);
       else if (a.kind === 'composition') r = this.compositionReadiness(a, content);
+      else if (a.kind === 'animation_direction') r = directionReadiness(validateDirectionShape(content), this.storyboardSceneIds(a.project_id));
       else if (a.kind === 'scene_asset') r = this.assets.sceneReadiness(a.project_id, content, this.plannedAssetType(a));
       else if (a.kind === 'storyboard') {
         const base = this.storyboardBase(a);
@@ -375,6 +379,12 @@ export class Studio {
     }
     this.engine.submitForReview(id, actor);
     return { warnings };
+  }
+
+  private storyboardSceneIds(projectId: string): string[] {
+    const [sb] = this.engine.list(projectId, { kind: 'storyboard' });
+    const c = sb && (this.engine.getContent(sb.id) as StoryboardContent | null);
+    return c ? c.scenes.flatMap((s) => (s.scene_id ? [s.scene_id] : [])) : [];
   }
 
   private languageReadiness(a: Artifact, c: ScriptContent) {

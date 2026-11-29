@@ -4,7 +4,7 @@ import { useAsync, useInterval } from '../hooks';
 import { ProgressFooter, useTask } from '../progress';
 import { Btn, Card, CardIcon, ErrorBox, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
 import type { Artifact, Project, State } from '../types';
-import { STEPS, aggregate, analyze, stepOfPart } from '../pipeline';
+import { LEGACY_PARTS, STEPS, aggregate, analyze, stepOfPart } from '../pipeline';
 import { langName } from '../types';
 import type { StepInfo } from '../pipeline';
 import { Stepper } from '../Stepper';
@@ -14,6 +14,7 @@ import { ResearchStage } from '../stages/Research';
 import { ScriptStage } from '../stages/Script';
 import { LocalizeStage } from '../stages/Localize';
 import { StoryboardStage } from '../stages/Storyboard';
+import { AnimationDirectionStage } from '../stages/AnimationDirection';
 import { VisualsStage } from '../stages/Visuals';
 import { AudioStage } from '../stages/Audio';
 import { CaptionsStage } from '../stages/Captions';
@@ -78,6 +79,7 @@ const PART_HINT: Record<string, (languages: string) => string> = {
   script: () => 'write and approve the base script',
   localize: (l) => `create and approve the ${l} version`,
   storyboard: () => 'approve the storyboard',
+  direction: () => 'approve the animation direction (choose static scenes to skip animation)',
   visuals: () => 'give every scene an approved visual',
   audio: (l) => `approve the ${l} narration`,
   captions: (l) => `check and approve the ${l} captions`,
@@ -192,7 +194,7 @@ export function ProjectPage({ id, stage }: { id: string; stage: string }) {
   const proj = ctx.project;
   const flow = analyze(proj.artifacts);
   const details = stage === 'overview';
-  const part = PARTS.find((x) => x.id === stage) ?? PARTS.find((x) => x.id === flow.steps[flow.current].step.parts[0].id)!;
+  const part = PARTS.find((x) => x.id === (LEGACY_PARTS[stage] ?? stage)) ?? PARTS.find((x) => x.id === flow.steps[flow.current].step.parts[0].id)!;
   const viewing = details ? -1 : stepOfPart(part.id);
   const info = flow.steps[viewing];
   const next = flow.steps[viewing + 1];
@@ -245,6 +247,7 @@ export function ProjectPage({ id, stage }: { id: string; stage: string }) {
                 {part.id === 'script' && <ScriptStage />}
                 {part.id === 'localize' && <LocalizeStage />}
                 {part.id === 'storyboard' && <StoryboardStage />}
+                {part.id === 'direction' && <AnimationDirectionStage />}
                 {part.id === 'visuals' && <VisualsStage />}
                 {part.id === 'audio' && <AudioStage />}
                 {part.id === 'captions' && <CaptionsStage />}

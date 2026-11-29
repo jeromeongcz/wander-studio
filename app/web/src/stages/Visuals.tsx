@@ -36,6 +36,7 @@ function SceneVisuals({ assets, onChanged, sceneArts }: { assets: any[]; onChang
   if (!scenes.length) return <Empty>Create and save the storyboard first. Each scene gets one visual slot here.</Empty>;
   return (
     <div className="stack">
+      {find('animation_direction') && find('animation_direction')!.state !== 'approved' && <div className="notice warn">The animation direction is not approved yet, so scene visuals cannot be approved. Approve it (or choose static scenes) in Animation Direction.</div>}
       {sb.state !== 'approved' && <div className="notice warn">The storyboard is not approved yet, so scene visuals cannot be approved.</div>}
       {scenes.map((s, i) => {
         const art = sceneArts.find((a) => a.scene_id === s.scene_id);

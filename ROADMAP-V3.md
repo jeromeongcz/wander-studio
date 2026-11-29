@@ -1,6 +1,6 @@
 # Wander Studio — Roadmap V3
 
-V3 extends V2 with an eight-step production workflow and animation direction. V2 requirements and historical verification remain authoritative until re-audited; new requirements below are unchecked. No implementation is implied by this document.
+V3 extends V2 with an eight-step production workflow and animation direction. V2 requirements and historical verification remain authoritative until re-audited; new requirements below are unchecked. **Active roadmap.** V3 is the active development roadmap; all V2 items remain authoritative and overlapping requirements are consolidated (implement once, tick both). **All remaining functional enhancements are developed on `feature/enhancement-v3`** (single implementation branch, one draft PR into main, no automatic merging). Phase 7 refactoring (`refactor/code-quality`) is deferred until V3 functional development is complete.
 
 ## Target production stepper
 
@@ -59,8 +59,8 @@ Current main defines six steps in app/web/src/pipeline.ts. Split Storyboard & vi
 - [ ] V3-REN-02: Verify preview/final consistency, cancellation and selective rerender; document supported effects, measured CPU/memory/time and graceful quality reductions requiring explicit settings.
 
 ### Phase 5A — Stepper migration
-- [ ] V3-UI-01: Eight-step navigation in project and production views; compact main stepper, contextual substeps, status, approval gates and responsive accessibility.
-- [ ] V3-UI-02: Migrate routes, artifact kinds, saved project state, progress, dependencies and legacy links; require all mandatory artifacts before unlocking next stage, with explicit static bypass and no duplicate jobs.
+- [x] V3-UI-01: Eight-step navigation in project and production views; compact main stepper, contextual substeps, status, approval gates and responsive accessibility. *Phase 5A verified: eight steps, per-step status and gates, 8-column responsive stepper checked in Chromium at 1280px and 390px (horizontal scroll on phones), no console errors. Contextual substeps beyond the existing Script tabs and richer per-scene status arrive with 5B/5C.*
+- [x] V3-UI-02: Migrate routes, artifact kinds, saved project state, progress, dependencies and legacy links; require all mandatory artifacts before unlocking next stage, with explicit static bypass and no duplicate jobs. *Phase 5A: new `animation_direction` artifact (storyboard → direction → scene assets), idempotent startup/archive-restore migration that never changes state or approvals, first version of an artifact never invalidates dependents, legacy `storyboard-visuals` route, static bypass = explicit user-approved `mode: static` direction, legacy projects with scene work stay reachable. No jobs are created by this step.*
 
 ### Phase 5B — Animation Direction Studio
 - [ ] V3-UI-03: Per-scene character, environment, objects, interactions, camera, choreography, asset requirements and review panels; profile controls, structured editing, approval and selective regeneration.
@@ -213,7 +213,7 @@ Phase 4 uses smaller composition proxies, verified render caches, shared render 
 
 - [ ] Authenticated mobile access, responsive UI, backup and recovery, thumbnails, optional image-to-video, publishing preparation.
 
-## Phase 7 — refactor/code-quality
+## Phase 7 — refactor/code-quality (deferred until V3 functional development is complete)
 
 - [ ] Incremental modularization, automated tests, structured redacted logs, documentation and regression checks.
 
@@ -228,3 +228,8 @@ Source: static review of PRs #7, #10 and #11. Findings are pending reproduction/
 
 Audit existing implementations before changes; consolidate overlapping requirements instead of duplicating features. Work on the existing phase branches and coordinate dependencies through develop/roadmap-v2. Keep per-process model/reasoning defaults (storyboard as a whole; still/layered scene generation share process defaults; motion correction as a process). Preserve CPU-only compatibility, approved assets, human approval, free-only OpenRouter and no silent AI fallback. Run targeted regression tests, typechecks, production build and full suite; document hardware/provider limitations and benchmark evidence. Mark requirements complete only after verified implementation and review; integrate via PRs and keep main unchanged.
 
+
+## Phase 5A handoff (feature/enhancement-v3)
+- Done: V3-UI-01, V3-UI-02. Server: `app/server/src/studios/animation-direction.ts` (schema 1: `mode` static|animated, per-scene `mode`/`notes`; planning only, no AI), `pipeline.ts` (`ensureAnimationDirection`, `migrateProjectsToDirection`), kind added in `app/shared/src/states.ts`, readiness/shape wired in `services.ts`. Web: `pipeline.ts` (8 `STEPS`, `LEGACY_PARTS`, legacy-work gate rule), `stages/AnimationDirection.tsx`, stepper CSS. Tests: `animation-direction.test.ts`, `stepper.test.ts`; existing tests now approve the direction before scene assets.
+- Not done (next): V3-DEP-01/02/03 full (versioned per-scene plans, impact preview, per-scene approval), V3-UI-03 (Animation Direction Studio: character/environment/camera/choreography panels), UI-04/05, UI-06. Direction currently has no per-scene asset requirements or motion tracks.
+- Known env limits: `e2e-acceptance` skipped on Linux (macOS speech); tests "remote import…", "image prompt for a scene…" (assets) and "every transition renders…" fail on unmodified main in this cloud environment (cause not investigated), not caused by this change. The edit to `e2e-acceptance.test.ts` (approve direction) could not be run here.

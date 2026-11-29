@@ -171,6 +171,10 @@ test('editing the scene list syncs scene-asset artifacts; protected when approve
   ctx.engine.saveVersion(asset.id, { file: 'a.png' });
   ctx.engine.submitForReview(asset.id);
   await ctx.call('POST', `/artifacts/${sb}/submit`).then(() => ctx.call('POST', `/artifacts/${sb}/approve`, {})); // storyboard must be approved first
+  const direction = ctx.engine.list(id, { kind: 'animation_direction' })[0];
+  ctx.engine.saveVersion(direction.id, { schema: 1, mode: 'static', scenes: [] });
+  ctx.engine.submitForReview(direction.id);
+  ctx.engine.approve(direction.id, { actor: 'user' });
   ctx.engine.approve(asset.id, { actor: 'user' });
   const before = await getSb(ctx, sb);
   r = await ctx.call('PUT', `/artifacts/${sb}/content`, { content: { ...before.content, scenes: before.content.scenes.slice(1) }, reopen: true });

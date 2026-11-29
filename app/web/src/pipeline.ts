@@ -1,6 +1,6 @@
 import type { Artifact, State } from './types';
 
-/** The six steps a video moves through. Each step groups the existing production stages (parts). */
+/** The eight steps a video moves through. Each step groups the existing production stages (parts). */
 export interface Step {
   id: string;
   n: number;
@@ -15,10 +15,12 @@ export interface Step {
 export const STEPS: Step[] = [
   { id: 'topic', n: 1, label: 'Research Studio', short: 'Search and approve a topic', blurb: 'Search a topic, approve it, then start a video from it.', action: 'Approve your topic', parts: [{ id: 'research', label: 'Topic & research', kinds: ['research'] }] },
   { id: 'script', n: 2, label: 'Script', short: 'Write and localize', blurb: 'Write the base script, then create and approve each language version.', action: 'Write and approve the script', parts: [{ id: 'script', label: 'Base script', kinds: ['script_base'] }, { id: 'localize', label: 'Languages', kinds: ['script_lang'] }] },
-  { id: 'visuals', n: 3, label: 'Storyboard & visuals', short: 'Plan scenes, add images', blurb: 'Turn the script into scenes, then give every scene its approved visual.', action: 'Approve storyboard and visuals', parts: [{ id: 'storyboard', label: 'Storyboard', kinds: ['storyboard'] }, { id: 'visuals', label: 'Visuals', kinds: ['scene_asset'] }] },
-  { id: 'voice', n: 4, label: 'Voice & captions', short: 'Narration and timing', blurb: 'Record or generate the narration, then check caption timing against the approved script.', action: 'Approve voice and captions', parts: [{ id: 'audio', label: 'Voice & audio', kinds: ['audio'] }, { id: 'captions', label: 'Captions', kinds: ['caption'] }] },
-  { id: 'render', n: 5, label: 'Compose & render', short: 'Build the video', blurb: 'Assemble scenes, voice and captions, render, and watch the result.', action: 'Render and approve the video', parts: [{ id: 'compose', label: 'Compose & render', kinds: ['composition', 'final_render'] }] },
-  { id: 'publish', n: 6, label: 'Publish', short: 'Export the package', blurb: 'Export captions and the publishing package. Nothing is uploaded for you.', action: 'Export and publish', parts: [{ id: 'publish', label: 'Export package', kinds: ['subtitle_export'] }] },
+  { id: 'storyboard', n: 3, label: 'Storyboard', short: 'Plan the scenes', blurb: 'Turn the script into scenes. This step only plans; pictures are made in Visuals & Animation.', action: 'Approve the storyboard', parts: [{ id: 'storyboard', label: 'Storyboard', kinds: ['storyboard'] }] },
+  { id: 'direction', n: 4, label: 'Animation Direction', short: 'Plan the motion', blurb: 'Decide which scenes stay still and which are animated. This step only plans; nothing is drawn or animated here.', action: 'Approve the animation direction', parts: [{ id: 'direction', label: 'Animation Direction', kinds: ['animation_direction'] }] },
+  { id: 'visuals', n: 5, label: 'Visuals & Animation', short: 'Make the scenes', blurb: 'Give every scene its approved still or animated visual.', action: 'Approve every scene', parts: [{ id: 'visuals', label: 'Visuals & Animation', kinds: ['scene_asset'] }] },
+  { id: 'voice', n: 6, label: 'Voice & captions', short: 'Narration and timing', blurb: 'Record or generate the narration, then check caption timing against the approved script.', action: 'Approve voice and captions', parts: [{ id: 'audio', label: 'Voice & audio', kinds: ['audio'] }, { id: 'captions', label: 'Captions', kinds: ['caption'] }] },
+  { id: 'render', n: 7, label: 'Compose & render', short: 'Build the video', blurb: 'Assemble scenes, voice and captions, render, and watch the result.', action: 'Render and approve the video', parts: [{ id: 'compose', label: 'Compose & render', kinds: ['composition', 'final_render'] }] },
+  { id: 'publish', n: 8, label: 'Publish', short: 'Export the package', blurb: 'Export captions and the publishing package. Nothing is uploaded for you.', action: 'Export and publish', parts: [{ id: 'publish', label: 'Export package', kinds: ['subtitle_export'] }] },
 ];
 
 export type Agg = State | 'none';
@@ -51,13 +53,19 @@ export function analyze(arts: Artifact[]): { steps: StepInfo[]; current: number;
     const agg = aggregate(mine);
     const done = agg === 'approved';
     steps.push({ step, agg, done, locked: !open, attention: mine.some((a) => ['needs_revision', 'rejected', 'failed'].includes(a.state)), waiting: mine.some((a) => a.state === 'awaiting_review'), artifacts: mine });
-    if (!done) open = false;
+    // Projects made before Animation Direction existed may already have scene work. Their approvals are kept, so that
+    // work stays reachable; approving the direction is still needed before new scene work can be approved.
+    const legacyWork = step.id === 'direction' && arts.some((a) => a.kind === 'scene_asset' && a.current_version_id);
+    if (!done && !legacyWork) open = false;
   }
   const firstUndone = steps.findIndex((s) => !s.done);
   return { steps, current: firstUndone === -1 ? steps.length - 1 : firstUndone, allDone: firstUndone === -1 };
 }
 
 export const stepOfPart = (partId: string) => STEPS.findIndex((s) => s.parts.some((p) => p.id === partId));
+
+/** Routes from before the eight-step workflow still open the right place (the old "Storyboard & visuals" step used these ids). */
+export const LEGACY_PARTS: Record<string, string> = { 'storyboard-visuals': 'storyboard', 'animation-direction': 'direction' };
 
 /** The stage page (route id) that shows an artifact of this kind. */
 export const partOfKind = (kind: string) => STEPS.flatMap((s) => s.parts).find((p) => p.kinds.includes(kind))?.id ?? 'overview';
