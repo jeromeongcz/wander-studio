@@ -424,6 +424,27 @@ const MIGRATIONS: string[] = [
    ALTER TABLE scene_basis ADD COLUMN anim_motion_fp TEXT;
    ALTER TABLE scene_basis ADD COLUMN audio_fp TEXT;`,
 
+  // Every AI call: provider, model, stage, duration, outcome and the token counts the provider reported. NULL means the
+  // figure was not reported (never zero). No prompts or answers are kept.
+  `CREATE TABLE ai_usage (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    job_id TEXT,
+    stage TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT,
+    reasoning TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    total_tokens INTEGER,
+    cost_usd REAL,
+    duration_ms INTEGER NOT NULL,
+    ok INTEGER NOT NULL,
+    error_code TEXT,
+    recorded_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_ai_usage_project ON ai_usage(project_id, stage);`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

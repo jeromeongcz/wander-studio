@@ -21,6 +21,8 @@ import { validateLook } from './render/styles.ts';
 import { validateCinematic } from './studios/direction.ts';
 import { addScene, migrateProjectsToDirection } from './pipeline.ts';
 import { recordBasis, backfillSceneBasis } from './scene-status.ts';
+import { metered } from './ai-usage.ts';
+import type { UsageInfo } from './ai-usage.ts';
 import { validateDirectionShape, directionReadiness, diffDirection } from './studios/animation-direction.ts';
 import { AssetService } from './assets.ts';
 import { resolveConfig } from './config.ts';
@@ -142,6 +144,11 @@ export class Studio {
     const selection = this.pinAI(stage);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
     return { provider: this.llm.active()!, model: selection.model ?? undefined };
+  }
+
+  /** The provider with every text request recorded in the usage ledger (AI-DEF-10). Behaviour is otherwise identical. */
+  meter<T extends TextLLMProvider>(provider: T, info: UsageInfo): T {
+    return metered(this.engine, provider, info);
   }
 
   diagnostic(value: unknown) {

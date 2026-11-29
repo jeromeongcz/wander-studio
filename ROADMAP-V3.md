@@ -359,3 +359,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 ## ANI-03 handoff (V2 item, built during V3)
 - Done: `parseMotion`, `motion_mean`/`motion_windows` in the render QC metrics, the `low-motion` finding, 3 tests in `render-qc.test.ts` (now 11). The QC card shows the finding like the others.
 - Next: the V2 AI-DEF audit.
+
+## AI-DEF-10 handoff (V2 item, built during V3)
+- Done: `ai-usage.ts`, `ai_usage` migration, `Studio.meter` and its three call sites (research, script writer, sketch drawing), `GET /ai/usage`, `ai-usage.test.ts` (5, fake provider). Existing research, script and sketch tests still pass.
+- Audit notes for AI-DEF-03 and AI-DEF-05 are in `ROADMAP-V2.md`. The profiles (Economy, Balanced, Quality), recommended defaults, header dropdown and free-only enforcement checks need real provider catalogs to avoid inventing capability or cost data, so they wait for a selected provider.

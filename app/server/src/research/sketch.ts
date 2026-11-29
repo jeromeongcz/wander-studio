@@ -335,7 +335,7 @@ export class SketchArtist {
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
     let call = 0;
-    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => active.generateText({ prompt: instructions, model, signal: o.signal }));
+    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => this.s.meter(active, { stage: 'storyboard', project_id: projectId, job_id: ctx.job.id, model }).generateText({ prompt: instructions, model, signal: o.signal }));
     let svg: string;
     try {
       svg = checkSvg(await generate(prompt), size);

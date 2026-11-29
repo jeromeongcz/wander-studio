@@ -22,6 +22,7 @@ import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
 import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequirements } from './studios/animation-direction.ts';
 import { assetProgress } from './job-progress.ts';
+import { summarizeUsage } from './ai-usage.ts';
 import { artifactImpact, backfillSceneBasis, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
@@ -804,6 +805,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return { has_timeline: has, stale: has ? studio.render.isStale(id) : true, duration: has ? content!.duration : null, scenes: has ? content!.scenes?.length : 0, captions: has ? !!content!.captions?.enabled : false };
   });
   app.get('/projects/:id/scene-status', async (req) => ({ scenes: sceneStatus(studio.engine, (req.params as { id: string }).id, studio.animation) }));
+  // what the AI has been asked to do and what it cost in tokens, where the provider says; unreported figures are not zero
+  app.get('/ai/usage', async (req) => summarizeUsage(studio.engine, { project_id: (req.query as { project_id?: string }).project_id || undefined, stage: (req.query as { stage?: string }).stage || undefined }));
   app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
   app.get('/artifacts/:id/timeline-findings', async (req) => {
     const a = studio.engine.get((req.params as { id: string }).id);
