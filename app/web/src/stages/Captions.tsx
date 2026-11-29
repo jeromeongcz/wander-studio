@@ -112,7 +112,7 @@ function LangCaptions({ lang }: { lang: string }) {
         </div>
       </Card>
       <div className="row gap wrap">
-        <Btn kind="primary" disabled={!dirty} onClick={async () => { const r = await saveArtifact(art.id, c); push('ok', r.changed ? 'Captions saved' : 'No changes'); done(); }}>Save captions</Btn>
+        <Btn kind="primary" disabled={!dirty} onClick={async () => { const r = await saveArtifact(art.id, c, { baseVersionId: doc.data?.current_version_id ?? '' }); push('ok', r.changed ? 'Captions saved' : 'No changes'); done(); }}>Save captions</Btn>
         <Btn onClick={async () => { const r = await api.post(`/artifacts/${art.id}/captions/export`); setExp(r); push('ok', 'Subtitle files written to the project folder'); reload(); }}>Export .srt / .vtt</Btn>
         {exportArt && <span className="muted small">Subtitle export: {exportArt.state.replace('_', ' ')}</span>}
       </div>

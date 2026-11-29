@@ -82,7 +82,7 @@ function LangEditor({ lang }: { lang: string }) {
 
   const edit = (patch: any) => { setC({ ...c, ...patch }); setDirty(true); };
   const save = async () => {
-    const r = await saveArtifact(art.id, c);
+    const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' });
     push('ok', r.changed ? 'Saved' : 'No changes to save');
     done();
   };

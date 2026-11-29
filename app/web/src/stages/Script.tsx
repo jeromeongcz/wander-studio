@@ -27,7 +27,7 @@ export function ScriptStage() {
   if (!c) return <Loading />;
   const edit = (patch: any) => { setC({ ...c, ...patch }); setDirty(true); };
   const save = async () => {
-    const r = await saveArtifact(art.id, c);
+    const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' });
     push('ok', r.changed ? 'Script saved' : 'No changes to save');
     if (r.invalidated?.length) push('warn', `${r.invalidated.length} dependent step(s) now need revision`);
     setDirty(false);

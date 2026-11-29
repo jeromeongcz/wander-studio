@@ -23,7 +23,7 @@ function ResearchNotes() {
   if (!c) return <Loading />;
   const edit = (patch: any) => { setC({ ...c, ...patch }); setDirty(true); };
   const save = async () => {
-    const r = await saveArtifact(art.id, c);
+    const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' });
     push('ok', r.changed ? 'Research saved' : 'No changes to save');
     setDirty(false);
     reload();

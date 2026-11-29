@@ -388,7 +388,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
   return (
     <>
       {plan && <ArtifactBar artifact={art} onChanged={done} actions={c && <Btn kind="primary" disabled={!dirty} title={dirty ? 'Save your changes' : 'No changes to save'} onClick={async () => {
-        try { const r = await saveArtifact(art.id, c); push('ok', r.changed ? 'Storyboard saved' : 'No changes'); done(); }
+        try { const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' }); push('ok', r.changed ? 'Storyboard saved' : 'No changes'); done(); }
         catch (error) { fail(error); }
       }}>Save storyboard</Btn>}>{dirty && <Pill tone="warn">unsaved</Pill>}</ArtifactBar>}
       <section className="board-head">
