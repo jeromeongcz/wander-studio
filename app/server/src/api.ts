@@ -19,6 +19,8 @@ import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
 import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
+import { inspectTimeline } from './render/inspect.ts';
+import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
 import { estimate, isPreset, PRESETS } from './studios/estimator.ts';
 import { newResearchContent } from './studios/research.ts';
@@ -776,6 +778,13 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const content = studio.engine.getContent(id) as { version?: number; duration?: number; scenes?: unknown[]; captions?: { enabled?: boolean }; format?: unknown } | null;
     const has = !!content && content.version === 1;
     return { has_timeline: has, stale: has ? studio.render.isStale(id) : true, duration: has ? content!.duration : null, scenes: has ? content!.scenes?.length : 0, captions: has ? !!content!.captions?.enabled : false };
+  });
+  app.get('/artifacts/:id/timeline-findings', async (req) => {
+    const a = studio.engine.get((req.params as { id: string }).id);
+    if (a.kind !== 'composition') throw new EngineError('VALIDATION', 'Not a composition');
+    const content = studio.engine.getContent(a.id) as Timeline | null;
+    if (!content || content.version !== 1) return { has_timeline: false, findings: [] };
+    return { has_timeline: true, findings: inspectTimeline(content) };
   });
   app.post('/artifacts/:id/build-timeline', async (req) => studio.buildComposition((req.params as { id: string }).id, { reopen: body(req).reopen === true, effects: typeof body(req).effects === 'string' ? (body(req).effects as string) : undefined, look: body(req).look }));
   app.put('/artifacts/:id/scenes/:sceneId/override', async (req) => {

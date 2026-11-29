@@ -63,6 +63,9 @@ const sb = (await call('GET', `/artifacts/${one('storyboard').id}`)).content;
 sb.scenes = sb.scenes.map((s, i) => ({ ...s, draft: false, visual_description: [`Close-up of an octopus drifting over a reef`, `Diagram of the three hearts and the gills`, `Text card: follow for more`][i % 3] }));
 await call('PUT', `/artifacts/${one('storyboard').id}/content`, { content: sb });
 await approve(one('storyboard').id);
+// Animation Direction is a planning step; the demo uses static scenes (an explicit choice the person approves).
+await call('PUT', `/artifacts/${one('animation_direction').id}/content`, { content: { schema: 1, mode: 'static', scenes: [] } });
+await approve(one('animation_direction').id);
 
 const OWN = { type: 'own', commercial_use: 'yes' };
 const sceneArts = engine.list(pid, { kind: 'scene_asset' });

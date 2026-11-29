@@ -70,7 +70,7 @@ Current main defines six steps in app/web/src/pipeline.ts. Split Storyboard & vi
 - [ ] V3-UI-05 *(audited in 5C, not ticked)*: Per-asset generation and correction, reusable artwork/rigs/presets, version history, job status and checkpoint controls; integrate existing header scene status and job manager.
 
 ### Phase 5D — Editor and post-production
-- [ ] V3-UI-06: Unified timeline editor, track controls, preview, undo, inspection findings and targeted correction.
+- [x] V3-UI-06: Unified timeline editor, track controls, preview, undo, inspection findings and targeted correction. *Phase 5D verified: `TrackEditor` in Compose & Render (scenes, narration, captions, music and sound-effect tracks on one time axis with the preview playhead; click to seek; narration gain/mute, music ducking, sound-effect removal), session-persistent Undo through artifact version restore, and deterministic `inspectTimeline` findings (`GET /artifacts/:id/timeline-findings`; no AI) with Show, go-to-step and one-click mix corrections. Mix edits use the existing narration `/mix` endpoint, so approved narration asks first and Compose relocks until narration and captions are re-approved. Browser-checked in Chromium on a synthetic timeline fixture (apply fix, return, undo, phone width). Not verified: a real FFmpeg render after an edit, and findings on a timeline built from real narration (no TTS engine here).*
 - [ ] V3-POST-01: Voice, sound effects, ambience, music, captions, audio mixing and timing reconciliation; compose transitions/effects, final QC and render; publishing thumbnail, metadata and export package. Reuse existing V2 work.
 
 ### Phase 6 — Platform
@@ -242,3 +242,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 - Done: V3-UI-04. `Storyboard.tsx` takes `view` ('plan' | 'produce'); `Visuals.tsx` has the new first tab; Project.tsx unchanged (Storyboard step uses the default plan view).
 - V3-UI-05 audit: per-scene generation/correction, revision history, job status, checkpoint resume and the animated-vector library already exist inside `AnimatedSvgScenePanel` and the job footer, and are now reachable in Visuals & Animation. Not done: reusable rigs/presets library, per-asset (not per-scene) correction for still scenes, header Scene Status popup and full Job Manager integration (Phase 5 extension / QUE-01), and per-asset checkpoint counts (DEP-02). Scene production mode select (`animation_plan.mode`) still appears in the Storyboard scene settings for mixed projects and overlaps with Animation Direction; reconcile in a later pass.
 - Not browser-run: generation itself (needs an AI provider; none selected in this environment).
+
+## Phase 5D handoff
+- Done: V3-UI-06. `render/inspect.ts`, `TrackEditor.tsx`, Compose wiring, `.te-*` styles, `timeline-inspect.test.ts`. `scripts/seed-demo.mjs` now approves a static Animation Direction (it broke after 5A because scene assets need an approved direction).
+- Still open: V3-POST-01 (audio mixing and timing reconciliation, transitions/effects, final QC, publishing package; reuse V2), V3-DEP-01/02/03, V3-UI-05 remainder, V3-PLAT-01, Phase 6/7. The editor does not move or trim scenes on the axis (scene timing still comes from narration and the storyboard) and does not edit per-clip music gain or sound-effect positions beyond removal.

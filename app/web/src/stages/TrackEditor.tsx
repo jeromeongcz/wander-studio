@@ -1,0 +1,121 @@
+import { useState } from 'react';
+import { api } from '../api';
+import { withReopen } from '../actions';
+import { useAsync } from '../hooks';
+import { useProject } from '../pages/Project';
+import { Btn, Card, Pill, fmtSec, useToast } from '../ui';
+
+interface Mix {
+  narration_gain_db?: number;
+  music?: { clip_id: string; start?: number; gain_db?: number; fade_in?: number; fade_out?: number; loop?: boolean }[];
+  sfx?: { clip_id: string; at: number; gain_db?: number }[];
+  ducking?: { enabled: boolean; amount?: number; release_ms?: number };
+}
+type Fix = { kind: 'stage'; stage: string; label: string } | { kind: 'mix'; label: string; mix: Mix };
+interface Finding { id: string; severity: 'error' | 'warn' | 'info'; track: string; scene_id?: string; at: number; message: string; fix?: Fix }
+interface Edit { artifactId: string; versionId: string | null; label: string }
+
+// The undo list survives leaving the page: editing approved narration reopens the Voice step, which locks Compose until it is approved again.
+const KEY = (id: string) => `wander-editor-undo:${id}`;
+const loadUndo = (id: string): Edit[] => { try { const v = JSON.parse(sessionStorage.getItem(KEY(id)) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const saveUndo = (id: string, v: Edit[]) => { try { sessionStorage.setItem(KEY(id), JSON.stringify(v.slice(-20))); } catch { /* private mode: undo just lasts this visit */ } };
+
+const TONE = { error: 'bad', warn: 'warn', info: 'info' } as const;
+const pct = (s: number, total: number) => `${Math.max(0, Math.min(100, (s / (total || 1)) * 100))}%`;
+
+/**
+ * One timeline for everything in the video: scenes, narration, captions, music and sound effects on a shared time axis
+ * with the preview's playhead, per-track controls, undo for the edits made here, and the deterministic inspection
+ * findings with a targeted correction for each. Edits go through the same endpoints as the steps that own them.
+ */
+export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCaptions, onChanged }: { comp: { id: string; current_version_id: string | null }; lang: string; timeline: any; time: number; onTime: (t: number) => void; captions: boolean; onCaptions: (on: boolean) => void; onChanged: () => void }) {
+  const { project, find } = useProject();
+  const { push, fail } = useToast();
+  const audio = find('audio', lang);
+  const found = useAsync(() => api.get<{ findings: Finding[] }>(`/artifacts/${comp.id}/timeline-findings`), [comp.id, comp.current_version_id]);
+  const [undo, setUndoState] = useState<Edit[]>(() => loadUndo(comp.id));
+  const setUndo = (f: (u: Edit[]) => Edit[]) => setUndoState((u) => { const n = f(u); saveUndo(comp.id, n); return n; });
+  const mix: Mix = timeline.audio?.mix ?? {};
+  const total: number = timeline.duration;
+  const words: { start: number; end: number }[] = timeline.captions?.words ?? [];
+  const chunks: { start: number; duration: number }[] = timeline.audio?.chunks ?? [];
+  const findings = found.data?.findings ?? [];
+
+  /** Change the mix (owned by the narration step). Approved narration asks first; the previous version stays for Undo. */
+  const applyMix = async (next: Mix, label: string) => {
+    if (!audio) return;
+    try {
+      const before = audio.current_version_id;
+      await withReopen((reopen) => api.put(`/artifacts/${audio.id}/mix`, { mix: next, reopen }));
+      setUndo((u) => [...u, { artifactId: audio.id, versionId: before, label }]);
+      push('ok', `${label}. Narration changed, so it needs your approval again in Voice & captions; then rebuild the timeline.`);
+      onChanged();
+    } catch (e) { fail(e); }
+  };
+  const undoLast = async () => {
+    const last = undo[undo.length - 1];
+    if (!last?.versionId) return;
+    try {
+      await api.post(`/artifacts/${last.artifactId}/restore`, { versionId: last.versionId });
+      setUndo((u) => u.slice(0, -1));
+      push('ok', `Undid: ${last.label}`);
+      onChanged();
+    } catch (e) { fail(e); }
+  };
+  const gain = mix.narration_gain_db ?? 0;
+  const muted = gain <= -40;
+  const step = (db: number) => Math.max(-40, Math.min(12, (muted ? 0 : gain) + db));
+
+  const row = (label: string, controls: React.ReactNode, lane: React.ReactNode) => (
+    <div className="te-row" role="group" aria-label={`${label} track`}>
+      <div className="te-head"><b>{label}</b><div className="row gap wrap">{controls}</div></div>
+      <div className="te-lane" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); onTime(Math.max(0, Math.min(total, ((e.clientX - r.left) / r.width) * total))); }}>
+        {lane}
+        <i className="te-playhead" style={{ left: pct(time, total) }} />
+      </div>
+    </div>
+  );
+  const block = (start: number, dur: number, text: string, key: string | number, on = false) => (
+    <span key={key} className={`te-block${on ? ' on' : ''}`} style={{ left: pct(start, total), width: pct(dur, total) }} title={`${text} · ${fmtSec(start)}`}>{text}</span>
+  );
+
+  return (
+    <Card title="Timeline editor" actions={<><Pill tone={findings.some((f) => f.severity === 'error') ? 'bad' : findings.length ? 'warn' : 'good'}>{findings.length ? `${findings.length} finding${findings.length === 1 ? '' : 's'}` : 'No findings'}</Pill>
+      <Btn small disabled={!undo.length || !undo[undo.length - 1].versionId} onClick={undoLast} title={undo.length ? `Undo: ${undo[undo.length - 1].label}` : 'Nothing to undo'}>Undo</Btn></>}>
+      <div className="stack">
+        <p className="muted small" style={{ margin: 0 }}>Click a track to move the preview. Audio changes belong to the narration step: approved narration asks first, and Undo restores the previous version (which stays in history).</p>
+        {row('Scenes', <span className="muted small">{timeline.scenes.length} scenes</span>, timeline.scenes.map((s: any) => block(s.start, s.duration, `${s.index + 1}`, s.scene_id, time >= s.start && time < s.start + s.duration)))}
+        {row('Narration',
+          <>
+            <Btn small onClick={() => applyMix({ ...mix, narration_gain_db: step(-1) }, 'Lowered narration')} aria-label="Lower narration gain">−</Btn>
+            <span className="small" aria-live="polite">{muted ? 'Muted' : `${gain} dB`}</span>
+            <Btn small onClick={() => applyMix({ ...mix, narration_gain_db: step(1) }, 'Raised narration')} aria-label="Raise narration gain">+</Btn>
+            <label className="small"><input type="checkbox" checked={muted} onChange={(e) => applyMix({ ...mix, narration_gain_db: e.target.checked ? -40 : 0 }, e.target.checked ? 'Muted narration' : 'Unmuted narration')} /> Mute</label>
+          </>,
+          chunks.map((c, i) => block(c.start, c.duration, `Part ${i + 1}`, i)))}
+        {row('Captions', <label className="small"><input type="checkbox" checked={captions} onChange={(e) => onCaptions(e.target.checked)} /> Show in preview</label>,
+          words.length ? block(words[0].start, words[words.length - 1].end - words[0].start, `${words.length} words`, 'c') : null)}
+        {row('Music',
+          <label className="small"><input type="checkbox" checked={!!mix.ducking?.enabled} onChange={(e) => applyMix({ ...mix, ducking: { ...mix.ducking, enabled: e.target.checked } }, e.target.checked ? 'Turned on ducking' : 'Turned off ducking')} /> Duck under narration</label>,
+          (mix.music ?? []).map((m, i) => block(m.start ?? 0, total - (m.start ?? 0), `Music ${i + 1} · ${m.gain_db ?? 0} dB`, i)))}
+        {row('Sound effects', <span className="muted small">{(mix.sfx ?? []).length} placed</span>,
+          (mix.sfx ?? []).map((x, i) => <button key={i} type="button" className="te-marker" style={{ left: pct(x.at, total) }} title={`Sound effect at ${fmtSec(x.at)}. Click to remove.`} aria-label={`Remove sound effect ${i + 1} at ${fmtSec(x.at)}`}
+            onClick={(e) => { e.stopPropagation(); applyMix({ ...mix, sfx: (mix.sfx ?? []).filter((_, k) => k !== i) }, 'Removed a sound effect'); }} />))}
+      </div>
+      <h4 style={{ marginBottom: 4 }}>Inspection findings</h4>
+      {found.loading ? <p className="muted small">Checking the timeline…</p> : !findings.length ? <p className="muted small">The timeline passed every check: visuals, timing, captions and audio.</p> : (
+        <ul className="te-findings">
+          {findings.map((f) => (
+            <li key={f.id}>
+              <Pill tone={TONE[f.severity]}>{f.severity}</Pill>
+              <span className="grow">{f.message} <span className="muted small">({f.track} · {fmtSec(f.at)})</span></span>
+              <Btn small kind="ghost" onClick={() => onTime(f.at)}>Show</Btn>
+              {f.fix?.kind === 'stage' && <a className="btn btn-sm" href={`#/p/${project.id}/${f.fix.stage}`}>{f.fix.label}</a>}
+              {f.fix?.kind === 'mix' && <Btn small kind="primary" onClick={() => applyMix(f.fix!.kind === 'mix' ? (f.fix as { mix: Mix }).mix : mix, f.fix!.label)}>{f.fix.label}</Btn>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}

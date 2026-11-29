@@ -7,6 +7,7 @@ import { Btn, Card, Empty, Icon, Loading, Modal, Pill, Tabs, fmtBytes, fmtSec, u
 import { formatName, langName } from '../types';
 import type { Artifact } from '../types';
 import { TimelinePlayer } from './TimelinePlayer';
+import { TrackEditor } from './TrackEditor';
 import { CaptionSlider, DirectionCard, useCinematic } from './Direction';
 
 export function ComposeStage() {
@@ -78,6 +79,7 @@ function Composition({ lang, format }: { lang: string; format: string }) {
     <div className="stack">
       <TimelineBuilder lang={lang} format={format} timeline={tl} built={!!st?.has_timeline} stale={!!st?.stale} onBuild={build} onPick={setT} at={t} />
       <ArtifactBar artifact={comp} onChanged={done} />
+      {tl && <TrackEditor comp={comp} lang={lang} timeline={tl} time={t} onTime={setT} captions={captions} onCaptions={setCaptions} onChanged={done} />}
 
       {(tl || (renders.data?.length ?? 0) > 0) && (
         <div className="compose-wrap">
