@@ -3,7 +3,7 @@ import { Btn, Field } from '../ui';
 
 type Joint = { id: string; target: string; pivot: [number, number] };
 type FieldDef = { key: string; label: string; kind: 'target' | 'pivot' | 'num' | 'target2'; min?: number; max?: number; step?: number; fallback?: number; optional?: boolean };
-interface Kind { id: string; group: 'Character' | 'Environment' | 'Physics'; label: string; hint: string; fields: FieldDef[] }
+interface Kind { id: string; group: 'Character' | 'Environment' | 'Physics' | 'Contact'; label: string; hint: string; fields: FieldDef[] }
 
 const T = (label = 'Part (SVG group)'): FieldDef => ({ key: 'target', label, kind: 'target' });
 const P: FieldDef = { key: 'pivot', label: 'Pivot (where it turns)', kind: 'pivot' };
@@ -19,6 +19,10 @@ const KINDS: Kind[] = [
   { id: 'fire', group: 'Environment', label: 'Fire flicker', hint: 'Irregular but repeatable flame height.', fields: [T('Flame group'), P, N('flicker', 'Flicker', 0.02, 0.4, 0.12, 0.02), N('seed', 'Variation seed', 0, 9999, 1, 1)] },
   { id: 'fall', group: 'Environment', label: 'Rain or snow', hint: 'A repeating pattern slides down one tile at a time. Draw the layer as a seamless tile.', fields: [T('Pattern group'), { key: 'tile', label: 'Tile height (px)', kind: 'num', min: 2, max: 4000, step: 1, fallback: 120 }] },
   { id: 'rise', group: 'Environment', label: 'Smoke or steam', hint: 'A repeating pattern rises and fades.', fields: [T('Pattern group'), { key: 'tile', label: 'Tile height (px)', kind: 'num', min: 2, max: 4000, step: 1, fallback: 90 }, N('opacity', 'Starting opacity', 0.1, 1, 0.7)] },
+  { id: 'dust', group: 'Contact', label: 'Dust at footfalls', hint: 'A puff at every step, placed where the foot lands. Needs a rig with foot joints.', fields: [T('Dust group (top level)'), N('size', 'Size', 1, 4, 1.5), N('seconds', 'Seconds', 0.15, 3, 0.5)] },
+  { id: 'splash', group: 'Contact', label: 'Splash at footfalls', hint: 'A puff that rises and fades at every step (puddles, water).', fields: [T('Splash group (top level)'), N('rise', 'Rise (px)', 0, 300, 30, 1), N('seconds', 'Seconds', 0.15, 3, 0.5)] },
+  { id: 'shadow', group: 'Contact', label: 'Contact shadow', hint: 'A shadow under the body that shrinks and fades when it leaves the ground.', fields: [T('Shadow group (top level)'), N('fall', 'Falloff', 0, 1, 0.5, 0.1), N('opacity', 'Opacity', 0.05, 1, 0.5, 0.05)] },
+  { id: 'vegetation', group: 'Contact', label: 'Vegetation bends as someone passes', hint: 'Turns away from the body while it is near and springs back.', fields: [T('Grass or bush group'), P, { key: 'x', label: 'Where it grows (x)', kind: 'num', min: -10000, max: 10000, step: 1 }, N('radius', 'Reach (px)', 5, 1000, 60, 1), N('degrees', 'Bend (degrees)', 1, 45, 14, 1)] },
   { id: 'spring', group: 'Physics', label: 'Follow-through spring', hint: 'A part trails its driver, overshoots and settles (hair, a cape). The driver must already turn.', fields: [T('Trailing part'), { key: 'follow', label: 'Driver (already turning)', kind: 'target2' }, N('stiffness', 'Stiffness', 2, 40, 14, 1), N('damping', 'Damping', 0.05, 1.5, 0.35, 0.05), N('gain', 'Gain', 0, 3, 1)] },
   { id: 'drop', group: 'Physics', label: 'Drop and bounce', hint: 'Falls under gravity, lands, bounces lower each time and rests.', fields: [T('Falling part'), { key: 'from', label: 'Height (px)', kind: 'num', min: 1, max: 4000, step: 1, fallback: 300 }, N('start', 'Starts at (s)', 0, 60, 0), N('restitution', 'Bounciness', 0, 0.9, 0.45, 0.05)] },
   { id: 'attach', group: 'Physics', label: 'Attach to a moving part', hint: 'A held prop repeats its driver’s turning and moving exactly.', fields: [T('Held part'), { key: 'to', label: 'Driver (already moving)', kind: 'target2' }] },
@@ -50,6 +54,7 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds
       if (f.kind === 'pivot') base.pivot = pivot();
     }
     if (k.group === 'Character') return { operation: 'procedural', character: { [k.id]: base } };
+    if (k.group === 'Contact') return { operation: 'interactions', interactions: k.id === 'vegetation' ? { vegetation: [base] } : { [k.id]: base } };
     if (k.group === 'Environment') return { operation: 'procedural', environment: { effects: [{ kind: k.id, ...base }] } };
     if (k.id === 'spring') { const { target: t, ...rest } = base; return { operation: 'physics', physics: [{ kind: 'spring', target: t, follow: { target: values.follow }, ...rest }] }; }
     if (k.id === 'attach') return { operation: 'physics', physics: [{ kind: 'attach', target, to: values.to }] };
@@ -63,7 +68,7 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds
       <div className="row gap wrap">
         <Field label="Effect">
           <select value={kind} onChange={(e) => { setKind(e.target.value); setValues({}); }}>
-            {(['Character', 'Environment', 'Physics'] as const).map((g) => <optgroup key={g} label={g}>{KINDS.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>)}
+            {(['Character', 'Environment', 'Physics', 'Contact'] as const).map((g) => <optgroup key={g} label={g}>{KINDS.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>)}
           </select>
         </Field>
         {k.fields.map((f) => f.kind === 'target' || f.kind === 'target2' ? (

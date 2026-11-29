@@ -130,3 +130,29 @@ export function inspectMotion(drawing: Drawing, motion: Motion, rig: Rig | undef
   return { sampled: series.length, fps, feet, hip, planted_samples: planted, max_slip_px: round(maxSlip), max_balance_ratio: maxBalance, findings, passed: !findings.some((f) => f.severity === 'error') };
 }
 const round = (x: number) => Number(x.toFixed(3));
+
+export interface Contact { t: number; foot: string; x: number; y: number }
+export interface Track2 { t: number; x: number; y: number; height: number }
+
+/**
+ * When and where each foot touches the ground, and where the body is over time, read from the rig's real pose. A contact is
+ * the moment a foot arrives on the ground (it was off it a moment before). `height` is how far the hips are above the
+ * lowest ground reached, so a jump or a bounce lifts it. Feet and hip are found by name unless given.
+ */
+export function footContacts(drawing: Drawing, motion: Motion, rig: Rig, options: InspectOptions = {}): { contacts: Contact[]; body: Track2[]; feet: string[]; hip: string | null; ground: number } {
+  const fps = Math.max(4, Math.min(60, Math.round(options.fps ?? 24)));
+  const ids = new Set(rig.joints.map((j) => j.id));
+  for (const id of [...(options.feet ?? []), ...(options.hip ? [options.hip] : [])]) if (!ids.has(id)) throw new EngineError('VALIDATION', `There is no rig joint called "${id}".`);
+  const feet = options.feet ?? rig.joints.filter((j) => FOOT.test(j.id) || FOOT.test(j.target)).map((j) => j.id);
+  const hip = options.hip ?? rig.joints.find((j) => HIP.test(j.id) || HIP.test(j.target))?.id ?? feet[0] ?? null;
+  if (!feet.length) throw new EngineError('VALIDATION', 'No foot joints were found. Name the feet to place contact effects.');
+  const count = Math.max(1, Math.floor(motion.duration * fps));
+  const series = Array.from({ length: count + 1 }, (_, i) => { const t = Math.min(motion.duration, i / fps); return { t, pose: new Map(poseAt(drawing, motion, rig, t).map((p) => [p.id, p])) }; });
+  const ground = Math.max(...series.flatMap((s) => feet.map((f) => s.pose.get(f)!.y)));
+  const tol = Math.max(0.5, drawing.size[1] * 0.0008);
+  const down = (s: typeof series[number], f: string) => s.pose.get(f)!.y >= ground - tol;
+  const contacts: Contact[] = [];
+  for (let i = 1; i < series.length; i++) for (const f of feet) if (down(series[i], f) && !down(series[i - 1], f)) contacts.push({ t: round(series[i].t), foot: f, x: round(series[i].pose.get(f)!.x), y: round(series[i].pose.get(f)!.y) });
+  const body = series.map((s) => { const p = s.pose.get(hip ?? feet[0])!; return { t: round(s.t), x: round(p.x), y: round(p.y), height: round(Math.max(0, ground - Math.max(...feet.map((f) => s.pose.get(f)!.y)) + 0)) }; });
+  return { contacts: contacts.sort((a, b) => a.t - b.t), body, feet, hip, ground };
+}
