@@ -1,20 +1,36 @@
 // Quality check of an actual rendered video (QC-01). Everything reported here is measured from the file with
 // ffprobe/ffmpeg: blank (black) frames, frozen frames, silence, loudness and peak, and whether duration, size, frame
 // rate and the audio stream match what the render was supposed to produce. Deterministic; no AI, no network.
+import { execFile } from 'node:child_process';
 import { run } from '../media.ts';
 
+/** Run a tool and return its raw output (for one tiny decoded frame). */
+function runBuffer(bin: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(Object.assign(new Error('Cancelled'), { code: 'CANCELLED' }));
+    const child = execFile(bin, args, { encoding: 'buffer', maxBuffer: 1024 * 1024, timeout: 30_000, signal }, (error, stdout) => {
+      if (signal?.aborted) return reject(Object.assign(new Error('Cancelled'), { code: 'CANCELLED' }));
+      if (error) return reject(error);
+      resolve(stdout);
+    });
+    child.stdin?.end();
+  });
+}
+
 export interface Span { start: number; end: number }
-export interface QcExpected { duration: number; width: number; height: number; fps: number; has_audio: boolean }
+export interface QcExpected { duration: number; width: number; height: number; fps: number; has_audio: boolean; /** seconds at which one scene gives way to the next, when known */ cuts?: number[] }
 export interface QcMetrics {
   duration: number | null; width: number | null; height: number | null; fps: number | null; has_audio_stream: boolean;
   black: Span[]; frozen: Span[]; silent: Span[]; loudness_lufs: number | null; true_peak_db: number | null;
   /** average frame-to-frame luma change (0..255) over the whole video, and for each second of it; how much actually moves on screen */
   motion_mean?: number | null; motion_windows?: number[];
+  /** brightness (0..1) just before and after each cut, when the cut times were known */
+  cut_brightness?: { at: number; before: number; after: number }[];
 }
 export interface QcFinding { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }
 export interface QcReport { checked_at: string; metrics: QcMetrics; findings: QcFinding[]; passed: boolean }
 
-export const QC = { motionLow: 0.15, motionSpan: 3, durationTolerance: 0.5, blackWarn: 0.5, blackError: 2, frozenInfo: 1, frozenWarn: 8, silenceWarn: 3, loudMin: -30, loudMax: -9, peakWarn: -1, peakError: 0 } as const;
+export const QC = { cutJump: 0.5, motionLow: 0.15, motionSpan: 3, durationTolerance: 0.5, blackWarn: 0.5, blackError: 2, frozenInfo: 1, frozenWarn: 8, silenceWarn: 3, loudMin: -30, loudMax: -9, peakWarn: -1, peakError: 0 } as const;
 
 /** Parse "key: value" pairs of an ffmpeg detector into spans (start/end, or start + duration). */
 export function parseSpans(log: string, startKey: string, endKey: string, durationKey?: string): Span[] {
@@ -112,6 +128,9 @@ export function judge(m: QcMetrics, x: QcExpected): QcFinding[] {
     if (m.true_peak_db !== null && m.true_peak_db > QC.peakError) out.push({ id: 'clipping', severity: 'error', message: `The audio clips (peak ${m.true_peak_db.toFixed(1)} dBFS).` });
     else if (m.true_peak_db !== null && m.true_peak_db > QC.peakWarn) out.push({ id: 'peak', severity: 'warn', message: `The audio peak is ${m.true_peak_db.toFixed(1)} dBFS, close to clipping.` });
   }
+  for (const c of m.cut_brightness ?? []) {
+    if (Math.abs(c.after - c.before) > QC.cutJump) out.push({ id: `cut-jump:${c.at.toFixed(2)}`, severity: 'warn', at: c.at, message: `The picture jumps from ${c.before < c.after ? 'dark to bright' : 'bright to dark'} at the cut at ${c.at.toFixed(1)}s (brightness ${(c.before * 100).toFixed(0)}% to ${(c.after * 100).toFixed(0)}%). If that is not intended, match the two scenes' lighting or use a fade.` });
+  }
   const rank = { error: 0, warn: 1, info: 2 } as const;
   return out.sort((a, b) => rank[a.severity] - rank[b.severity] || (a.at ?? 0) - (b.at ?? 0));
 }
@@ -147,6 +166,20 @@ export async function qcRender(file: string, x: QcExpected, bins: { ffmpeg: stri
     const l = parseLoudness(stderr);
     metrics.loudness_lufs = l.lufs;
     metrics.true_peak_db = l.peak;
+  }
+  if (width !== null && duration !== null && x.cuts?.length) {
+    const luma = async (t: number): Promise<number | null> => {
+      try {
+        const r = await runBuffer(bins.ffmpeg, ['-v', 'error', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-vf', 'scale=16:16,format=gray', '-f', 'rawvideo', '-'], signal);
+        return r.length >= 256 ? r.reduce((a, b) => a + b, 0) / r.length / 255 : null;
+      } catch (e) { if ((e as { code?: string }).code === 'CANCELLED') throw e; return null; }
+    };
+    const out: NonNullable<QcMetrics['cut_brightness']> = [];
+    for (const at of x.cuts.filter((c) => c > 0.3 && c < duration - 0.3).slice(0, 60)) {
+      const [before, after] = [await luma(at - 0.12), await luma(at + 0.12)];
+      if (before !== null && after !== null) out.push({ at: Number(at.toFixed(2)), before: Number(before.toFixed(3)), after: Number(after.toFixed(3)) });
+    }
+    metrics.cut_brightness = out;
   }
   const findings = judge(metrics, x);
   return { checked_at: new Date().toISOString(), metrics, findings, passed: !findings.some((f) => f.severity === 'error') };

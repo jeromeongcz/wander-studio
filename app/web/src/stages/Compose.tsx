@@ -21,8 +21,54 @@ export function ComposeStage() {
         <Tabs value={lang} onChange={setLang} items={project.languages.map((l) => ({ id: l, label: langName(l) }))} />
       </div>
       <Tabs value={fmt} onChange={setFmt} items={formats.map((f) => ({ id: f, label: formatName(f) }))} />
+      <TimingReconciliation />
       <Composition key={`${lang}-${fmt}`} lang={lang} format={fmt} />
     </>
+  );
+}
+
+type TimingRow = { index: number; scene_id: string; title: string; estimate_seconds: number | null; motion_seconds: number | null; revision: string | null; animation_state: string | null; needs_attention: boolean; narration: { lang: string; seconds: number; delta: number | null; needs_retime: boolean; can_retime: boolean }[] };
+
+/** Plan, saved motion and measured narration side by side for every scene, with a one-click retime of the motion (a new draft revision you approve again). */
+function TimingReconciliation() {
+  const { find } = useProject();
+  const sb = find('storyboard');
+  const { push, fail } = useToast();
+  const data = useAsync(() => (sb ? api.get<{ scenes: TimingRow[] }>(`/artifacts/${sb.id}/timing-reconciliation`) : Promise.resolve(null)), [sb?.id, sb?.current_version_id]);
+  const [busy, setBusy] = useState<number | null>(null);
+  const rows = data.data?.scenes ?? [];
+  if (!sb || !rows.length) return null;
+  const attention = rows.filter((r) => r.needs_attention);
+  const retime = async (r: TimingRow, seconds: number) => {
+    setBusy(r.index);
+    try {
+      await api.post(`/artifacts/${sb.id}/animated-svg/${r.index}/motion/edit`, { revision: r.revision, operation: 'retime', duration: seconds });
+      push('ok', `Scene ${r.index + 1}: motion retimed to ${seconds.toFixed(1)}s as a new draft. Approve it again, then rebuild the timeline.`);
+      data.reload();
+    } catch (e) { fail(e); } finally { setBusy(null); }
+  };
+  return (
+    <Card title="Timing: plan, motion and narration" actions={<Pill tone={attention.length ? 'warn' : 'good'}>{attention.length ? `${attention.length} scene${attention.length === 1 ? '' : 's'} out of step` : 'In step'}</Pill>}>
+      <div style={{ overflowX: 'auto' }}>
+        <table className="table" aria-label="Scene timing">
+          <thead><tr><th>Scene</th><th>Planned</th><th>Motion</th><th>Narration</th><th /></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.scene_id}>
+                <td>{r.index + 1}. {r.title}</td>
+                <td>{r.estimate_seconds === null ? '—' : fmtSec(r.estimate_seconds)}</td>
+                <td>{r.motion_seconds === null ? 'no animation' : fmtSec(r.motion_seconds)}</td>
+                <td>{r.narration.length ? r.narration.map((n) => <div key={n.lang}>{langName(n.lang)}: {fmtSec(n.seconds)}{n.delta !== null && n.needs_retime ? <span className="muted small"> ({n.delta > 0 ? '+' : ''}{n.delta.toFixed(1)}s vs motion)</span> : null}</div>) : <span className="muted">not measured yet</span>}</td>
+                <td>{r.revision && r.narration.filter((n) => n.needs_retime).map((n) => (
+                  <Btn key={n.lang} small disabled={!n.can_retime || busy !== null} title={n.can_retime ? 'Stretch or shrink the motion to the narration. Artwork is untouched; the result is a draft you approve again.' : 'Too different to retime (more than 4×).'} onClick={() => retime(r, n.seconds)}>Retime to {langName(n.lang)}</Btn>
+                ))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted small" style={{ marginBottom: 0 }}>Narration lengths come from the real audio. Scenes without animation keep their planned length; the timeline builder follows the narration.</p>
+    </Card>
   );
 }
 

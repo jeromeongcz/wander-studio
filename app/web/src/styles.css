@@ -756,5 +756,6 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .ml-storyboard .ml-span, .ml-audio .ml-span { background: #c77d0a; }
 @media (max-width: 700px) { .ml-row { grid-template-columns: 1fr; } }
 
+@media (pointer: coarse), (max-width: 760px) { .te-marker::before { content: ''; position: absolute; inset: -10px -16px; } } /* a 44px touch target around the thin marker */
 .te-marker.on { outline: 2px solid var(--brand-ink, #0b3d37); }
 .te-sfx input { width: 88px; }

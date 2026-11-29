@@ -267,6 +267,18 @@ export class AnimatedSvgStudio {
       return {lang:r.lang_code,seconds:r.audio_seconds,delta,needs_retime:delta!==null&&Math.abs(delta)>tolerance,can_retime:factor!==null&&factor>=0.25&&factor<=4};
     })};
   }
+  /** Every scene's planned length, saved motion length and measured narration side by side, with what could be retimed (read-only). */
+  timingReconciliation(storyboardId:string){
+    const a=this.s.engine.get(storyboardId);
+    if(a.kind!=='storyboard')throw new EngineError('NOT_FOUND','Storyboard not found.');
+    const c=this.s.engine.getContent(a.id) as StoryboardContent|null;
+    return {scenes:(c?.scenes??[]).map((sc,index)=>{
+      if(!sc.scene_id)return null;
+      const t=this.motionTiming(storyboardId,index),e=this.get(this.locate(storyboardId,index));
+      return {index,scene_id:sc.scene_id,title:sc.title,estimate_seconds:t.estimate_seconds,motion_seconds:t.motion_seconds,narration:t.narration,
+        revision:e?.revision??null,animation_state:e?.state??null,needs_attention:t.narration.some(n=>n.needs_retime)};
+    }).filter(Boolean)};
+  }
   /**
    * Where the subject goes during the clip, how the scene's camera frames it, and a tracking camera that follows it.
    * The subject is a rig joint (named, else the hips). Read-only: applying a camera is a separate, explicit storyboard edit.

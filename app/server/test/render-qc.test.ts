@@ -171,3 +171,19 @@ test('judge: a low-motion run of three seconds is reported, a shorter one is not
   assert.deepEqual(judge(m, { ...expected({ duration: 8 }) }).map((f) => f.id), ['low-motion:2']);
   assert.deepEqual(judge({ ...m, motion_windows: [2, 2, 0.05, 0.05, 2, 2, 2, 2] }, expected({ duration: 8 })), []);
 });
+
+test('a hard dark-to-bright cut is reported from the real decoded frames; a similar cut is not', async () => {
+  const out = join(dir, 'cuts.mp4');
+  // 2 s dark grey, then 2 s white, then 2 s near-white: one big jump at 2 s, none at 4 s
+  execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=0x202020:s=320x240:r=30:d=2', '-f', 'lavfi', '-i', 'color=c=white:s=320x240:r=30:d=2', '-f', 'lavfi', '-i', 'color=c=0xeeeeee:s=320x240:r=30:d=2',
+    '-filter_complex', '[0][1][2]concat=n=3:v=1:a=0', '-pix_fmt', 'yuv420p', out]);
+  const r = await qcRender(out, expected({ duration: 6, has_audio: false, cuts: [2, 4] }), bins);
+  assert.deepEqual(r.metrics.cut_brightness!.map((c) => c.at), [2, 4]);
+  const jumps = r.findings.filter((f) => f.id.startsWith('cut-jump'));
+  assert.deepEqual(jumps.map((f) => [f.id, f.severity]), [['cut-jump:2.00', 'warn']]);
+  assert.match(jumps[0].message, /dark to bright/);
+  const without = await qcRender(out, expected({ duration: 6, has_audio: false }), bins);
+  assert.equal(without.metrics.cut_brightness, undefined, 'no cut times, no cut check');
+  assert.equal(r.passed, true, 'a warning does not fail the check');
+});

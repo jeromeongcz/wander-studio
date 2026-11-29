@@ -104,3 +104,22 @@ test('refused up front without artwork approval, with a bad instruction, or past
   assert.equal(again.statusCode, 429, 'the one-request budget for this project is used');
   assert.equal(w.calls.length, 1);
 });
+
+test('timing reconciliation lines up plan, motion and narration for every scene, and a retime fixes only the motion', async () => {
+  const w = world(() => '{}');
+  const rev = await ready(w);
+  w.engine.db.prepare('INSERT INTO scene_timing (scene_id, lang_code, audio_seconds, updated_at) VALUES (?,?,?,?)').run('motion', 'en', 4.5, new Date().toISOString());
+  const board = w.base.split('/')[2];
+  const r = (await w.app.inject({ url: `/artifacts/${board}/timing-reconciliation` })).json();
+  assert.equal(r.scenes.length, 1);
+  const s = r.scenes[0];
+  assert.deepEqual({ estimate: s.estimate_seconds, motion: s.motion_seconds, state: s.animation_state, attention: s.needs_attention }, { estimate: 6, motion: 6, state: 'draft', attention: true });
+  assert.deepEqual(s.narration.map((n: { lang: string; seconds: number; delta: number; can_retime: boolean }) => [n.lang, n.seconds, n.delta, n.can_retime]), [['en', 4.5, -1.5, true]]);
+  const fix = await w.post('/0/motion/edit', { revision: s.revision, operation: 'retime', duration: s.narration[0].seconds });
+  assert.equal(fix.statusCode, 200, fix.body);
+  const after = (await w.app.inject({ url: `/artifacts/${board}/timing-reconciliation` })).json().scenes[0];
+  assert.equal(after.motion_seconds, 4.5);
+  assert.equal(after.needs_attention, false);
+  assert.equal(after.animation_state, 'draft', 'the person approves the retimed motion again');
+  assert.ok(rev);
+});

@@ -595,7 +595,14 @@ export class RenderService {
     const r = this.getRender(renderId);
     const file = join(this.config.root, r.rel_path);
     if (!existsSync(file)) throw new EngineError('NOT_FOUND', 'The rendered file is missing from disk. Render it again.');
-    return qcRender(file, { duration: r.duration_seconds, width: r.width, height: r.height, fps: r.fps, has_audio: !!r.has_audio }, { ffmpeg: this.ffmpeg, ffprobe: this.ffprobe }, signal);
+    // scene cuts from the composition's timeline, only when it still matches this render's length
+    let cuts: number[] | undefined;
+    try {
+      const comp = this.engine.list(r.project_id, { kind: 'composition' }).find((c) => c.lang_code === r.lang_code && c.format === r.format);
+      const tl = comp?.current_version_id ? (this.engine.getContent(comp.id) as { duration?: number; scenes?: { start: number }[] } | null) : null;
+      if (tl?.scenes && Math.abs((tl.duration ?? 0) - r.duration_seconds) <= 0.5) cuts = tl.scenes.slice(1).map((s) => s.start);
+    } catch { cuts = undefined; }
+    return qcRender(file, { duration: r.duration_seconds, width: r.width, height: r.height, fps: r.fps, has_audio: !!r.has_audio, cuts }, { ffmpeg: this.ffmpeg, ffprobe: this.ffprobe }, signal);
   }
 
   getRender(id: string): RenderRow {
