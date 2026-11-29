@@ -12,6 +12,8 @@ const stem = (s: string) => norm(s).replace(/(ies)$/, 'y').replace(/s$/, '');
 export interface PlanMotionSuggestion {
   environment?: { wind?: { strength: number }; effects: Record<string, unknown>[] };
   camera?: { parallax: { layers: { target: string; depth: string | number }[]; travel: number; direction: string } };
+  /** character interactions for the `characters` motion edit */
+  characters?: Record<string, unknown>[];
   applied: string[];
   unmatched: string[];
   needs_pivot: { target: string; why: string }[];
@@ -34,7 +36,7 @@ const KIND_WORDS: [RegExp, string][] = [
   [/glow|flicker|lamp|lantern|candle|window|torch/, 'glow'], [/sway|rustle|wind|blow|swing|tree|grass|leaf|leaves|bush|reed/, 'sway'],
 ];
 
-export function suggestFromPlan(drawing: Drawing, plan: SceneDirection | undefined): PlanMotionSuggestion {
+export function suggestFromPlan(drawing: Drawing, plan: SceneDirection | undefined, duration = 6): PlanMotionSuggestion {
   const out: PlanMotionSuggestion = { applied: [], unmatched: [], needs_pivot: [] };
   if (!plan || plan.mode !== 'animated') { out.unmatched.push('This scene is not planned as animated.'); return out; }
   const effects: Record<string, unknown>[] = [];
@@ -63,6 +65,36 @@ export function suggestFromPlan(drawing: Drawing, plan: SceneDirection | undefin
     const wind = plan.physics?.wind;
     out.environment = { ...(typeof wind === 'number' ? { wind: { strength: Math.min(1, Math.max(0, wind)) } } : {}), effects };
   }
+  // interactions between two named things: approach, reach or pass, placed in the actor's own beat when the plan has one
+  const chars: Record<string, unknown>[] = [];
+  const armOf = (actor: string): { arm: string; pivot: [number, number] } | null => {
+    const root = drawing.ids.get(actor);
+    if (!root) return null;
+    const found: string[] = [];
+    const walk = (el: typeof root) => { for (const c of el.children) { if (typeof c === 'string') continue; const id = [...drawing.ids.entries()].find(([, e]) => e === c)?.[0]; if (c.tag === 'g' && id && /arm|hand/i.test(id)) found.push(id); walk(c); } };
+    walk(root);
+    if (found.length !== 1) return null;
+    const ab = groupBounds(drawing, found[0]), body = groupBounds(drawing, actor);
+    if (!ab || !body) return null;
+    const cx = (body.x0 + body.x1) / 2;
+    return { arm: found[0], pivot: [Math.round(Math.abs(ab.x0 - cx) < Math.abs(ab.x1 - cx) ? ab.x0 : ab.x1), Math.round((ab.y0 + ab.y1) / 2)] };
+  };
+  for (const it of plan.interactions ?? []) {
+    const label = `${it.actor} ${it.action} ${it.target}`;
+    const actor = matchGroup(drawing, it.actor), target = matchGroup(drawing, it.target ?? '');
+    if (!actor || !target || actor === target) { out.unmatched.push(`${label} (the actor and the target must each match one artwork group)`); continue; }
+    const beat = plan.beats?.find((b) => norm(b.actor) === norm(it.actor));
+    const start = Math.min(duration - 0.2, Math.max(0, beat?.start ?? 0)), end = Math.min(duration, Math.max(start + 0.5, beat?.end ?? duration * 0.5));
+    const text = it.action.toLowerCase();
+    if (/pass|cross|swap/.test(text)) { chars.push({ kind: 'pass', a: actor, b: target, start, end }); out.applied.push(`${label} → pass`); }
+    else if (/reach|hand|give|grab|pick|point|offer|touch/.test(text)) {
+      const arm = armOf(actor);
+      if (!arm) { out.unmatched.push(`${label} (needs exactly one arm or hand group inside "${actor}" that can be measured)`); continue; }
+      chars.push({ kind: 'reach', actor, arm: arm.arm, target, start, end, pivot: arm.pivot }); out.applied.push(`${label} → ${arm.arm} reaches`);
+    } else if (/approach|walk|go|move|meet|toward|towards|run/.test(text)) { chars.push({ kind: 'approach', actor, target, start, end }); out.applied.push(`${label} → approach`); }
+    else out.unmatched.push(`${label} (no interaction matches these words: approach, reach or pass)`);
+  }
+  if (chars.length) out.characters = chars.slice(0, 8);
   const layers: { target: string; depth: string | number }[] = [];
   for (const l of plan.layers ?? []) {
     const target = matchGroup(drawing, l.name, true);

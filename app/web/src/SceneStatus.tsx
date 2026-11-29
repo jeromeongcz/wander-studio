@@ -27,6 +27,8 @@ export function SceneStatus({ projectId }: { projectId: string }) {
   const project = useAsync(() => api.get<Project>(`/projects/${projectId}`), [projectId]);
   const jobs = useAsync(() => api.get<Job[]>(`/jobs?project_id=${projectId}`), [projectId]);
   const sbId = project.data?.artifacts.find((a) => a.kind === 'storyboard')?.id;
+  const usage = useAsync(() => (open ? api.get<{ stages: { stage: string; calls: number; seconds: number; calls_left: number | null; seconds_left: number | null; reasoning: string | null }[] }>(`/ai/budget?project_id=${projectId}`) : Promise.resolve(null)), [open, projectId, jobs.data?.length]);
+  const usageTotals = useAsync(() => (open ? api.get<{ summary: { calls: number; failed: number; calls_without_tokens: number; by_stage: { stage: string; provider: string; model: string | null; calls: number }[] } }>(`/ai/usage?project_id=${projectId}`) : Promise.resolve(null)), [open, projectId, jobs.data?.length]);
   const sketches = useAsync(() => (open && sbId ? api.get<any[]>(`/artifacts/${sbId}/sketches`) : Promise.resolve(null)), [open, sbId]);
   const animated = useAsync(() => (open && sbId ? api.get<any[]>(`/artifacts/${sbId}/animated-svg`) : Promise.resolve(null)), [open, sbId]);
   // Per-picture progress comes from the job's saved checkpoints (one per finished picture), never from a guess.
@@ -92,6 +94,13 @@ export function SceneStatus({ projectId }: { projectId: string }) {
               <div className="bar-prog"><i style={{ width: `${(progress.data.progress.done / progress.data.progress.total) * 100}%` }} /></div>
               {stopped && <span className="muted">{stopped.state === 'cancelled' ? 'Cancelled.' : 'Stopped.'} Finished pictures are kept and are not redrawn.{stopped.error?.message ? ` ${stopped.error.message}` : ''}</span>}
             </div>
+          )}
+          {usageTotals.data && usageTotals.data.summary.calls > 0 && (
+            <p className="small muted" data-testid="ss-usage">
+              AI used on this project: {usageTotals.data.summary.by_stage.map((g) => `${g.stage} ${g.calls}× via ${g.provider}${g.model ? ` (${g.model})` : ''}`).join(', ')}
+              {usage.data?.stages.some((x) => x.calls_left !== null || x.seconds_left !== null) ? '. Left in budget: ' + usage.data.stages.filter((x) => x.calls_left !== null || x.seconds_left !== null).map((x) => `${x.stage} ${[x.calls_left !== null ? `${x.calls_left} request(s)` : '', x.seconds_left !== null ? `${x.seconds_left}s` : ''].filter(Boolean).join(', ')}`).join('; ') : ''}
+              {usageTotals.data.summary.calls_without_tokens ? '. Token counts are unavailable from this provider.' : ''}
+            </p>
           )}
           <ul className="ss-list">
             {scenes.map((s) => {

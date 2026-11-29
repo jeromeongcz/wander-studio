@@ -67,3 +67,19 @@ test('group bounds: shapes, translates, paths, and honest nulls', async () => {
   assert.equal(groupBounds(d, 'empty'), null);
   assert.equal(groupBounds(d, 'nope'), null);
 });
+
+test('interactions between two named things become approach, reach or pass edits the compiler accepts', async () => {
+  const { addCharacters } = await import('../src/animation/motion-editor.ts');
+  const d = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+    <g id="mira"><rect x="40" y="150" width="30" height="80"/><g id="mira_arm"><rect x="70" y="160" width="40" height="8"/></g></g>
+    <g id="tomas"><rect x="320" y="150" width="30" height="80"/></g><g id="lantern"><circle cx="200" cy="260" r="10"/></g></svg>`);
+  const s = suggestFromPlan(d, plan({
+    interactions: [{ actor: 'Mira', action: 'reaches for', target: 'lantern' }, { actor: 'Tomas', action: 'walks toward', target: 'Mira' }, { actor: 'Mira', action: 'sings to', target: 'Tomas' }, { actor: 'Dragon', action: 'passes', target: 'Mira' }],
+    beats: [{ start: 1, end: 3, actor: 'Mira', action: 'reaches' }],
+  }), 6);
+  assert.deepEqual((s.characters ?? []).map((c) => c.kind), ['reach', 'approach']);
+  assert.deepEqual({ start: s.characters![0].start, end: s.characters![0].end, pivot: s.characters![0].pivot }, { start: 1, end: 3, pivot: [70, 164] }, 'in Mira\'s own beat, at the shoulder end of her arm');
+  assert.equal(s.unmatched.length, 2, 'singing and an unknown actor are listed');
+  const m = readMotion({ duration: 6, tracks: [{ target: 'lantern', property: 'opacity', keys: [{ time: 0, value: 1 }, { time: 6, value: 1 }] }] }, d);
+  assert.ok(addCharacters(d, m, undefined, s.characters).animation.tracks.length >= 3);
+});

@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Resvg } from '@resvg/resvg-js';
+import { drawFrame, parseArtwork, readMotion } from '../src/animation/model.ts';
+import { addCharacters } from '../src/animation/motion-editor.ts';
+import { compileCharacters } from '../src/animation/multi-character.ts';
+
+// Mira on the left with an arm pointing right-down at rest; Tomas on the right; a rock between. Each is one group of plain shapes.
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+<g id="mira"><rect x="40" y="150" width="30" height="80" fill="#c33"/><g id="mira_arm"><rect x="70" y="160" width="40" height="8" fill="#c33"/></g></g>
+<g id="tomas"><rect x="320" y="150" width="30" height="80" fill="#33c"/></g>
+<g id="rock"><circle cx="200" cy="260" r="10" fill="#888"/></g>
+<g id="blob"><rect width="10" height="10" transform="rotate(20)" fill="#000"/></g></svg>`;
+const d = parseArtwork(svg);
+const m = readMotion({ duration: 6, tracks: [{ target: 'rock', property: 'opacity', keys: [{ time: 0, value: 1 }, { time: 6, value: 1 }] }] }, d);
+const tr = (t: { tracks: { target: string; property: string }[] }, id: string, p: string) => t.tracks.find((x) => x.target === id && x.property === p) as unknown as { keys: { time: number; value: number | [number, number] }[] };
+
+test('approach: the actor slides toward the target and stops the requested gap short, then holds', () => {
+  const { animation, report } = addCharacters(d, m, undefined, [{ kind: 'approach', actor: 'mira', target: 'tomas', start: 1, end: 3, gap: 50 }]);
+  const k = tr(animation, 'mira', 'translate').keys;
+  assert.deepEqual(k.map((x) => x.time), [0, 1, 3, 6]);
+  // Mira spans x 40..110 (arm included): her centre is 75, half-width 35. Tomas starts at 320: she stops with her right edge at 270
+  assert.deepEqual(k[2].value, [160, 0]);
+  assert.deepEqual(k[3].value, [160, 0], 'and stays there');
+  assert.match(report.items[0].detail, /right 160px toward tomas, stopping 50px short/);
+});
+
+test('reach: the arm turns about the shoulder to point at the target, holds and returns', () => {
+  const { tracks } = compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'rock', start: 1, end: 2, hold: 1, pivot: [70, 164] }]);
+  const k = tracks[0].keys;
+  assert.equal(k[0].value, 0);
+  const deg = k.find((x) => x.time === 2)!.value as number;
+  // the rock (200, 260) is down and to the right of the shoulder (70, 164): atan2(96, 130) = 36.4 degrees, the arm rests at 0
+  assert.ok(Math.abs(deg - 36.4) < 1.5, `points at the rock: ${deg}`);
+  assert.equal(k.find((x) => x.time === 3)!.value, deg, 'held');
+  assert.equal(k.find((x) => x.time === 4)!.value, 0, 'returned');
+  assert.deepEqual(tracks[0].pivot, [70, 164]);
+  // rendered: the arm tip really moves toward the rock
+  const frame = (t: number) => new Resvg(drawFrame(d, readMotion({ duration: 6, tracks: tracks as never }, d), t, 400, 300)).render();
+  const lowest = (t: number) => { const { pixels, width, height } = frame(t); let y1 = 0; for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) { const p = (y * width + x) * 4; if (pixels[p] === 204 && pixels[p + 1] === 51 && x > 100) y1 = Math.max(y1, y); } return y1; };
+  assert.ok(lowest(2.5) > lowest(0) + 10, 'the red arm now reaches lower, toward the rock');
+});
+
+test('pass: two characters swap places and arc apart; invalid or unmeasurable requests are refused', () => {
+  const { animation } = addCharacters(d, m, undefined, [{ kind: 'pass', a: 'mira', b: 'tomas', start: 1, end: 5, offset: 40 }]);
+  const a = tr(animation, 'mira', 'translate').keys, b = tr(animation, 'tomas', 'translate').keys;
+  const dx = (320 + 335 > 0 ? (335 - 75) : 0);
+  assert.deepEqual(a.at(-1)!.value, [dx, 0]);
+  assert.deepEqual(b.at(-1)!.value, [-dx, 0]);
+  assert.equal((a[2].value as [number, number])[1], -40, 'one arcs up');
+  assert.equal((b[2].value as [number, number])[1], 40, 'the other down');
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'approach', actor: 'mira', target: 'blob', start: 0, end: 2 }]), /cannot be measured/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'approach', actor: 'mira', target: 'tomas', start: 2, end: 2 }]), /end after/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2, gap: 5 }, { kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2 }]), /already has a translate track/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'tomas', start: 0, end: 1 }]), /shoulder pivot/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'rock', start: 0, end: 1, pivot: [110, 164], limit: 10 }]), /too far round/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach or a pass/);
+  assert.throws(() => compileCharacters(d, m, []), /1–8/);
+});

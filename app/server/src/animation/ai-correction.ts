@@ -8,8 +8,8 @@ import type { Drawing, Motion, Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 
 export const MAX_OPERATIONS = 4;
-const OPERATIONS = ['amplify', 'smooth', 'clamp', 'retime', 'preset', 'keyframe', 'procedural', 'physics', 'interactions'] as const;
-const FIELDS = ['operation', 'targets', 'multiplier', 'preset', 'duration', 'trackId', 'keyIndex', 'time', 'value', 'ease', 'physics', 'interactions', 'character', 'environment', 'camera'];
+const OPERATIONS = ['amplify', 'smooth', 'clamp', 'retime', 'preset', 'keyframe', 'procedural', 'physics', 'interactions', 'characters'] as const;
+const FIELDS = ['operation', 'targets', 'multiplier', 'preset', 'duration', 'trackId', 'keyIndex', 'time', 'value', 'ease', 'physics', 'interactions', 'characters', 'character', 'environment', 'camera'];
 const cut = (s: unknown, n: number) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, n) : '');
 
 export function buildCorrectionPrompt(o: { instruction: string; drawing: Drawing; motion: Motion | undefined; rig: Rig | undefined; plan?: SceneDirection; duration: number }): string {

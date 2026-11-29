@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { compileCharacters } from './multi-character.ts';
+import type { CharacterReport } from './multi-character.ts';
 import { compileCharacter } from './character-presets.ts';
 import { simulatePhysics } from './physics.ts';
 import { compileInteractions } from './interactions.ts';
@@ -210,6 +212,14 @@ export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: 
 }
 
 /** Add contact effects (footprints, dust, splash, shadow, vegetation response) worked out from the clip's own pose. The clip's tracks are kept. */
+export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: CharacterReport } {
+  if (!input) return bad('Save an animation before adding character interactions to it.');
+  const { tracks, report } = compileCharacters(drawing, input, spec);
+  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, report };
+}
+
 export function addInteractions(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: InteractionReport } {
   if (!input) return bad('Save an animation before adding contact effects to it.');
   const { tracks, report } = compileInteractions(drawing, input, rig, spec);

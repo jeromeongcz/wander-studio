@@ -228,7 +228,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
   const [aiFixBusy, setAiFixBusy] = useState(false);
-  const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
+  const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; characters?: unknown[]; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
   const [coverage, setCoverage] = useState<{ planned: number; matched: number; passed: boolean; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[] } | null>(null);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
   const [keyEdit, setKeyEdit] = useState<{revision:string; trackId:string; keyIndex:number; time:string; value:string; ease:string}>();
@@ -821,6 +821,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <div className="row gap wrap">
                 <Btn small onClick={async () => { try { setPlanMotion(await api.get(`${path}/plan-motion`)); } catch (e) { fail(e); } }}>Suggest motion from the plan</Btn>
                 {planMotion && (!!planMotion.environment || !!planMotion.camera) && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'procedural', ...(planMotion.environment ? { environment: planMotion.environment } : {}), ...(planMotion.camera ? { camera: planMotion.camera } : {}) })}>Apply the suggestion</Btn>}
+                {planMotion && !!planMotion.characters?.length && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'characters', characters: planMotion.characters })} title="Characters approach, reach or pass, as the plan's interactions say">Apply character interactions</Btn>}
                 <span className="muted small">Matches the plan's environment motion, wind and depth layers to this artwork's named groups. Fixed rules, no AI; applying makes a new draft revision.</span>
               </div>
               <div className="row gap wrap">

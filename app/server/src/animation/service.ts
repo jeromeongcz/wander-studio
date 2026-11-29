@@ -25,7 +25,7 @@ import { suggestFromPlan } from './plan-motion.ts';
 import { suggestSecondary } from './secondary.ts';
 import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
-import { correctMotion, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
+import { correctMotion, addCharacters, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
 import { suggestDialogueCues } from './dialogue-timing.ts';
 import { ANIMATED_OPTIONAL_STAGES, readAnimatedGenerationControls, readTimedMouthCues } from './generation-controls.ts';
 
@@ -64,6 +64,8 @@ export function applyEditOp(drawing:ReturnType<typeof parseArtwork>,current:Retu
     case 'smooth':
     case 'clamp':
       return {animation:correctMotion(drawing,current,rig,request.operation,request.targets).animation};
+    case 'characters':
+      return {animation:addCharacters(drawing,current,rig,request.characters).animation};
     case 'interactions':
       return {animation:addInteractions(drawing,current,rig,request.interactions).animation};
     case 'procedural':
@@ -126,7 +128,7 @@ export class AnimatedSvgStudio {
     if(!e)throw new EngineError('NOT_FOUND','This scene has no animation yet.');
     const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
     const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
-    return suggestFromPlan(parseArtwork(e.svg),dir?.scenes?.find(s=>s.scene_id===k.sceneId));
+    return suggestFromPlan(parseArtwork(e.svg),dir?.scenes?.find(s=>s.scene_id===k.sceneId),e.duration);
   }
   /** Follow-through springs for the scene's hair and clothing, from its own artwork and motion (fixed rules). Read-only. */
   secondaryMotion(id:string,index:number){
