@@ -1,0 +1,91 @@
+import { useState } from 'react';
+import { Btn, Field } from '../ui';
+
+type Joint = { id: string; target: string; pivot: [number, number] };
+type FieldDef = { key: string; label: string; kind: 'target' | 'pivot' | 'num' | 'target2'; min?: number; max?: number; step?: number; fallback?: number; optional?: boolean };
+interface Kind { id: string; group: 'Character' | 'Environment' | 'Physics'; label: string; hint: string; fields: FieldDef[] }
+
+const T = (label = 'Part (SVG group)'): FieldDef => ({ key: 'target', label, kind: 'target' });
+const P: FieldDef = { key: 'pivot', label: 'Pivot (where it turns)', kind: 'pivot' };
+const N = (key: string, label: string, min: number, max: number, fallback: number, step = 0.1): FieldDef => ({ key, label, kind: 'num', min, max, step, fallback, optional: true });
+
+const KINDS: Kind[] = [
+  { id: 'breathing', group: 'Character', label: 'Breathing', hint: 'The chest rises and settles.', fields: [T('Chest or torso group'), P, N('amount', 'Size', 0.002, 0.06, 0.015, 0.005), N('period', 'Seconds per breath', 1.5, 10, 3.6)] },
+  { id: 'blink', group: 'Character', label: 'Blinking', hint: 'The eyes close briefly at repeatable moments.', fields: [T('Eyes group'), P, N('interval', 'Seconds between blinks', 1, 10, 3.5), N('seed', 'Variation seed', 0, 9999, 1, 1)] },
+  { id: 'sway', group: 'Environment', label: 'Tree or grass sway', hint: 'Turns about its base, leaning with the wind.', fields: [T('Tree, grass or banner group'), P, N('degrees', 'Sway (degrees)', 0.2, 30, 4), N('period', 'Seconds per sway', 0.5, 60, 3.2), N('wind', 'Wind weight', 0, 1, 1)] },
+  { id: 'water', group: 'Environment', label: 'Flowing water', hint: 'Drifts one way and back, with an optional swell.', fields: [T('Water group'), N('flow', 'Flow (px)', 0, 80, 6, 1), N('ripple', 'Swell', 0, 0.1, 0.02, 0.01)] },
+  { id: 'clouds', group: 'Environment', label: 'Clouds', hint: 'A slow drift across the sky and back.', fields: [T('Cloud group'), N('travel', 'Travel (px)', 1, 400, 40, 1)] },
+  { id: 'fog', group: 'Environment', label: 'Fog', hint: 'Drifts and thickens.', fields: [T('Fog group'), N('travel', 'Drift (px)', 0, 300, 25, 1)] },
+  { id: 'fire', group: 'Environment', label: 'Fire flicker', hint: 'Irregular but repeatable flame height.', fields: [T('Flame group'), P, N('flicker', 'Flicker', 0.02, 0.4, 0.12, 0.02), N('seed', 'Variation seed', 0, 9999, 1, 1)] },
+  { id: 'fall', group: 'Environment', label: 'Rain or snow', hint: 'A repeating pattern slides down one tile at a time. Draw the layer as a seamless tile.', fields: [T('Pattern group'), { key: 'tile', label: 'Tile height (px)', kind: 'num', min: 2, max: 4000, step: 1, fallback: 120 }] },
+  { id: 'rise', group: 'Environment', label: 'Smoke or steam', hint: 'A repeating pattern rises and fades.', fields: [T('Pattern group'), { key: 'tile', label: 'Tile height (px)', kind: 'num', min: 2, max: 4000, step: 1, fallback: 90 }, N('opacity', 'Starting opacity', 0.1, 1, 0.7)] },
+  { id: 'spring', group: 'Physics', label: 'Follow-through spring', hint: 'A part trails its driver, overshoots and settles (hair, a cape). The driver must already turn.', fields: [T('Trailing part'), { key: 'follow', label: 'Driver (already turning)', kind: 'target2' }, N('stiffness', 'Stiffness', 2, 40, 14, 1), N('damping', 'Damping', 0.05, 1.5, 0.35, 0.05), N('gain', 'Gain', 0, 3, 1)] },
+  { id: 'drop', group: 'Physics', label: 'Drop and bounce', hint: 'Falls under gravity, lands, bounces lower each time and rests.', fields: [T('Falling part'), { key: 'from', label: 'Height (px)', kind: 'num', min: 1, max: 4000, step: 1, fallback: 300 }, N('start', 'Starts at (s)', 0, 60, 0), N('restitution', 'Bounciness', 0, 0.9, 0.45, 0.05)] },
+  { id: 'attach', group: 'Physics', label: 'Attach to a moving part', hint: 'A held prop repeats its driver’s turning and moving exactly.', fields: [T('Held part'), { key: 'to', label: 'Driver (already moving)', kind: 'target2' }] },
+];
+
+/**
+ * Builds the specs for deterministic character, environment and physics motion from plain fields and hands them to the
+ * motion editor. Nothing here calls an AI; the result is a new draft revision of the same artwork that you review and approve.
+ */
+export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds: string[]; joints: Joint[]; busy: boolean; onApply: (edit: Record<string, unknown>) => void }) {
+  const [kind, setKind] = useState(KINDS[0].id);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const k = KINDS.find((x) => x.id === kind)!;
+  const set = (key: string, v: string) => setValues((cur) => ({ ...cur, [key]: v }));
+  const target = values.target ?? '';
+  const joint = joints.find((j) => j.target === target);
+  const pivot = (): [number, number] | undefined => {
+    if (joint) return joint.pivot;
+    const x = Number(values.px), y = Number(values.py);
+    return values.px !== undefined && values.py !== undefined && Number.isFinite(x) && Number.isFinite(y) ? [x, y] : undefined;
+  };
+  const ready = !!target && k.fields.every((f) => (f.kind === 'pivot' ? !!pivot() : f.kind === 'target2' ? !!values[f.key] : f.optional ? true : f.kind === 'num' ? values[f.key] !== undefined && values[f.key] !== '' || f.fallback !== undefined : !!values[f.key]));
+
+  const build = (): Record<string, unknown> => {
+    const num = (f: FieldDef) => (values[f.key] !== undefined && values[f.key] !== '' ? Number(values[f.key]) : f.optional ? undefined : f.fallback);
+    const base: Record<string, unknown> = { target };
+    for (const f of k.fields) {
+      if (f.kind === 'num') { const v = num(f); if (v !== undefined) base[f.key] = v; }
+      if (f.kind === 'pivot') base.pivot = pivot();
+    }
+    if (k.group === 'Character') return { operation: 'procedural', character: { [k.id]: base } };
+    if (k.group === 'Environment') return { operation: 'procedural', environment: { effects: [{ kind: k.id, ...base }] } };
+    if (k.id === 'spring') { const { target: t, ...rest } = base; return { operation: 'physics', physics: [{ kind: 'spring', target: t, follow: { target: values.follow }, ...rest }] }; }
+    if (k.id === 'attach') return { operation: 'physics', physics: [{ kind: 'attach', target, to: values.to }] };
+    return { operation: 'physics', physics: [{ kind: 'drop', ...base }] };
+  };
+
+  return (
+    <details className="stack" aria-label="Procedural motion">
+      <summary>Add procedural motion (breathing, wind, water, physics…)</summary>
+      <p className="muted small" style={{ margin: 0 }}>Fixed rules, no AI: the same choices always give the same motion, and every effect loops cleanly or settles. It is added to this clip as a draft you review; the artwork is not redrawn.</p>
+      <div className="row gap wrap">
+        <Field label="Effect">
+          <select value={kind} onChange={(e) => { setKind(e.target.value); setValues({}); }}>
+            {(['Character', 'Environment', 'Physics'] as const).map((g) => <optgroup key={g} label={g}>{KINDS.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>)}
+          </select>
+        </Field>
+        {k.fields.map((f) => f.kind === 'target' || f.kind === 'target2' ? (
+          <Field key={f.key} label={f.label}>
+            <select value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)}>
+              <option value="">Choose a group…</option>
+              {layerIds.map((id) => <option key={id} value={id}>{id}</option>)}
+            </select>
+          </Field>
+        ) : f.kind === 'pivot' ? (
+          joint ? <span key="pivot" className="muted small">Pivot from rig joint {joint.id}: {joint.pivot.join(', ')}</span> : (
+            <span key="pivot" className="row gap">
+              <Field label="Pivot x"><input type="number" value={values.px ?? ''} onChange={(e) => set('px', e.target.value)} /></Field>
+              <Field label="Pivot y"><input type="number" value={values.py ?? ''} onChange={(e) => set('py', e.target.value)} /></Field>
+            </span>
+          )
+        ) : (
+          <Field key={f.key} label={f.label}><input type="number" min={f.min} max={f.max} step={f.step} placeholder={String(f.fallback)} value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} /></Field>
+        ))}
+      </div>
+      <p className="muted small" style={{ margin: 0 }}>{k.hint}</p>
+      <div><Btn small kind="primary" disabled={busy || !ready} onClick={() => onApply(build())}>Add {k.label.toLowerCase()}</Btn></div>
+    </details>
+  );
+}

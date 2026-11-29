@@ -307,3 +307,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 ## Phase 3D PHY slice handoff
 - Done: `physics.ts`, `sampleTrack` export in `model.ts`, `addPhysics` + `physics` edit in the service, `physics.test.ts` (8).
 - Next: PHY-02 (footprints, dust, splashes, vegetation response, contact shadows) builds on drops' impact reports; ENV-02; UI for character/environment/physics specs; the DEP and UI-05 leftovers; AI items need a provider.
+
+## Procedural motion editor handoff
+- Done: `ProceduralMotion.tsx` (twelve effects across Character, Environment and Physics built from plain fields: pivot from the rig joint when there is one, no AI), `addProcedural` + `procedural` motion edit (the `physics` edit already existed), test in `environment-presets.test.ts`.
+- Browser-verified on a stored, rigged scene imported into a scratch project (`import` + `approve-artwork`): the panel added a follow-through spring (track `cape:rotate` appeared in the saved motion); the Motion timeline (6 lanes), Inspect motion (no feet found, reported as not checked) and Check camera framing ran with no console errors. Not yet clicked in that run: Retime (no measured narration), Use this camera, and the other ten effects.

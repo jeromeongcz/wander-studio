@@ -1,4 +1,5 @@
 import { MotionLanes } from './MotionLanes';
+import { ProceduralMotion } from './ProceduralMotion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
 import { saveArtifact, withReopen } from '../actions';
@@ -780,6 +781,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <Btn disabled={working || motionEditBusy || presetTargets.length < (motionPreset === 'parallax' ? 2 : 1)}
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
+            {record.artworkApproved && <ProceduralMotion layerIds={layerIds} joints={((record.rig as { joints?: { id: string; target: string; pivot: [number, number] }[] } | undefined)?.joints) ?? []} busy={working || motionEditBusy} onApply={edit => localMotion(edit)} />}
             {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} />}
             {record.animation && <div className="stack" aria-label="Camera framing">
               <div className="row gap wrap">

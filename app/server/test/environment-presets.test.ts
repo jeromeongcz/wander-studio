@@ -116,3 +116,16 @@ test('environment effects coexist with character presets and other motion withou
   assert.equal(both.tracks.length, base.tracks.length + 1);
   assert.deepEqual(both.tracks.find((x) => x.target === 'oak'), base.tracks.find((x) => x.target === 'oak'));
 });
+
+import { addProcedural } from '../src/animation/motion-editor.ts';
+test('procedural motion is added next to a clip’s own tracks and validated; it refuses empty or conflicting requests', () => {
+  const base = readMotion({ duration, tracks: [{ target: 'oak', property: 'rotate', pivot: [190, 500], keys: [{ time: 0, value: 0 }, { time: 6, value: 3 }] }] }, art);
+  const before = JSON.stringify(base);
+  const next = addProcedural(art, base, undefined, duration, { environment: { effects: [{ kind: 'clouds', target: 'clouds' }] }, character: { blink: { target: 'sky', pivot: [10, 10] } } });
+  assert.equal(next.tracks.length, 3);
+  assert.deepEqual(next.tracks[0], base.tracks[0]);
+  assert.equal(JSON.stringify(base), before);
+  assert.equal(addProcedural(art, undefined, undefined, 4, { environment: { effects: [{ kind: 'clouds', target: 'clouds' }] } }).duration, 4, 'works on a scene with no motion yet');
+  assert.throws(() => addProcedural(art, base, undefined, duration, {}), /Choose what to add/);
+  assert.throws(() => addProcedural(art, base, undefined, duration, { environment: { effects: [{ kind: 'sway', target: 'oak', pivot: [0, 0] }] } }), /./, 'a part already turning cannot be given a second rotate track');
+});
