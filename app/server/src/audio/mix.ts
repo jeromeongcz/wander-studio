@@ -8,7 +8,7 @@ export interface MixSpec {
   /** Ambient beds (room tone, rain, crowd): looped under the whole video, quiet, and never ducked. Uses music-kind clips. */
   ambience?: { clip_id: string; gain_db?: number; fade_in?: number; fade_out?: number }[];
   /** Master loudness normalization of the final mix (EBU R128 loudnorm, single pass). Off unless enabled. */
-  loudness?: { enabled: boolean; target_lufs?: number };
+  loudness?: { enabled: boolean; target_lufs?: number; /** measure the finished mix first, then apply one exact linear gain (more accurate, one extra pass at render time) */ two_pass?: boolean };
 }
 
 export const LOUDNESS = { defaultTarget: -16, min: -30, max: -9, truePeak: -1.5 } as const;
@@ -49,6 +49,7 @@ export function validateMixShape(m: unknown): MixSpec {
     const l = m.loudness;
     if (!isObj(l) || typeof l.enabled !== 'boolean') throw bad('loudness needs enabled');
     num('loudness.target_lufs', l.target_lufs, LOUDNESS.min, LOUDNESS.max);
+    if (l.two_pass !== undefined && typeof l.two_pass !== 'boolean') throw bad('loudness.two_pass must be true or false');
   }
   if (m.ducking !== undefined) {
     const d = m.ducking;
@@ -71,6 +72,8 @@ export function buildMixGraph(args: {
   sfx: { path: string; spec: NonNullable<MixSpec['sfx']>[number] }[];
   ambience?: { path: string; spec: NonNullable<MixSpec['ambience']>[number] }[];
   spec: MixSpec;
+  /** the exact second-pass loudness filter (from a measuring run); when absent, two_pass mixes are built without normalization so they can be measured */
+  secondPass?: string;
   duration: number;
 }): { inputs: string[]; filter: string; out: string } {
   const { narration, music, sfx, spec, duration } = args;
@@ -137,7 +140,7 @@ export function buildMixGraph(args: {
     bed.push(`[s${i}]`);
   });
   // loudnorm works at a high internal rate, so return to 44.1 kHz afterwards; the limiter stays as the last safety
-  const loudnorm = spec.loudness?.enabled ? `,loudnorm=I=${spec.loudness.target_lufs ?? LOUDNESS.defaultTarget}:TP=${LOUDNESS.truePeak}:LRA=11,aresample=44100` : '';
+  const loudnorm = spec.loudness?.enabled && spec.loudness.two_pass ? (args.secondPass ? `,${args.secondPass}` : '') : spec.loudness?.enabled ? `,loudnorm=I=${spec.loudness.target_lufs ?? LOUDNESS.defaultTarget}:TP=${LOUDNESS.truePeak}:LRA=11,aresample=44100` : '';
   parts.push(`${bed.join('')}amix=inputs=${bed.length}:normalize=0:duration=longest,apad=whole_dur=${dur},atrim=0:${dur}${loudnorm},alimiter=limit=0.95[aout]`);
   return { inputs, filter: parts.join(';'), out: '[aout]' };
 }

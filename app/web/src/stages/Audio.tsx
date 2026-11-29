@@ -254,6 +254,7 @@ function LangAudio({ lang }: { lang: string }) {
               <select aria-label="Target loudness" disabled={!mix?.loudness?.enabled} value={mix?.loudness?.target_lufs ?? -16} onChange={(e) => saveMix({ ...mix, loudness: { enabled: true, target_lufs: Number(e.target.value) } })}>
                 {[[-14, 'Loud (-14 LUFS)'], [-16, 'Standard (-16 LUFS)'], [-18, 'Gentle (-18 LUFS)'], [-23, 'Broadcast (-23 LUFS)']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
+              <label className="row gap" title="Measures the finished mix first, then applies one exact gain. One extra pass when rendering."><input type="checkbox" disabled={!mix?.loudness?.enabled} checked={!!mix?.loudness?.two_pass} onChange={(e) => saveMix({ ...mix, loudness: { ...mix.loudness, two_pass: e.target.checked } })} />Exact (two-pass)</label>
               <span className="muted small">Brings quiet or loud narration to one consistent level. Off by default; the quality check measures the result.</span>
             </div>
             {(mix?.music?.length ?? 0) > 0 && (

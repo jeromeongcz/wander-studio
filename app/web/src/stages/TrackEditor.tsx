@@ -11,7 +11,7 @@ interface Mix {
   sfx?: { clip_id: string; at: number; gain_db?: number }[];
   ducking?: { enabled: boolean; amount?: number; release_ms?: number };
   ambience?: { clip_id: string; gain_db?: number; fade_in?: number; fade_out?: number }[];
-  loudness?: { enabled: boolean; target_lufs?: number };
+  loudness?: { enabled: boolean; target_lufs?: number; two_pass?: boolean };
 }
 type Fix = { kind: 'stage'; stage: string; label: string } | { kind: 'mix'; label: string; mix: Mix };
 interface Finding { id: string; severity: 'error' | 'warn' | 'info'; track: string; scene_id?: string; at: number; message: string; fix?: Fix }
@@ -36,6 +36,7 @@ export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCa
   const audio = find('audio', lang);
   const found = useAsync(() => api.get<{ findings: Finding[] }>(`/artifacts/${comp.id}/timeline-findings`), [comp.id, comp.current_version_id]);
   const [undo, setUndoState] = useState<Edit[]>(() => loadUndo(comp.id));
+  const [selSfx, setSelSfx] = useState<number | null>(null);
   const setUndo = (f: (u: Edit[]) => Edit[]) => setUndoState((u) => { const n = f(u); saveUndo(comp.id, n); return n; });
   const mix: Mix = timeline.audio?.mix ?? {};
   const total: number = timeline.duration;
@@ -103,9 +104,21 @@ export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCa
         {row('Ambience', <span className="muted small">{(mix.ambience ?? []).length} loop{(mix.ambience ?? []).length === 1 ? '' : 's'}</span>,
           (mix.ambience ?? []).map((a, i) => block(0, total, `Ambience ${i + 1} · ${a.gain_db ?? -24} dB`, i)))}
         {row('Master loudness', <label className="small"><input type="checkbox" checked={!!mix.loudness?.enabled} onChange={(e) => applyMix({ ...mix, loudness: { enabled: e.target.checked, target_lufs: mix.loudness?.target_lufs ?? -16 } }, e.target.checked ? 'Turned on loudness normalization' : 'Turned off loudness normalization')} /> Normalize{mix.loudness?.enabled ? ` to ${mix.loudness.target_lufs ?? -16} LUFS` : ''}</label>, null)}
-        {row('Sound effects', <span className="muted small">{(mix.sfx ?? []).length} placed</span>,
-          (mix.sfx ?? []).map((x, i) => <button key={i} type="button" className="te-marker" style={{ left: pct(x.at, total) }} title={`Sound effect at ${fmtSec(x.at)}. Click to remove.`} aria-label={`Remove sound effect ${i + 1} at ${fmtSec(x.at)}`}
-            onClick={(e) => { e.stopPropagation(); applyMix({ ...mix, sfx: (mix.sfx ?? []).filter((_, k) => k !== i) }, 'Removed a sound effect'); }} />))}
+        {row('Sound effects', <span className="muted small">{(mix.sfx ?? []).length} placed{selSfx !== null && mix.sfx?.[selSfx] ? ' · editing one' : ''}</span>,
+          (mix.sfx ?? []).map((x, i) => <button key={i} type="button" className={`te-marker${selSfx === i ? ' on' : ''}`} style={{ left: pct(x.at, total) }} title={`Sound effect at ${fmtSec(x.at)}. Click to edit.`} aria-label={`Edit sound effect ${i + 1} at ${fmtSec(x.at)}`} aria-pressed={selSfx === i}
+            onClick={(e) => { e.stopPropagation(); setSelSfx(selSfx === i ? null : i); }} />))}
+        {selSfx !== null && mix.sfx?.[selSfx] && (() => {
+          const x = mix.sfx![selSfx];
+          const change = (patch: Partial<NonNullable<Mix['sfx']>[number]>, label: string) => applyMix({ ...mix, sfx: mix.sfx!.map((y, k) => (k === selSfx ? { ...y, ...patch } : y)) }, label);
+          return (
+            <div className="row gap wrap te-sfx" role="group" aria-label={`Sound effect ${selSfx + 1}`}>
+              <label className="small">At (s) <input type="number" min={0} max={total} step={0.1} defaultValue={x.at} key={`${selSfx}:${x.at}`} onBlur={(e) => { const v = Math.max(0, Math.min(total, Number(e.target.value))); if (Number.isFinite(v) && v !== x.at) change({ at: v }, 'Moved a sound effect'); }} /></label>
+              <label className="small">Volume (dB) <input type="number" min={-60} max={12} step={1} defaultValue={x.gain_db ?? -6} key={`${selSfx}:g:${x.gain_db}`} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v !== (x.gain_db ?? -6)) change({ gain_db: v }, 'Changed a sound effect volume'); }} /></label>
+              <Btn small kind="danger" onClick={() => { applyMix({ ...mix, sfx: mix.sfx!.filter((_, k) => k !== selSfx) }, 'Removed a sound effect'); setSelSfx(null); }}>Remove</Btn>
+              <Btn small kind="ghost" onClick={() => setSelSfx(null)}>Done</Btn>
+            </div>
+          );
+        })()}
       </div>
       <h4 style={{ marginBottom: 4 }}>Inspection findings</h4>
       {found.loading ? <p className="muted small">Checking the timeline…</p> : !findings.length ? <p className="muted small">The timeline passed every check: visuals, timing, captions and audio.</p> : (

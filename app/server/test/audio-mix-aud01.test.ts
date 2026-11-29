@@ -97,3 +97,38 @@ test('API: ambience must be an imported music clip of this project, is licensed 
     await app.close();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+import { measureLoudnorm, parseLoudnormJson, twoPassFilter } from '../src/audio/loudness.ts';
+
+test('loudnorm measurement is parsed from ffmpeg output, and unreadable output is refused', () => {
+  const m = parseLoudnormJson('noise\n{\n\t"input_i" : "-31.20",\n\t"input_tp" : "-24.10",\n\t"input_lra" : "0.00",\n\t"input_thresh" : "-41.20",\n\t"output_i" : "-16.5",\n\t"target_offset" : "0.50"\n}\n');
+  assert.deepEqual(m, { input_i: -31.2, input_tp: -24.1, input_lra: 0, input_thresh: -41.2, target_offset: 0.5 });
+  assert.equal(parseLoudnormJson('no json here'), null);
+  assert.equal(parseLoudnormJson('{ "input_i": "abc" }'), null);
+  assert.ok(twoPassFilter(m!, -16).includes('measured_I=-31.2') && twoPassFilter(m!).includes('linear=true'));
+});
+
+test('real mix: two-pass normalization lands closer to the target than single pass, without clipping', async () => {
+  const target = -16;
+  const render = (spec: MixSpec, secondPass?: string) => {
+    const g = buildMixGraph({ narration: [{ path: voice, start: 0 }], music: [], sfx: [], spec, duration: 4, secondPass });
+    const out = join(dir, `tp-${Math.random().toString(36).slice(2)}.wav`);
+    ff(...g.inputs.flatMap((p) => ['-i', p]), '-filter_complex', g.filter, '-map', g.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', out);
+    return out;
+  };
+  const lufs = (file: string) => parseLoudness(spawnSync(FFMPEG, ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-'], { encoding: 'utf8' }).stderr);
+  const single = lufs(render({ loudness: { enabled: true, target_lufs: target } }));
+  // two-pass: the graph without a second-pass filter is the unnormalized mix to measure
+  const spec: MixSpec = { loudness: { enabled: true, target_lufs: target, two_pass: true } };
+  const dry = render(spec);
+  assert.ok(!buildMixGraph({ narration: [{ path: voice, start: 0 }], music: [], sfx: [], spec, duration: 4 }).filter.includes('loudnorm'), 'the measuring mix is not normalized');
+  const measured = await measureLoudnorm(FFMPEG, dry, target);
+  assert.ok(measured.input_i < -25, `the dry mix is quiet: ${measured.input_i}`);
+  const two = lufs(render(spec, twoPassFilter(measured, target)));
+  assert.ok(two.lufs !== null && single.lufs !== null);
+  assert.ok(Math.abs(two.lufs! - target) <= 0.8, `two-pass is within 0.8 LU of ${target}: ${two.lufs}`);
+  assert.ok(Math.abs(two.lufs! - target) <= Math.abs(single.lufs! - target) + 0.05, `and at least as close as single pass (${single.lufs})`);
+  assert.ok(two.peak !== null && two.peak <= -0.5, `no clipping: ${two.peak}`);
+  assert.throws(() => validateMixShape({ loudness: { enabled: true, two_pass: 'yes' } }));
+  assert.ok(validateMixShape({ loudness: { enabled: true, two_pass: true } }));
+});

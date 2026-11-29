@@ -10,7 +10,8 @@ import { basename, dirname, extname, join } from 'node:path';
 import { Engine, EngineError, canonical } from '../engine.ts';
 import type { Asset, AssetService } from '../assets.ts';
 import type { AudioService, NarrationContent } from '../audio/service.ts';
-import { buildMixGraph } from '../audio/mix.ts';
+import { LOUDNESS, buildMixGraph } from '../audio/mix.ts';
+import { measureLoudnorm, twoPassFilter } from '../audio/loudness.ts';
 import { alignHeuristic, tokenize } from '../captions/align.ts';
 import { buildAss } from '../captions/ass.ts';
 import { DEFAULT_STYLE } from '../captions/track.ts';
@@ -389,7 +390,7 @@ export class RenderService {
     const byId = (list: { clip_id: string; rel_path: string }[], id: string) => abs(list.find((x) => x.clip_id === id)!.rel_path);
     // generated here, so the project's own audio and licences are untouched
     const fx = tl.effects || tl.look?.ambience || tl.scenes.some((s) => s.transition_in.sound) ? await this.effectSounds(tl, signal) : [];
-    const graph = buildMixGraph({
+    const mixArgs = () => ({
       narration: tl.audio.chunks.map((c) => ({ path: abs(c.rel_path), start: c.start })),
       music: (tl.audio.mix.music ?? []).map((m) => ({ path: byId(tl.audio.music, m.clip_id), spec: m })),
       ambience: (tl.audio.mix.ambience ?? []).map((m) => ({ path: byId(tl.audio.ambience ?? [], m.clip_id), spec: m })),
@@ -397,6 +398,19 @@ export class RenderService {
       spec: tl.audio.mix,
       duration: tl.duration,
     });
+    const target = tl.audio.mix.loudness?.target_lufs ?? LOUDNESS.defaultTarget;
+    // two-pass loudness: render the mix without normalization, measure it, then apply the exact gain
+    let secondPass: string | undefined;
+    if (tl.audio.mix.loudness?.enabled && tl.audio.mix.loudness.two_pass) {
+      const dryGraph = buildMixGraph(mixArgs());
+      for (const p of dryGraph.inputs) if (!existsSync(p)) throw new EngineError('RENDER_INPUT', 'An audio file used by this composition is missing');
+      const dryInputs: string[] = [];
+      for (const path of dryGraph.inputs) dryInputs.push((await this.verifiedCache.fingerprint(path)).hash);
+      const dryOut = this.cache('mix', `${createHash('sha256').update(JSON.stringify({ dry: dryGraph.filter, inputs: dryInputs })).digest('hex').slice(0, 32)}.wav`);
+      await this.verifiedCache.ensure(dryOut, tmp => this.runVideo([...dryGraph.inputs.flatMap(p => ['-i', p]), '-filter_complex', dryGraph.filter, '-map', dryGraph.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', tmp], 300_000, signal), signal);
+      secondPass = twoPassFilter(await measureLoudnorm(this.ffmpeg, dryOut, target, signal), target);
+    }
+    const graph = buildMixGraph({ ...mixArgs(), secondPass });
     for (const p of graph.inputs) if (!existsSync(p)) throw new EngineError('RENDER_INPUT', 'An audio file used by this composition is missing');
     const inputs: string[] = [];
     for (const path of graph.inputs) inputs.push((await this.verifiedCache.fingerprint(path)).hash);
