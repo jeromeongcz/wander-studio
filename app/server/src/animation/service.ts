@@ -482,7 +482,7 @@ export class AnimatedSvgStudio {
     const opts:GenerateAnimatedSceneOptions={
       onTokenUsage: (stage, usage) => ctx.log(`Token usage · ${stage}: ${Object.entries(usage).map(([key, count]) => `${key}=${count}`).join(', ')}`),
       checkpoint:(stage,input,operation)=>ctx.checkpoint(stage,input,operation),
-      provider,model,settings:{...settings,allowAIRepair:policyFor(this.s.ai.settings,provider.id).allowAIRepair,adaptive:policyFor(this.s.ai.settings,provider.id).adaptive,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
+      provider,model,settings:{...settings,allowAIRepair:provider.workflowPolicy?.allowAIRepair??false,adaptive:provider.workflowPolicy?.adaptive??false,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
       baseArtworkPrompt:additionalArt?baseArtworkPrompt+'\nAdditional scene artwork direction: '+additionalArt:baseArtworkPrompt,
       dialogueCues:p.dialogueCues,
       scene:{id:k.sceneId,visualDescription:[k.scene.visual_description,p.brief].filter(Boolean).join('\n'),duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),width:k.size.w,height:k.size.h,context:k.scene.animation_plan?JSON.stringify(k.scene.animation_plan):undefined},

@@ -1,4 +1,4 @@
-import type { WorkflowSettings,WorkflowStage,Assignment,ModelInfo } from '../../workflow.ts';
+import type { WorkflowSettings,WorkflowStage,Assignment,ModelInfo,WorkflowPolicy } from '../../workflow.ts';
 import type { EngineError } from '../../engine.ts';
 
 export type LLMKind = 'claude' | 'codex' | 'ollama' | 'openai-compatible' | 'openrouter';
@@ -49,6 +49,7 @@ export interface LLMTokenUsage {
 }
 
 export interface TextLLMProvider extends BaseLLMProvider {
+  workflowPolicy?:WorkflowPolicy;
   supportsTextTokenLimit?: boolean;
   generateText(args: {
     prompt: string;

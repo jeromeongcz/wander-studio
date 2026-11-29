@@ -494,7 +494,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     await p.deleteModel({ model: model.trim() });
     return { ok: true, model: model.trim() };
   });
-  app.get('/llm/workflow', async()=>({settings:studio.ai.settings??{version:1,providers:{}},stages:WORKFLOW_STAGES,profiles:PROFILES,provider:registry.activeIdOrNull(),health:registry.allHealth(),...studio.ai.status()}));
+  app.get('/llm/workflow', async()=>({settings:studio.ai.settings??{version:1,providers:{}},stages:WORKFLOW_STAGES,profiles:PROFILES,provider:registry.activeIdOrNull(),selectedModel:config.selectedLLMModel??null,activeJobs:studio.jobs.list().filter(j=>['queued','running'].includes(j.state)).map(j=>({id:j.id,kind:j.kind,state:j.state})),health:registry.allHealth(),...studio.ai.status()}));
   app.put('/llm/workflow',async req=>{
     const b=body(req);if(b.consent!==true)throw new EngineError('VALIDATION','Explicitly confirm workflow assignment changes');
     const settings=validateWorkflow(b.settings);

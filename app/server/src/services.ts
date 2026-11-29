@@ -109,6 +109,7 @@ export class Studio {
     this.config = resolveConfig(config);
     this.llm = llm ?? new LLMProviderRegistry();
     this.ai=new AIRuntime(engine);this.ai.settings=this.config.workflow;
+    this.ai.configurationHash=id=>createHash('sha256').update(canonical(id==='openrouter'?this.config.openrouter??null:id==='openai-compatible'?this.config.openaiCompatible??null:id==='ollama'?this.config.ollamaHost??null:this.config.llm??null)).digest('hex');
     this.llm.intercept=p=>this.ai.wrap(p);
     this.assets = new AssetService(engine, this.config);
     this.audio = new AudioService(engine, this.config);
@@ -142,6 +143,7 @@ export class Studio {
   resolvePinnedAI(snapshot: unknown, stage?: 'research' | 'script' | 'storyboard') {
     const pin=snapshot as ReturnType<Studio['pinAI']>|null;
     if(pin && 'workflow' in pin){
+      if(pin.configurationHash!==this.ai.configurationHash(pin.provider))throw new EngineError('STALE','Provider credentials/endpoint changed. Explicitly start a confirmed job; saved work is kept.');
       const p=this.llm.text(pin.provider);
       return {provider:this.ai.wrap(p,stage??'research',pin.workflow),model:pin.model??undefined};
     }

@@ -1,3 +1,4 @@
+import { WorkflowSettingsPanel } from '../WorkflowControls';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
@@ -807,6 +808,7 @@ export function SettingsPage() {
 
             </Card>
 
+            <WorkflowSettingsPanel />
             {/* Fallback provider selection */}
             {providers.length > 1 && (
               <div className="form" style={{ marginTop: 16 }}>
