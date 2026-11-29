@@ -100,7 +100,7 @@ export class ResearchService {
   }
 
   private finish(batchId: string, state: string, message: string, rejected: unknown[] = []) {
-    this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, message, JSON.stringify(rejected), now(), batchId);
+    this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, this.s.diagnostic(message), JSON.stringify(this.s.diagnostic(rejected)), now(), batchId);
   }
 
   /** Queue an automatic research run (a background job). */
@@ -120,7 +120,7 @@ export class ResearchService {
     const ctl = new AbortController();
     const ctx: JobCtx = {
       signal: ctl.signal,
-      progress: (_p: number, message?: string) => { if (message) this.db.prepare('UPDATE topic_batches SET message = ? WHERE id = ?').run(message, batchId); },
+      progress: (_p: number, message?: string) => { if (message) this.db.prepare('UPDATE topic_batches SET message = ? WHERE id = ?').run(this.s.diagnostic(message), batchId); },
       log: () => {},
       params: { batchId },
     } as unknown as JobCtx;
@@ -151,6 +151,7 @@ export class ResearchService {
       this.finish(batchId, 'failed', msg);
       throw new EngineError('PROVIDER_ERROR', msg);
     }
+    const model = this.s.config.selectedLLMModel ?? undefined;
     const st = await active.healthCheck();
     if (!st.ok) {
       let msg = st.detail;
@@ -170,7 +171,7 @@ export class ResearchService {
         ctx.progress(Math.min(0.85, found.length / b.requested_count), `Researching topics ${found.length + 1} to ${found.length + want} of ${b.requested_count}. This can take a few minutes.`);
         ctx.log(`Asking ${active.name} for ${want} topic(s)`);
         const avoid = [...existing, ...found.map((t) => t.title)];
-        const text = await this.s.llm.generateText({ prompt: buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid }), tools: 'WebSearch,WebFetch', model: this.s.config.selectedLLMModel ?? undefined, signal: ctx.signal });
+        const text = await active.generateText({ prompt: buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid }), tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
         try {
           const v = validateTopics(parseModelJson(text), { max: want, avoid });
           found.push(...v.topics);
@@ -220,7 +221,8 @@ export class ResearchService {
   batch(id: string) {
     const r = this.db.prepare('SELECT * FROM topic_batches WHERE id = ?').get(id) as any;
     if (!r) throw new EngineError('NOT_FOUND', `Research batch ${id} not found`);
-    return { ...r, rejected: JSON.parse(r.rejected_json) as { title: string; reason: string }[] };
+    const rejected = this.s.diagnostic(JSON.parse(r.rejected_json)) as { title: string; reason: string }[];
+    return { ...r, message: this.s.diagnostic(r.message), rejected_json: JSON.stringify(rejected), rejected };
   }
 
   list(scope: string | null) {

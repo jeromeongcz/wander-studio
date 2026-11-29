@@ -180,7 +180,7 @@ export function SettingsPage() {
   const [videoModels, setVideoModels] = useState({ research: '', script: '', storyboard: '' });
   const [videoModelsInput, setVideoModelsInput] = useState({ research: '', script: '', storyboard: '' });
 
-  // Load saved provider config so fields (API keys, hosts, model) survive a refresh
+  // Restore hosts/models and credential presence; saved secrets stay on the server.
   useEffect(() => {
     let cancelled = false;
     api.get<any>('/llm/config').then((c) => {
@@ -188,14 +188,14 @@ export function SettingsPage() {
       if (c.ollamaHost) setOllamaHostInput(c.ollamaHost);
       if (c.openaiCompatible) {
         setApiBaseUrlInput(c.openaiCompatible.baseUrl || '');
-        setApiKeyInput(c.openaiCompatible.apiKey || '');
+        setApiKeyInput('');
         setApiModelInput(c.openaiCompatible.model || '');
       }
       if (c.openrouter) {
-        setOpenRouterApiKey(c.openrouter.apiKey || '');
+        setOpenRouterApiKey('');
         setOpenRouterModelInput(c.openrouter.model || c.selectedModel || '');
         setOpenRouterImageModelInput(c.openrouter.imageModel || '');
-        if (c.openrouter.apiKey) setOpenRouterKeySaved(true);
+        setOpenRouterKeySaved(Boolean(c.openrouter.hasApiKey));
       }
       if (c.videoModels) {
         setVideoModels(c.videoModels);
@@ -215,8 +215,8 @@ export function SettingsPage() {
 
   // Auto-load the fetched OpenRouter models once the saved key is available (so they survive a refresh)
   useEffect(() => {
-    if (openRouterApiKey.trim() && openRouterModels.length === 0) loadOpenRouterModels();
-  }, [openRouterApiKey]);
+    if (openRouterKeySaved && openRouterModels.length === 0) loadOpenRouterModels();
+  }, [openRouterKeySaved]);
 
   const loadOpenRouterImageModels = async () => {
     try {
@@ -227,13 +227,13 @@ export function SettingsPage() {
 
   // Auto-load the fetched OpenRouter image models once the saved key is available
   useEffect(() => {
-    if (openRouterApiKey.trim() && openRouterImageModels.length === 0) loadOpenRouterImageModels();
-  }, [openRouterApiKey]);
+    if (openRouterKeySaved && openRouterImageModels.length === 0) loadOpenRouterImageModels();
+  }, [openRouterKeySaved]);
 
   // Persist the chosen OpenRouter model so it is still selected after a refresh
   const persistOpenRouterModel = async (modelId: string) => {
     setOpenRouterModelInput(modelId);
-    if (!openRouterApiKey.trim()) return;
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) return;
     try {
       await api.put('/llm/config', { openrouter: { apiKey: openRouterApiKey.trim(), model: modelId } });
       await activeLLM.reload();
@@ -243,7 +243,7 @@ export function SettingsPage() {
 
   const persistOpenRouterImageModel = async (modelId: string) => {
     setOpenRouterImageModelInput(modelId);
-    if (!openRouterApiKey.trim()) return;
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) return;
     try {
       await api.put('/llm/config', { openrouter: { apiKey: openRouterApiKey.trim(), imageModel: modelId } });
       await activeLLM.reload();
@@ -316,7 +316,7 @@ export function SettingsPage() {
   };
 
   const selectOpenRouterModel = async (modelId: string) => {
-    if (!openRouterApiKey.trim()) {
+    if (!openRouterApiKey.trim() && !openRouterKeySaved) {
       push('error', 'Please enter your OpenRouter API key first');
       return;
     }
@@ -643,7 +643,8 @@ export function SettingsPage() {
                 {/* OpenRouter detailed card */}
                 {(() => {
                   const activeOR = isActive('openrouter');
-                  const hasKey = !!openRouterApiKey.trim();
+                  const hasNewKey = !!openRouterApiKey.trim();
+                  const hasKey = openRouterKeySaved || hasNewKey;
                   const currentModel = activeLLM.data?.active === 'openrouter' ? activeLLM.data?.selectedModel : null;
                   return (
                     <Card className={`provider-card${activeOR ? ' provider-card-active' : ''}`}>
@@ -718,12 +719,12 @@ export function SettingsPage() {
                                 Clear selection
                               </Btn>
                             )}
-                            {!openRouterKeySaved && hasKey && (
+                            {!openRouterKeySaved && hasNewKey && (
                               <Btn small onClick={saveOpenRouterConfig} disabled={savingOpenRouter || !hasKey}>
                                 {savingOpenRouter ? 'Saving…' : 'Save key'}
                               </Btn>
                             )}
-                            {openRouterKeySaved && hasKey && (
+                            {openRouterKeySaved && hasNewKey && (
                               <Btn small kind="ghost" onClick={updateOpenRouterKey} disabled={savingOpenRouter || !hasKey}>
                                 {savingOpenRouter ? 'Updating…' : 'Update key'}
                               </Btn>

@@ -1,18 +1,22 @@
 # Wander Studio — roadmap v2
 
-Status: planned; branch creation is not implementation. Keep main unchanged. Integrate reviewed and tested phase branches into develop/roadmap-v2 in dependency order.
+Status: Phase 1A implemented and locally verified; integration review pending. Other phases remain planned. Keep main unchanged. Integrate reviewed and tested phase branches into develop/roadmap-v2 in dependency order.
 
 ## Phase 1A — feature/security-hardening
 
-- [ ] Credential redaction and secure storage; SSRF and download deadlines; explicit provider selection and pinned configuration; atomic settings and startup restoration.
+- [x] Credential redaction and secure storage; SSRF and download deadlines; explicit provider selection and pinned configuration; atomic settings and startup restoration.
+
+Verification (2026-11-29): server/web typechecks and production web build pass; full suite **264 passed, 0 failed, 3 capability skips** (267 total). See `docs/roadmap-v2/phase-1a.md` for coverage/limits and `docs/roadmap-v2/audit.md` for the phase audit. Integration approval remains pending.
 
 ### Phase 1A review follow-up (fix/phase-1a-security-review)
 
-- [ ] SEC-01 (high priority, potential exposure): sanitize progress messages before database persistence; test with synthetic secrets.
-- [ ] SEC-02 (medium): schema-validate persisted settings and provider fields; test malformed values and safe startup recovery.
-- [ ] SEC-03 (medium): scope credential-safe serialization and diagnostic redaction without altering legitimate project content; test both secrecy and content fidelity.
-- [ ] SEC-04 (medium, enhancement): evaluate OS keychain storage and migration, preserving a documented secure fallback.
-- [ ] SEC-05 (medium): audit special-use IPv4/IPv6 ranges and test DNS/redirect handling.
+- [x] SEC-01 (high priority, potential exposure): sanitize progress messages before database persistence; test with synthetic secrets.
+- [x] SEC-02 (medium): schema-validate persisted settings and provider fields; test malformed values and safe startup recovery.
+- [x] SEC-03 (medium): scope credential-safe serialization and diagnostic redaction without altering legitimate project content; test both secrecy and content fidelity.
+- [x] SEC-04 (medium, enhancement): evaluate OS keychain storage and migration, preserving a documented secure fallback.
+- [x] SEC-05 (medium): audit special-use IPv4/IPv6 ranges and test DNS/redirect handling.
+
+Verification on the fix branch (Linux x64, Node 24.22.3): 15 focused tests passed. Server and web typechecks and the production build passed. Full suite: 271 passed, 0 failed, 3 skipped (Chromium, macOS speech, platform font). SEC-04 covers the migration design and existing protected-file fallback. Native keychain integration and Windows ACL validation remain unverified. Review and integration are pending.
 
 ## Phase 1B — feature/job-reliability-recovery
 

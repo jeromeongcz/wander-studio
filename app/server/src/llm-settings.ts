@@ -1,10 +1,10 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, open, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join, dirname } from 'node:path';
 import { defaultRoot } from './config.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 
-const SETTINGS_FILE = join(defaultRoot(), 'data', 'llm-settings.json');
+const SETTINGS_FILE = join(process.env.WANDER_ROOT ?? defaultRoot(), 'data', 'llm-settings.json');
 
 const DEFAULTS: LLMSettings = {
   activeProvider: null,
@@ -12,23 +12,94 @@ const DEFAULTS: LLMSettings = {
   defaultToFreeFirst: false,
 };
 
-/** Read persisted LLM settings, returning defaults when the file is missing or invalid. */
+type Fields = Record<string, unknown>;
+
+function fields(value: unknown, allowed: string[]): Fields {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some((key) => !allowed.includes(key))) throw new Error('Invalid AI settings fields');
+  return value as Fields;
+}
+
+function strings(record: Fields, keys: string[]) {
+  for (const key of keys) {
+    if (record[key] !== undefined && typeof record[key] !== 'string') throw new Error('Invalid AI settings field type');
+  }
+}
+
+export function isProviderEndpoint(value: unknown): value is string {
+  if (typeof value !== 'string' || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+}
+
+function parseSettings(value: unknown): LLMSettings {
+  const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
+    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels']);
+  for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel']) {
+    if (record[key] !== null) strings(record, [key]);
+  }
+  if (record.defaultToFreeFirst !== undefined && typeof record.defaultToFreeFirst !== 'boolean') throw new Error('Invalid provider preference');
+  if (record.ollamaHost !== undefined && !isProviderEndpoint(record.ollamaHost)) throw new Error('Invalid Ollama endpoint');
+  if (record.openaiCompatible !== undefined) {
+    const config = fields(record.openaiCompatible, ['baseUrl', 'model', 'apiKey']);
+    if (!isProviderEndpoint(config.baseUrl) || typeof config.model !== 'string') throw new Error('Invalid compatible provider settings');
+    strings(config, ['apiKey']);
+  }
+  if (record.openrouter !== undefined) {
+    const config = fields(record.openrouter, ['apiKey', 'model', 'imageModel']);
+    if (typeof config.model !== 'string') throw new Error('Invalid OpenRouter model');
+    strings(config, ['apiKey', 'imageModel']);
+  }
+  if (record.videoModels !== undefined) {
+    const stages = ['research', 'script', 'storyboard'];
+    strings(fields(record.videoModels, stages), stages);
+  }
+  return { ...DEFAULTS, ...record };
+}
+
+/** Read persisted LLM settings, returning defaults only when the file is missing; corrupt files fail closed. */
 export async function readLLMSettings(): Promise<LLMSettings> {
-  if (!existsSync(SETTINGS_FILE)) return { ...DEFAULTS };
   try {
     const raw = await readFile(SETTINGS_FILE, 'utf8');
-    const j = JSON.parse(raw) as Partial<LLMSettings>;
-    return { ...DEFAULTS, ...j };
-  } catch {
-    return { ...DEFAULTS };
+    return parseSettings(JSON.parse(raw));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULTS };
+    throw new Error('Could not read AI settings; restore or repair the settings file before continuing');
   }
 }
 
 /** Persist LLM settings to disk, merging over any existing file so unrelated fields (like the OpenRouter key) are never dropped. */
-export async function writeLLMSettings(settings: LLMSettings): Promise<void> {
-  await mkdir(join(defaultRoot(), 'data'), { recursive: true });
+let pendingWrite: Promise<void> = Promise.resolve();
+
+export function writeLLMSettings(
+  settings: Partial<LLMSettings> | (() => Partial<LLMSettings>),
+  publish?: (settings: Partial<LLMSettings>) => void,
+): Promise<void> {
+  const makePatch = typeof settings === 'function' ? settings : () => snapshot!;
+  const snapshot = typeof settings === 'function' ? undefined : structuredClone(settings);
+  const task = pendingWrite.then(async () => {
+    const patch = makePatch();
+    await persist(patch);
+    publish?.(patch);
+  });
+  pendingWrite = task.catch(() => {});
+  return task;
+}
+
+async function persist(settings: Partial<LLMSettings>): Promise<void> {
+  await mkdir(dirname(SETTINGS_FILE), { recursive: true, mode: 0o700 });
   const existing = await readLLMSettings();
   const clean = Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined)) as Partial<LLMSettings>;
-  const merged: LLMSettings = { ...existing, ...clean };
-  await writeFile(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf8');
+  const merged = parseSettings({ ...existing, ...clean });
+  const temp = `${SETTINGS_FILE}.${randomUUID()}.tmp`;
+  try {
+    const file = await open(temp, 'wx', 0o600);
+    try {
+      await file.writeFile(JSON.stringify(merged, null, 2), 'utf8');
+      await file.sync();
+    } finally { await file.close(); }
+    await rename(temp, SETTINGS_FILE);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
