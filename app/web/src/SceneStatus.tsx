@@ -21,6 +21,7 @@ const elapsed = (iso?: string) => { const s = iso ? Math.max(0, Math.round((Date
 export function SceneStatus({ projectId }: { projectId: string }) {
   const { fail, push } = useToast();
   const [open, setOpen] = useState(false);
+  const [full, setFull] = useState(false);
   const [regen, setRegen] = useState<{ scene: SceneRow; impact: Impact[] | null } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const status = useAsync(() => api.get<{ scenes: SceneRow[] }>(`/projects/${projectId}/scene-status`), [projectId]);
@@ -136,9 +137,13 @@ export function SceneStatus({ projectId }: { projectId: string }) {
               );
             })}
           </ul>
-          <a className="btn btn-sm" href={`#/p/${projectId}/visuals`} onClick={() => setOpen(false)}>Open Visuals &amp; Animation</a>
+          <div className="row gap wrap">
+            <button className="btn btn-sm" onClick={() => { setOpen(false); setFull(true); }}>Full status</button>
+            <a className="btn btn-sm" href={`#/p/${projectId}/visuals`} onClick={() => setOpen(false)}>Open Visuals &amp; Animation</a>
+          </div>
         </div>
       )}
+      {full && <FullStatus projectId={projectId} sbId={sbId} scenes={scenes} jobs={jobs.data ?? []} onClose={() => setFull(false)} />}
       {regen && (
         <Modal title={`Regenerate the picture for scene ${regen.scene.index + 1}?`} onClose={() => setRegen(null)}>
           {regen.impact === null ? <p className="muted">Checking what this would change…</p> : (
@@ -153,5 +158,52 @@ export function SceneStatus({ projectId }: { projectId: string }) {
         </Modal>
       )}
     </div>
+  );
+}
+
+
+/** Everything about every scene in one table: plan, artwork, rig, motion, approval, timing against narration, out-of-step reasons, recent work, and whether finished videos are current. Read-only. */
+function FullStatus({ projectId, sbId, scenes, jobs, onClose }: { projectId: string; sbId?: string; scenes: SceneRow[]; jobs: Job[]; onClose: () => void }) {
+  const animated = useAsync(() => (sbId ? api.get<any[]>(`/artifacts/${sbId}/animated-svg`) : Promise.resolve(null)), [sbId]);
+  const sketches = useAsync(() => (sbId ? api.get<any[]>(`/artifacts/${sbId}/sketches`) : Promise.resolve(null)), [sbId]);
+  const timing = useAsync(() => (sbId ? api.get<{ scenes: { scene_id: string; motion_seconds: number | null; estimate_seconds: number | null; narration: { lang: string; seconds: number; needs_retime: boolean }[] }[] }>(`/artifacts/${sbId}/timing-reconciliation`) : Promise.resolve(null)), [sbId]);
+  const videos = useAsync(() => api.get<{ renders: { final_render_id: string; lang: string | null; format: string | null; current: boolean; reason: string | null }[] }>(`/projects/${projectId}/render-freshness`), [projectId]);
+  const mark = (ok: boolean) => (ok ? '✓' : '—');
+  const recent = (sceneId: string) => jobs.filter((j) => j.params?.sceneId === sceneId || j.params?.sceneIds?.includes(sceneId)).slice(0, 3);
+  return (
+    <Modal title="Full status" onClose={onClose}>
+      <div style={{ overflowX: 'auto', maxWidth: 'calc(100vw - 72px)' }}>
+        <table className="table" aria-label="Full scene status" style={{ minWidth: 640 }}>
+          <thead><tr><th>Scene</th><th>Plan</th><th>Artwork</th><th>Rig</th><th>Motion</th><th>Approval</th><th>Timing</th><th>Notes and recent work</th></tr></thead>
+          <tbody>
+            {scenes.map((s) => {
+              const rec = animated.data?.[s.index], sk = sketches.data?.[s.index];
+              const t = timing.data?.scenes.find((x) => x.scene_id === s.scene_id);
+              const off = t?.narration.find((n) => n.needs_retime);
+              return (
+                <tr key={s.scene_id}>
+                  <td>{s.index + 1}. {s.title}</td>
+                  <td>{s.direction === 'unplanned' ? 'none' : s.direction}</td>
+                  <td>{mark(!!sk?.asset_id || !!rec?.svg)}</td>
+                  <td>{s.direction === 'static' ? 'n/a' : mark(!!rec?.rig)}</td>
+                  <td>{s.direction === 'static' ? 'n/a' : mark(!!rec?.animation)}</td>
+                  <td><StateBadge state={s.state as never} /></td>
+                  <td>{t?.motion_seconds != null ? `${t.motion_seconds.toFixed(1)}s` : t?.estimate_seconds != null ? `~${t.estimate_seconds.toFixed(1)}s` : '—'}{off ? <span className="muted small"> · narration {off.seconds.toFixed(1)}s</span> : null}</td>
+                  <td className="small">
+                    {s.stale.length ? <div className="ss-warn">{s.stale.join('. ')}.</div> : null}
+                    {recent(s.scene_id).map((j) => <div key={j.id} className="muted">{j.kind.replace(/_/g, ' ')}: {j.state}{j.paused ? ' (paused)' : ''}</div>)}
+                    {!s.stale.length && !recent(s.scene_id).length ? <span className="muted">In step</span> : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <h4 style={{ marginBottom: 4 }}>Finished videos</h4>
+      {!videos.data?.renders.length ? <p className="muted small">No video has been rendered and approved yet.</p> : (
+        <ul className="te-findings">{videos.data.renders.map((r) => <li key={r.final_render_id}><Pill tone={r.current ? 'good' : 'warn'}>{r.current ? 'current' : 'out of date'}</Pill><span className="grow">{r.lang ?? '—'} · {r.format ?? '—'}{r.reason ? ` — ${r.reason}` : ''}</span></li>)}</ul>
+      )}
+    </Modal>
   );
 }

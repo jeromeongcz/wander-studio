@@ -448,13 +448,12 @@ const MIGRATIONS: string[] = [
   // answers the AI already gave for identical scene words, style and AI setting; no prompts or credentials, only the repaired plan
   `CREATE TABLE direction_cache (key TEXT PRIMARY KEY, plan TEXT NOT NULL, created_at TEXT NOT NULL);`,
 
-  // saved motion edits (procedural, physics, interactions, characters) to reuse on other scenes; local only, no project data beyond group names
-  `CREATE TABLE motion_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, edit_json TEXT NOT NULL, created_at TEXT NOT NULL);`,
-
   // pause and prioritize waiting jobs (V3-UI-05): a paused job stays 'queued', so every duplicate-work check still sees it
   `ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
 
+  // saved motion edits (procedural, physics, interactions, characters) to reuse on other scenes; local only, no project data beyond group names
+  `CREATE TABLE motion_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, edit_json TEXT NOT NULL, created_at TEXT NOT NULL);`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {
