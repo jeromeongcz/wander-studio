@@ -43,7 +43,7 @@ Current main defines six steps in app/web/src/pipeline.ts. Split Storyboard & vi
 - [ ] V3-ENV-02: Background creatures, procedural variation, seamless loops, dynamic lighting, shadows and reflections with CPU-friendly approximations.
 
 ### Phase 3D — Physics and interactions
-- [ ] V3-PHY-01: Lightweight gravity, springs, wind, ground contact, collision checks and attachments; bounded deterministic simulation.
+- [ ] V3-PHY-01: Lightweight gravity, springs, wind, ground contact, collision checks and attachments; bounded deterministic simulation. *Progress (tested through real frames; deterministic and bounded, no AI): `animation/physics.ts` (`simulatePhysics`, applied to a saved clip by the new `physics` motion edit / `addPhysics`, the clip's own tracks untouched and the result validated like any motion): damped follow-through springs (a cape, hair or hanging prop trails its driver, overshoots and settles; stiffness, damping, gain and a hard limit; driver read with the renderer's own interpolation), gravity drops with ground contact and bounce (never below the ground, impact times and speeds reported, speed loss per bounce, comes to rest, thins in-air samples to the 78-key limit while keeping every contact, stops mid-air if the clip ends first), and rigid attachments (a held prop repeats its driver exactly). Fixed 1/240 s steps, at most 12 items; a 60 s clip with a spring and a bouncing drop simulates in well under a second. Open: wind on springs (use the environment sway), collision between parts, true multi-body attachments with rotation about moving pivots, no editor UI (spec/JSON and AI motion output only).*
 - [ ] V3-PHY-02: Character/environment interactions including props, footprints, dust, splashes, vegetation response, occlusion and contact shadows.
 
 ### Phase 3E — Choreography and timeline
@@ -303,3 +303,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 ## Phase 3C ENV slice handoff
 - Done: `environment-presets.ts` (`compileEnvironment`, `loopPeriod`), hook in `readMotion`, `environment-presets.test.ts` (8).
 - Next: V3-PHY-01 lightweight physics (springs, gravity, ground contact, attachments) on the same track model; then ENV-02 (creatures, lighting, shadows), UI for presets, DEP/UI-05 leftovers.
+
+## Phase 3D PHY slice handoff
+- Done: `physics.ts`, `sampleTrack` export in `model.ts`, `addPhysics` + `physics` edit in the service, `physics.test.ts` (8).
+- Next: PHY-02 (footprints, dust, splashes, vegetation response, contact shadows) builds on drops' impact reports; ENV-02; UI for character/environment/physics specs; the DEP and UI-05 leftovers; AI items need a provider.

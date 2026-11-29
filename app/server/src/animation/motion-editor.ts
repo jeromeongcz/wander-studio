@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { compileCharacter } from './character-presets.ts';
+import { simulatePhysics } from './physics.ts';
+import type { PhysicsReport } from './physics.ts';
 import { bad, drawingTarget, readMotion, readRig } from './model.ts';
 import type { Drawing, DrawingElement, Motion, MotionTrack, Rig } from './model.ts';
 
@@ -181,4 +183,13 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
   const animation = readMotion({ duration, tracks }, drawing);
   readRig(rig, drawing, animation);
   return animation;
+}
+
+/** Add simulated physics (springs, drops, attachments) to a saved clip. The clip's own tracks are kept as they are; the result is validated like any motion. */
+export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: PhysicsReport } {
+  if (!input) return bad('Save an animation before adding physics to it.');
+  const { tracks, report } = simulatePhysics(drawing, input, spec);
+  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, report };
 }

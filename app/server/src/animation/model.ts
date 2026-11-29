@@ -103,7 +103,7 @@ export function parseArtwork(svg: unknown): Drawing {
 const record=(v:unknown):Record<string,any>=>v!==null && typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:bad('Expected a JSON object.');
 const number=(v:unknown,min:number,max:number):number=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max?v:bad('Invalid animation number.');
 const pair=(v:unknown,min:number,max:number):[number,number]=>Array.isArray(v)&&v.length===2?[number(v[0],min,max),number(v[1],min,max)]:bad('Expected [x,y].');
-type MotionValue=number|[number,number]|string;
+export type MotionValue=number|[number,number]|string;
 function pathParts(s:unknown){
   if(typeof s!=='string'||s.length>3500||!/^M/.test(s))return bad('Path deformation needs a bounded absolute SVG path.');
   const tokens=s.match(/[MLCQZ]|[+-]?(?:\d+(?:\.\d*)?|\.\d+)/g)??[];
@@ -297,6 +297,8 @@ function value(t:MotionTrack,sec:number):MotionValue {
   return Array.isArray(a.value)&&Array.isArray(b.value)?[lerp(a.value[0],b.value[0]),lerp(a.value[1],b.value[1])]:lerp(a.value as number,b.value as number);
 }
 const fmt=(x:number)=>Number(x.toFixed(4));
+/** The value of a track at a moment, exactly as the renderer interpolates it (easing included). */
+export function sampleTrack(track:MotionTrack,sec:number):MotionValue{return value(track,sec);}
 type FrameOptions = {hiddenTargets?:readonly string[]};
 
 /** Serialize static subtrees once for an export while retaining byte-identical frame output. */
