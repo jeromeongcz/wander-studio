@@ -162,7 +162,8 @@ test('ollama: listModels and generateText', async () => {
   const p = ollamaProvider(fetch, 'http://localhost:11434');
 
   const models = await p.listModels!();
-  assert.deepEqual(models, [{ id: 'qwen2.5:32b', name: 'qwen2.5:32b' }]);
+  assert.deepEqual(models.map(({id,name})=>({id,name})), [{ id: 'qwen2.5:32b', name: 'qwen2.5:32b' }]);
+  assert.deepEqual(models[0].reasoning,[]);
 
   const text = await p.generateText({ prompt: 'Draw a scene', model: 'qwen2.5:32b', temperature: 0.5 });
   assert.equal(text, 'The generated answer');
@@ -310,7 +311,7 @@ test('text adapters send output token limits and return provider-reported usage'
   const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
   const reports: unknown[] = [];
   const openAIResponse = { choices: [{ message: { content: 'answer' } }], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 } };
-  const chatFetch = fakeFetch({ '/chat/completions': (req) => {
+  const chatFetch = fakeFetch({ '/models/test/endpoints':()=>Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models':()=>Response.json({data:[{id:'test',pricing:{prompt:0,completion:0},architecture:{input_modalities:['text'],output_modalities:['text']}}]}), '/chat/completions': (req) => {
     assert.equal(JSON.parse(String(req.body)).max_tokens, 80);
     return Response.json(openAIResponse);
   } });
@@ -328,6 +329,6 @@ test('text adapters send output token limits and return provider-reported usage'
   assert.deepEqual(reports, [
     { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
     { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
-    { inputTokens: 9, outputTokens: 2 },
+    { inputTokens: 9, outputTokens: 2, totalTokens:11 },
   ]);
 });

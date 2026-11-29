@@ -1,4 +1,4 @@
-import { WORKFLOW_STAGES,PROFILES,policyFor,validateWorkflow,validateAssignment } from './workflow.ts';
+import { WORKFLOW_STAGES,PROFILES,policyFor,validateWorkflow,validateAssignment,resolveAssignment,type WorkflowStage } from './workflow.ts';
 import { publicProviderConfig } from './redact.ts';
 import Fastify from 'fastify';
 import { createReadStream } from 'node:fs';
@@ -357,7 +357,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
 
   // ---- storyboard sketch pictures: drawn as a background job, approved by the person in Visuals ----
   app.get('/artifacts/:id/sketches', async (req) => studio.sketches.list((req.params as { id: string }).id));
-  app.post('/artifacts/:id/sketches', async (req, reply) => reply.status(202).send(studio.sketches.start((req.params as { id: string }).id, { indexes: body(req).indexes, reopen: body(req).reopen === true, captionSpace: typeof body(req).captionSpace === 'boolean' ? (body(req).captionSpace as boolean) : undefined })));
+  app.post('/artifacts/:id/sketches', async (req, reply) => reply.status(202).send(studio.sketches.start((req.params as { id: string }).id, { indexes: body(req).indexes, workflowOverride:body(req).workflowOverride, reopen: body(req).reopen === true, captionSpace: typeof body(req).captionSpace === 'boolean' ? (body(req).captionSpace as boolean) : undefined })));
   app.get('/artifacts/:id/sketches/:index/prompt', async (req) => {
     const p = req.params as { id: string; index: string };
     const index = Number(p.index);
@@ -501,7 +501,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     for(const [provider,value] of Object.entries(settings.providers)){
       registry.get(provider);
       const catalog=studio.ai.catalogs.get(provider)??[];
-      for(const p of Object.values(value.profiles))if(p)for(const assignment of [p.global,...Object.values(p.stages)])if(assignment){
+      for(const p of Object.values(value.profiles))if(p)for(const assignment of [p.global,...Object.keys(p.stages).map(stage=>resolveAssignment(p,stage as WorkflowStage))])if(assignment){
         if(assignment.model&&!catalog.some(m=>m.id===assignment.model))throw new EngineError('MODEL_UNAVAILABLE','Refresh available models before saving exact workflow assignments');
         validateAssignment(assignment,catalog,true);
       }
@@ -513,7 +513,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.post('/llm/benchmarks',async req=>studio.ai.benchmark(id=>registry.text(id),body(req)));
   app.get('/llm/benchmarks',async()=>engine.db.prepare('SELECT * FROM ai_benchmarks ORDER BY created_at DESC LIMIT 20').all());
   app.get('/llm/recommendations',async()=>{
-    const samples=engine.db.prepare(`SELECT r.provider,r.model,r.reasoning,r.stage,AVG(r.duration_ms) AS durationMs,COUNT(*) AS samples FROM ai_requests r WHERE r.status='succeeded' AND r.model IS NOT NULL AND EXISTS(SELECT 1 FROM ai_feedback f WHERE f.request_id=r.id AND f.event='approved') GROUP BY r.provider,r.model,r.reasoning,r.stage ORDER BY durationMs`).all();
+    const samples=engine.db.prepare(`SELECT r.provider,r.model,r.reasoning,r.stage,AVG(r.duration_ms) AS durationMs,AVG(json_extract(r.usage_json,'$.totalTokens')) AS reportedTokens,AVG(r.cost_usd) AS reportedCostUsd,COUNT(*) AS samples FROM ai_requests r WHERE r.status='succeeded' AND r.model IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_feedback bad WHERE bad.request_id=r.id AND bad.event='validation_failure') AND EXISTS(SELECT 1 FROM ai_feedback f WHERE f.request_id=r.id AND f.event='approved') GROUP BY r.provider,r.model,r.reasoning,r.stage ORDER BY durationMs`).all();
     return {samples,notice:'Only measured requests with explicit approval are shown. No automatic assignment changes or unmeasured cost/quality claims.'};
   });
   app.get('/llm/active', async () => {

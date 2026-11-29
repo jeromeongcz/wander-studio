@@ -5,7 +5,7 @@ export function zeroPricing(pricing:unknown):boolean {
   const p=pricing as Record<string,unknown>;
   return ['prompt','completion'].every(k=>p[k]!==undefined)&&Object.values(p).every(v=>(typeof v==='number'||typeof v==='string'&&v.trim()!=='')&&Number.isFinite(Number(v))&&Number(v)===0);
 }
-export function freeTextModel(m:any):boolean{return !!m?.id&&zeroPricing(m.pricing)&&m.architecture?.input_modalities?.includes('text')&&m.architecture?.output_modalities?.includes('text')&&!m.architecture.output_modalities.some((x:string)=>x!=='text');}
+export function freeTextModel(m:any):boolean{return Boolean(m?.id&&zeroPricing(m.pricing)&&m.architecture?.input_modalities?.includes('text')&&m.architecture?.output_modalities?.includes('text')&&!m.architecture.output_modalities.some((x:string)=>x!=='text'));}
 export async function verifyFreeRoute(f:typeof fetch,base:string,model:string,headers:Record<string,string>,signal?:AbortSignal){
   const response=await f(`${base}/models`,{headers,signal,cache:'no-store'});
   if(!response.ok)throw new LLMProviderError('FREE_ONLY','Cannot verify current zero-cost pricing; no generation sent');

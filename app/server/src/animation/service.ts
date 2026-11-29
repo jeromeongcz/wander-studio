@@ -263,10 +263,23 @@ export class AnimatedSvgStudio {
         if(operation==='refine-motion'&&(!e.animation||b.targetLayerIds===undefined))return bad('Select motion targets in a scene with saved animation.');
       }
       if(b.consent!==true)return bad('Confirm the selected provider may receive the scene and reference notes.');
-      const provider=this.s.llm.active();
+      let provider=this.s.llm.active();
+      if(provider&&b.workflowOverride){const pin=this.s.pinAI('storyboard',b.workflowOverride as import('../workflow.ts').Assignment);provider=this.s.ai.wrap(provider,'artwork',this.s.ai.settings,pin.override);}
       if(!provider)throw new EngineError('PROVIDER_ERROR','Choose an AI provider in Settings first.');
       if(b.expectedProvider!==undefined&&b.expectedProvider!==provider.id)throw new EngineError('STALE','The active provider changed. Review its name and confirm again.');
-      const model=this.s.modelForStage('storyboard');
+      let selectionPin=this.s.pinAI(undefined,b.workflowOverride as import('../workflow.ts').Assignment|undefined);
+      let model=this.s.modelForStage('storyboard');
+      if(typeof b.resumeJobId==='string'){
+        const saved=this.s.jobs.get(b.resumeJobId);
+        if(saved.project_id!==k.project.id||saved.artifact_id!==id||saved.kind!==kind||saved.params.sceneId!==k.sceneId)throw new EngineError('VALIDATION','Recovery job does not match this scene');
+        const savedPin=saved.params.ai as ReturnType<Studio['pinAI']>|undefined;
+        if(savedPin?.workflow){
+          if(b.expectedProvider!==savedPin.provider)throw new EngineError('STALE','Confirm the original recovery provider before resuming');
+          selectionPin=savedPin;
+          provider=this.s.resolvePinnedAI(selectionPin,'storyboard').provider;
+          model=typeof saved.params.legacyModel==='string'?saved.params.legacyModel:undefined;
+        }
+      }
       const targetLayerIds=b.targetLayerIds;
       const artworkStrategy=b.artworkStrategy;
       if(artworkStrategy!==undefined&&(
@@ -316,8 +329,8 @@ export class AnimatedSvgStudio {
       };
       const dialogueCues=readTimedMouthCues(b.dialogueCues,Math.min(60,Math.max(0.1,k.scene.target_duration??5)));
       if(dialogueCues?.length&&(operation!=='motion'||!settings.dialogue))return bad('Enable dialogue and request motion before supplying timed mouth cues.');
-      const params={id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch,
-        resumeFingerprint:createHash('sha256').update(canonical({provider:this.s.pinAI(),model,settings,storyboardVersion:k.a.current_version_id,scene:k.scene,revision:e?.revision,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,images:images.map(ref=>({label:ref.label,mime:ref.mime,hash:createHash('sha256').update(ref.bytes).digest('hex')}))})).digest('hex')};
+      const params={ai:selectionPin,legacyModel:model,id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch,
+        resumeFingerprint:createHash('sha256').update(canonical({provider:selectionPin,model,settings,storyboardVersion:k.a.current_version_id,scene:k.scene,revision:e?.revision,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,images:images.map(ref=>({label:ref.label,mime:ref.mime,hash:createHash('sha256').update(ref.bytes).digest('hex')}))})).digest('hex')};
       let retryOf:string|undefined;
       if(b.resumeJobId!==undefined){
         if(typeof b.resumeJobId!=='string')return bad('Choose a failed generation job to resume.');

@@ -194,7 +194,7 @@ export class SketchArtist {
    * Queue drawing. `indexes` are scene positions (0-based); left out, every scene without a picture. A missing storyboard
    * is first built from the approved script.
    */
-  start(storyboardId: string, o: { indexes?: unknown; reopen?: boolean; captionSpace?: boolean } = {}) {
+  start(storyboardId: string, o: { indexes?: unknown; reopen?: boolean; captionSpace?: boolean;workflowOverride?:import('../workflow.ts').Assignment } = {}) {
     let { a, content } = this.storyboard(storyboardId);
     if (!content) {
       this.s.seedStoryboard(storyboardId);
@@ -212,7 +212,7 @@ export class SketchArtist {
     if (protectedOnes.length && !o.reopen) throw new EngineError('PROTECTED', `Scene ${protectedOnes[0] + 1} is approved; pass reopen to replace its picture`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'sketch_scenes' AND state IN ('queued','running')").get(a.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'Scenes are already being drawn. Wait for that to finish or cancel it.');
-    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard'), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
+    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard',o.workflowOverride), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
     return { job, scenes: picked.length };
   }
 
@@ -343,7 +343,7 @@ export class SketchArtist {
       svg=repaired.value;if(repaired.repaired)ctx.log('Local artwork repair: '+repaired.changes.join('; '));
     } catch (error) {
       if ((error as Error).message !== 'The drawing is not well-formed SVG XML') throw error;
-      if(!this.s.ai.settings || !this.s.ai.settings.providers[active.id]?.profiles[this.s.ai.settings.providers[active.id].active]?.allowAIRepair)throw new EngineError('AI_REPAIR_REQUIRED','Local SVG repair could not validate the output. Explicitly enable AI repair or edit/import the SVG locally.');
+      if(!active.workflowPolicy?.allowAIRepair)throw new EngineError('AI_REPAIR_REQUIRED','Local SVG repair could not validate the output. Explicitly enable AI repair or edit/import the SVG locally.');
       svg = checkSvg(await generate(`${prompt}\n\nThe previous drawing had invalid SVG XML. Redraw it from scratch. Quote every attribute value, close every element, and use valid XML entities. Return only the complete SVG.`), size);
     }
     ctx.signal.throwIfAborted();

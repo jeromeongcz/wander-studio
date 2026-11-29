@@ -1,3 +1,4 @@
+import { GenerationOverride } from '../WorkflowControls';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
 import { withReopen } from '../actions';
@@ -214,6 +215,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [preparingImages, setPreparingImages] = useState(false);
   const [reviewPreview, setReviewPreview] = useState(false);
   const [artworkStrategy, setArtworkStrategy] = useState<'inherit' | AnimatedSvgSettings['strategy']>('inherit');
+  const [workflowOverride,setWorkflowOverride]=useState<{model?:string;reasoning?:string}|undefined>();
   const [motionBrief, setMotionBrief] = useState('');
   const [motionVisibility, setMotionVisibility] = useState(1.5);
   const [motionPreset, setMotionPreset] = useState('float');
@@ -402,7 +404,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     await start('generate', {
       operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
-      consent: true, expectedProvider: providerName,
+      consent: true, expectedProvider: providerName,workflowOverride,
       ...(resumeSaved && pending && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
       ...(strategy ? { artworkStrategy: strategy } : {}),
       ...(images.length ? { references: images, referenceVisionConsent: true } : {}),
@@ -577,6 +579,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           </div>
           <div className="animated-artwork-direction">
           <Field label="Scene art direction" wide><textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={4000} rows={3} placeholder="Anatomy, materials, foreground, background, lighting and mood…" /></Field>
+          <GenerationOverride onChange={setWorkflowOverride}/>
           <Field label="Reference notes (optional)" wide><textarea value={references} onChange={(e) => setReferences(e.target.value)} maxLength={3000} rows={2} placeholder="Describe an approved character, background, costume, palette or style reference." /></Field>
           <Field label="Reference images (optional)" hint="Choose up to two PNG, JPEG, or WebP files. They are resized on this device and not sent until you explicitly agree. A compatible vision model is required." wide>
             <input type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple disabled={preparingImages || working || referenceImages.length >= MAX_REFERENCE_IMAGES}

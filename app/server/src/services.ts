@@ -1,5 +1,5 @@
 import { AIRuntime } from './ai-runtime.ts';
-import type { WorkflowStage } from './workflow.ts';
+import {validateAssignment,type Assignment,type WorkflowStage } from './workflow.ts';
 import { requireJobResources } from './job-resources.ts';
 import { createHash } from 'node:crypto';
 import { redact } from './redact.ts';
@@ -109,7 +109,7 @@ export class Studio {
     this.config = resolveConfig(config);
     this.llm = llm ?? new LLMProviderRegistry();
     this.ai=new AIRuntime(engine);this.ai.settings=this.config.workflow;
-    this.ai.configurationHash=id=>createHash('sha256').update(canonical(id==='openrouter'?this.config.openrouter??null:id==='openai-compatible'?this.config.openaiCompatible??null:id==='ollama'?this.config.ollamaHost??null:this.config.llm??null)).digest('hex');
+    this.ai.configurationHash=id=>createHash('sha256').update(canonical(id==='openrouter'?{apiKey:this.config.openrouter?.apiKey}:id==='openai-compatible'?{baseUrl:this.config.openaiCompatible?.baseUrl,apiKey:this.config.openaiCompatible?.apiKey}:id==='ollama'?this.config.ollamaHost??null:this.config.llm??null)).digest('hex');
     this.llm.intercept=p=>this.ai.wrap(p);
     this.assets = new AssetService(engine, this.config);
     this.audio = new AudioService(engine, this.config);
@@ -132,12 +132,13 @@ export class Studio {
     return override?.trim() || this.config.selectedLLMModel?.trim() || undefined;
   }
 
-  pinAI(stage?: 'research' | 'script' | 'storyboard') {
+  pinAI(stage?: 'research' | 'script' | 'storyboard',override?:Assignment) {
     const provider = this.llm.active();
     if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
+    if(override)validateAssignment(override,this.ai.catalogs.get(provider.id)??[],true);
     const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
     const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
-    return { provider: provider.id, model, ...(this.ai.settings?{workflow:structuredClone(this.ai.settings),stage:stage??'research'}:{}), configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+    return { provider: provider.id, model,...(override?{override}:{}), ...(this.ai.settings?{workflow:structuredClone({version:1 as const,providers:this.ai.settings.providers[provider.id]?{[provider.id]:this.ai.settings.providers[provider.id]}:{}}),stage:stage??'research'}:{}), configurationHash:this.ai.settings?this.ai.configurationHash(provider.id):createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
   }
 
   resolvePinnedAI(snapshot: unknown, stage?: 'research' | 'script' | 'storyboard') {
@@ -145,7 +146,7 @@ export class Studio {
     if(pin && 'workflow' in pin){
       if(pin.configurationHash!==this.ai.configurationHash(pin.provider))throw new EngineError('STALE','Provider credentials/endpoint changed. Explicitly start a confirmed job; saved work is kept.');
       const p=this.llm.text(pin.provider);
-      return {provider:this.ai.wrap(p,stage??'research',pin.workflow),model:pin.model??undefined};
+      return {provider:this.ai.wrap(p,stage??'research',pin.workflow,pin.override),model:pin.model??undefined};
     }
     const selection = this.pinAI(stage);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');

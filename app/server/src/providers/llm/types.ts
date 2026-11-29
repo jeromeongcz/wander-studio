@@ -61,12 +61,20 @@ export interface TextLLMProvider extends BaseLLMProvider {
     temperature?: number;
     maxOutputTokens?: number;
     onUsage?: (usage: LLMTokenUsage) => void;
+    onRequest?: (id:string)=>void;
+    onExecution?: (info:{model:string;reasoning?:string})=>void;
     tools?: string;        // Claude-only: comma-separated tool names; '' or omitted = no tools
     signal?: AbortSignal;
     onChunk?: (chunk: string) => void; // streaming callback
   }): Promise<string>;
   /** Optional concrete vision support. Callers must only pass images after consent. */
   generateVision?(args: {
+    workflowStage?:WorkflowStage;
+    workflowOverride?:Assignment;
+    skipCache?:boolean;
+    onRequest?:(id:string)=>void;
+    onUsage?:(usage:LLMTokenUsage)=>void;
+    onExecution?:(info:{model:string;reasoning?:string})=>void;
     model?: string;
     prompt: string;
     images: readonly Uint8Array[];

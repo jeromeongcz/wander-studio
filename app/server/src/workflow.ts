@@ -18,7 +18,7 @@ export interface WorkflowPolicy {
   adaptive:boolean; allowAIRepair:boolean;
 }
 export interface WorkflowSettings {version:1; providers:Record<string,{active:QualityProfile;profiles:Partial<Record<QualityProfile,WorkflowPolicy>>}>}
-export const defaultPolicy=(profile:QualityProfile='balanced'):WorkflowPolicy=>({profile,global:{},stages:{},cache:false,maxRequests:null,maxReportedTokens:null,maxCostUsd:null,adaptive:false,allowAIRepair:false});
+export const defaultPolicy=(profile:QualityProfile='balanced'):WorkflowPolicy=>({profile,global:{},stages:{},cache:profile==='economy',maxRequests:null,maxReportedTokens:null,maxCostUsd:null,adaptive:profile==='economy',allowAIRepair:false});
 const object=(v:unknown):Record<string,any>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw new EngineError('VALIDATION','Expected workflow settings object');return v;};
 export function validateWorkflow(value:unknown):WorkflowSettings {
   const v=object(value);if(v.version!==1||Object.keys(v).some(k=>!['version','providers'].includes(k)))throw new EngineError('VALIDATION','Unsupported workflow settings version');
@@ -46,6 +46,7 @@ export function resolveAssignment(policy:WorkflowPolicy,stage:WorkflowStage,over
   return {model:override.model||stageDefault.model||policy.global.model||legacy,reasoning:override.reasoning??stageDefault.reasoning??policy.global.reasoning??'default'};
 }
 export function validateAssignment(a:Assignment,catalog:ModelInfo[],requireKnown=false){
+  if(!a||typeof a!=='object'||Array.isArray(a)||Object.keys(a).some(k=>!['model','reasoning'].includes(k))||Object.values(a).some(v=>v!==undefined&&(typeof v!=='string'||v.length>200||/[\r\n\0]/.test(v))))throw new EngineError('VALIDATION','Invalid model override');
   const model=catalog.find(m=>m.id===a.model);
   if(a.model&&(requireKnown&&!model||model?.deprecated))throw new EngineError('MODEL_UNAVAILABLE','Selected exact model is unavailable. Refresh available models and explicitly choose another.');
   if(a.reasoning&&a.reasoning!=='default'&&(!model?.reasoning?.includes(a.reasoning)))throw new EngineError('VALIDATION','Selected model has no verified support for this reasoning effort');

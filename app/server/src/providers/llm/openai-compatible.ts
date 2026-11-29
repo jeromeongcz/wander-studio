@@ -9,7 +9,7 @@ interface OpenAICompatibleOptions {
   fetchFn?: typeof fetch;
 }
 
-function sseStreamText(res: Response, onChunk?: (chunk: string) => void): Promise<string> {
+function sseStreamText(res: Response, onChunk?: (chunk: string) => void,onUsage?: (usage:import('./types.ts').LLMTokenUsage)=>void,onExecution?:(info:{model:string})=>void): Promise<string> {
   if (!res.body || !onChunk) {
     return res.text();
   }
@@ -30,6 +30,7 @@ function sseStreamText(res: Response, onChunk?: (chunk: string) => void): Promis
           if (payload === '[DONE]') continue;
           try {
             const j = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string } }> };
+            const u=readTokenUsage((j as any).usage);if(u)onUsage?.(u);if(typeof (j as any).model==='string')onExecution?.({model:(j as any).model});
             const c = j.choices?.[0]?.delta?.content ?? '';
             if (c) { out += c; onChunk?.(c); }
           } catch { /* ignore malformed SSE line */ }
@@ -88,7 +89,7 @@ export function openAICompatibleProvider(opts: OpenAICompatibleOptions): TextLLM
       return health();
     },
     supportsTextTokenLimit: true,
-    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage }) {
+    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage,onExecution }) {
       signal?.throwIfAborted();
       const usedModel = model ?? opts.model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'No model configured for OpenAI-compatible provider');
@@ -103,6 +104,7 @@ export function openAICompatibleProvider(opts: OpenAICompatibleOptions): TextLLM
             model: usedModel,
             messages: [{ role: 'user', content: prompt }],
             stream: !!onChunk,
+            ...(onChunk?{stream_options:{include_usage:true}}:{}),
             ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),
             ...(temperature !== undefined ? { temperature } : {}),
           }),
@@ -112,10 +114,11 @@ export function openAICompatibleProvider(opts: OpenAICompatibleOptions): TextLLM
           try { const j = await res.json() as { error?: { message?: string } }; if (j.error?.message) detail = j.error.message; } catch { /* ignore */ }
           throw new LLMProviderError('PROVIDER_ERROR', detail);
         }
-        const text = await sseStreamText(res, res.headers.get('content-type')?.includes('text/event-stream') ? onChunk : undefined);
+        const text = await sseStreamText(res, res.headers.get('content-type')?.includes('text/event-stream') ? onChunk : undefined,onUsage,onExecution);
         if (onChunk && res.headers.get('content-type')?.includes('text/event-stream')) return text;
         const j = JSON.parse(text) as { usage?: unknown; choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
         if (j.error?.message) throw new LLMProviderError('PROVIDER_ERROR', `Endpoint: ${j.error.message}`);
+        if(typeof (j as any).model==='string')onExecution?.({model:(j as any).model});
         const usage = readTokenUsage(j.usage);
         if (usage) onUsage?.(usage);
         const content = j.choices?.[0]?.message?.content ?? text;
