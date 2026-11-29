@@ -57,6 +57,8 @@ export interface SceneDirection {
   joints?: Joint[];
   masks?: string[];
   constraints?: string[];
+  /** the person's review of this scene's plan; counts only while the plan still hashes to `fp` (see planReviewed) */
+  plan_review?: { fp: string; at: string };
 }
 export interface AnimationDirectionContent { schema: 1 | 2 | 3; mode: DirectionMode; profile?: { intensity: Intensity; preset?: Profile }; scenes: SceneDirection[] }
 
@@ -83,6 +85,10 @@ function validateScene(s: unknown, i: number): SceneDirection {
   const at = `Scene ${i + 1}`;
   if (!isObj(s) || typeof s.scene_id !== 'string' || !s.scene_id) throw bad(`${at} needs a scene_id`);
   const out: SceneDirection = { scene_id: s.scene_id, mode: oneOf(s.mode, ['static', 'animated'] as const, `${at} mode`) };
+  if (s.plan_review !== undefined) {
+    if (!isObj(s.plan_review) || typeof s.plan_review.fp !== 'string' || !/^[0-9a-f]{64}$/.test(s.plan_review.fp) || typeof s.plan_review.at !== 'string' || s.plan_review.at.length > 40) throw bad(`${at} has an invalid plan review`);
+    out.plan_review = { fp: s.plan_review.fp, at: s.plan_review.at };
+  }
   if (s.notes !== undefined) out.notes = text(s.notes, `${at} notes`, MAX_NOTES);
   if (s.characters !== undefined) out.characters = strings(s.characters, `${at} characters`, 12);
   if (s.environment !== undefined) out.environment = text(s.environment, `${at} environment`);
@@ -283,6 +289,17 @@ export function deriveRequirements(scene: SceneDirection, profile: Profile): Ass
   if (PROFILE_RULES[profile].environment) for (const e of (scene.environment_motion ?? []).filter((x) => named(x.element))) add('motion', `${e.element} motion`, e.motion);
   for (const p of (scene.prop_motion ?? []).filter((x) => named(x.prop))) add('motion', `${p.prop} motion`, p.motion);
   return out;
+}
+
+/** A fingerprint of everything that makes up a scene's plan (not your notes and not the review mark itself). */
+export function planFingerprint(scene: SceneDirection): string {
+  const { plan_review: _r, notes: _n, ...plan } = scene;
+  return createHash('sha256').update(canonical(plan)).digest('hex');
+}
+
+/** True while the person's review still matches the plan. Any change to the plan makes it false again without anyone clearing it. */
+export function planReviewed(scene: SceneDirection): boolean {
+  return !!scene.plan_review && scene.plan_review.fp === planFingerprint(scene);
 }
 
 /** One readable line for a scene, so a plan can be reviewed at a glance. */

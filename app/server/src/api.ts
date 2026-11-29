@@ -20,7 +20,7 @@ import { openRouterProvider } from './providers/llm/openrouter.ts';
 import { isProviderEndpoint, writeLLMSettings, checkBudgets, checkReasoning } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
-import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequirements } from './studios/animation-direction.ts';
+import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequirements, planFingerprint, planReviewed } from './studios/animation-direction.ts';
 import { assetProgress } from './job-progress.ts';
 import { summarizeUsage } from './ai-usage.ts';
 import { budgetStatus } from './ai-budget.ts';
@@ -227,6 +227,27 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     if (a.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
     const dir = validateDirectionShape(body(req).content);
     return { scenes: dir.scenes.map((s) => ({ scene_id: s.scene_id, profile: effectiveProfile(s, dir), summary: sceneSummary(s, dir), requirements: deriveRequirements(s, effectiveProfile(s, dir)) })) };
+  });
+  // Per-scene review of the plan (V3-ADIR-03). A user action; the mark counts only while the plan is unchanged.
+  const savedDirection = (id: string) => {
+    const a = studio.engine.get(id);
+    if (a.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
+    return { a, dir: a.current_version_id ? validateDirectionShape(studio.engine.getContent(id)) : null };
+  };
+  app.get('/artifacts/:id/direction/review', async (req) => {
+    const { a, dir } = savedDirection((req.params as { id: string }).id);
+    return { artifact_state: a.state, scenes: (dir?.scenes ?? []).map((s) => ({ scene_id: s.scene_id, reviewed: a.state === 'approved' || planReviewed(s), summary: sceneSummary(s, dir!) })) };
+  });
+  app.post('/artifacts/:id/direction/scenes/:sceneId/review', async (req) => {
+    const { id, sceneId } = req.params as { id: string; sceneId: string };
+    const { a, dir } = savedDirection(id);
+    if (a.state === 'approved') throw new EngineError('PROTECTED', `${a.label} is approved, so every scene plan in it is approved already. Reopen it to change a plan.`);
+    const scene = dir?.scenes.find((s) => s.scene_id === sceneId);
+    if (!dir || !scene) throw new EngineError('NOT_FOUND', 'That scene has no saved plan. Save the direction first.');
+    const approved = body(req).approved !== false;
+    const next = { ...dir, scenes: dir.scenes.map((s) => (s.scene_id !== sceneId ? s : approved ? { ...s, plan_review: { fp: planFingerprint(s), at: new Date().toISOString() } } : (({ plan_review: _r, ...rest }) => rest)(s))) };
+    const r = studio.save(id, next, { actor: 'user' });
+    return { reviewed: approved, changed: (r as { changed?: boolean }).changed ?? true };
   });
   app.post('/artifacts/:id/submit', async (req) => studio.submit((req.params as { id: string }).id, 'user'));
   app.post('/artifacts/:id/approve', async (req) => {

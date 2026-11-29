@@ -50,6 +50,7 @@ export function AnimationDirectionStage() {
   const cinematic = useCinematic();
   const sbDoc = useAsync(() => api.get<any>(`/artifacts/${sb.id}`), [sb.id, sb.current_version_id]);
   const doc = useAsync(() => (art ? api.get<any>(`/artifacts/${art.id}`) : Promise.resolve(null)), [art?.id, art?.current_version_id]);
+  const review = useAsync(() => (art?.current_version_id ? api.get<{ artifact_state: string; scenes: { scene_id: string; reviewed: boolean; summary: string }[] }>(`/artifacts/${art.id}/direction/review`) : Promise.resolve(null)), [art?.id, art?.current_version_id, art?.state]);
   const [d, setD] = useState<Direction>({ schema: 3, mode: 'static', profile: { intensity: 'medium' }, scenes: [] });
   const [dirty, setDirty] = useState(false);
   const [loadedVersion, setLoadedVersion] = useState<string>('');
@@ -154,7 +155,20 @@ export function AnimationDirectionStage() {
           <Card key={st.scene_id} title={<span>{i + 1}. {st.title} <Pill tone={s.mode === 'animated' ? 'info' : 'neutral'}>{s.mode === 'animated' ? 'Animated' : 'Still'}</Pill></span>}
             actions={<><select aria-label={`Scene ${i + 1} mode`} value={s.mode} onChange={(e) => setScene(st.scene_id, { mode: e.target.value as Mode })}><option value="animated">Animated</option><option value="static">Still</option></select>
               <Btn small kind="ghost" onClick={() => setOpen(isOpen ? null : st.scene_id)} aria-expanded={isOpen}>{isOpen ? 'Hide plan' : 'Edit plan'}</Btn></>}>
-            {!isOpen && <p className="muted small">{[s.characters?.length && `${s.characters.length} character(s)`, s.environment, s.beats?.length && `${s.beats.length} beat(s)`, req.length && `${req.length} asset(s) required`].filter(Boolean).join(' · ') || 'No plan yet.'}</p>}
+            {(() => {
+              const saved = review.data?.scenes.find((x) => x.scene_id === st.scene_id);
+              const line = (!dirty && saved?.summary) || [s.characters?.length && `${s.characters.length} character(s)`, s.environment, s.beats?.length && `${s.beats.length} beat(s)`, req.length && `${req.length} asset(s) required`].filter(Boolean).join(' · ') || 'No plan yet.';
+              const approvedAll = review.data?.artifact_state === 'approved';
+              return (
+                <div className="row gap wrap" style={{ alignItems: 'center' }}>
+                  <p className="muted small grow" data-testid={`plan-summary-${st.scene_id}`}>{line}</p>
+                  {saved && !dirty && <Pill tone={saved.reviewed ? 'good' : 'neutral'}>{saved.reviewed ? (approvedAll ? 'Approved with the direction' : 'Plan reviewed') : 'Not reviewed'}</Pill>}
+                  {saved && !dirty && !approvedAll && (
+                    <Btn small kind="ghost" onClick={async () => { try { await api.post(`/artifacts/${art.id}/direction/scenes/${st.scene_id}/review`, { approved: !saved.reviewed }); reload(); review.reload(); } catch (e) { fail(e); } }}>{saved.reviewed ? 'Withdraw review' : 'Mark plan reviewed'}</Btn>
+                  )}
+                </div>
+              );
+            })()}
             {isOpen && s.mode === 'static' && <p className="muted">A still scene has no motion plan. Its picture is made in Visuals &amp; Animation.</p>}
             {isOpen && s.mode === 'animated' && (
               <div className="stack">

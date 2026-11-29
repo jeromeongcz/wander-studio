@@ -154,6 +154,8 @@ export function mergeDrafts(existing: AnimationDirectionContent | null, drafts: 
     const base: Record<string, unknown> = i >= 0 ? { ...scenes[i] } : {};
     for (const k of KEYS) if (k !== 'notes') delete base[k];
     const merged = { ...base, ...d, ...(i >= 0 && scenes[i].notes ? { notes: scenes[i].notes } : {}) } as SceneDirection;
+    delete merged.plan_review; // an AI draft is never a reviewed plan; the person reviews it
+
     if (i >= 0) scenes[i] = merged; else scenes.push(merged);
     applied.push(d.scene_id);
   }
