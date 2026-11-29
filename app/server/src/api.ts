@@ -20,6 +20,7 @@ import { openRouterProvider } from './providers/llm/openrouter.ts';
 import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
+import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequirements } from './studios/animation-direction.ts';
 import { assetProgress } from './job-progress.ts';
 import { artifactImpact, backfillSceneBasis, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
@@ -212,6 +213,13 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true, baseVersionId: typeof b.base_version_id === 'string' ? b.base_version_id : undefined });
   });
   app.post('/artifacts/:id/direction-impact', async (req) => ({ scenes: studio.directionImpact((req.params as { id: string }).id, body(req).content) }));
+  // Requirements derived from the plan, with fixed rules (no AI); the person decides what to keep.
+  app.post('/artifacts/:id/direction-requirements', async (req) => {
+    const a = studio.engine.get((req.params as { id: string }).id);
+    if (a.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
+    const dir = validateDirectionShape(body(req).content);
+    return { scenes: dir.scenes.map((s) => ({ scene_id: s.scene_id, profile: effectiveProfile(s, dir), summary: sceneSummary(s, dir), requirements: deriveRequirements(s, effectiveProfile(s, dir)) })) };
+  });
   app.post('/artifacts/:id/submit', async (req) => studio.submit((req.params as { id: string }).id, 'user'));
   app.post('/artifacts/:id/approve', async (req) => {
     studio.approve((req.params as { id: string }).id, body(req).note);

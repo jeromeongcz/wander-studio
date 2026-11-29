@@ -13,9 +13,14 @@ interface Interaction { actor: string; action: string; target?: string }
 interface Requirement { type: 'artwork' | 'rig' | 'motion'; name: string; note?: string }
 interface SceneDir {
   scene_id: string; mode: Mode; notes?: string; characters?: string[]; environment?: string; objects?: string[];
+  profile?: Profile; expressions?: { at: number; actor: string; expression: string }[]; gestures?: { start: number; end: number; actor: string; gesture: string }[]; body_language?: string;
+  environment_motion?: { element: string; motion: string }[]; prop_motion?: { prop: string; motion: string }[]; physics?: { gravity?: boolean; wind?: number; ground_contact?: boolean }; timing?: { easing?: string }; continuity?: string;
+  layers?: { name: string; depth: 'background' | 'middle' | 'foreground' }[]; joints?: { name: string; parent?: string; pivot_x: number; pivot_y: number; min_deg?: number; max_deg?: number }[]; masks?: string[]; constraints?: string[];
   interactions?: Interaction[]; camera?: { movement: string; intensity?: Intensity }; beats?: Beat[]; asset_requirements?: Requirement[];
 }
-interface Direction { schema: 2; mode: Mode; profile: { intensity: Intensity }; scenes: SceneDir[] }
+type Profile = 'static' | 'subtle' | 'natural' | 'cinematic' | 'full' | 'custom';
+const PROFILE_LABEL: Record<Profile, string> = { static: 'Static', subtle: 'Subtle', natural: 'Natural', cinematic: 'Cinematic', full: 'Full animation', custom: 'Custom' };
+interface Direction { schema: 3; mode: Mode; profile: { intensity: Intensity; preset?: Profile }; scenes: SceneDir[] }
 interface Impact { scene_id: string; changes: string[]; artwork: boolean; motion: boolean; asset_state: string | null; would_revise: boolean; approved_asset_affected: boolean }
 
 const lines = (v?: string[]) => (v ?? []).join('\n');
@@ -45,7 +50,7 @@ export function AnimationDirectionStage() {
   const cinematic = useCinematic();
   const sbDoc = useAsync(() => api.get<any>(`/artifacts/${sb.id}`), [sb.id, sb.current_version_id]);
   const doc = useAsync(() => (art ? api.get<any>(`/artifacts/${art.id}`) : Promise.resolve(null)), [art?.id, art?.current_version_id]);
-  const [d, setD] = useState<Direction>({ schema: 2, mode: 'static', profile: { intensity: 'medium' }, scenes: [] });
+  const [d, setD] = useState<Direction>({ schema: 3, mode: 'static', profile: { intensity: 'medium' }, scenes: [] });
   const [dirty, setDirty] = useState(false);
   const [loadedVersion, setLoadedVersion] = useState<string>('');
   const [open, setOpen] = useState<string | null>(null);
@@ -56,7 +61,7 @@ export function AnimationDirectionStage() {
     if (dirty || doc.loading) return;
     const c = doc.data?.content;
     setLoadedVersion(doc.data?.current_version_id ?? '');
-    if (c) setD({ schema: 2, mode: c.mode, profile: c.profile ?? { intensity: 'medium' }, scenes: c.scenes });
+    if (c) setD({ schema: 3, mode: c.mode, profile: c.profile ?? { intensity: 'medium' }, scenes: c.scenes });
   }, [doc.data, doc.loading, dirty]);
 
   if (!art) return <Empty>This video has no animation direction yet. Reload the page.</Empty>;
@@ -66,7 +71,18 @@ export function AnimationDirectionStage() {
   const edit = (next: Direction) => { setD(next); setDirty(true); };
   const sceneOf = (id: string): SceneDir => d.scenes.find((s) => s.scene_id === id) ?? { scene_id: id, mode: d.mode === 'animated' ? 'animated' : 'static' };
   const setScene = (id: string, patch: Partial<SceneDir>) => edit({ ...d, scenes: [...d.scenes.filter((s) => s.scene_id !== id), { ...sceneOf(id), ...patch }] });
-  const content = (): Direction => ({ ...d, schema: 2, scenes: d.mode === 'static' ? [] : storyScenes.map((s) => sceneOf(s.scene_id)) });
+  /** Ask the server (fixed rules, no AI) what this scene's plan needs, and add whatever is not listed yet. */
+  const derive = async (id: string) => {
+    try {
+      const r = await api.post<{ scenes: { scene_id: string; requirements: Requirement[] }[] }>(`/artifacts/${art!.id}/direction-requirements`, { content: { ...d, schema: 3, scenes: d.mode === 'static' ? [] : storyScenes.map((x) => sceneOf(x.scene_id)) } });
+      const mine = r.scenes.find((x) => x.scene_id === id)?.requirements ?? [];
+      const have = sceneOf(id).asset_requirements ?? [];
+      const add = mine.filter((m) => !have.some((h) => h.type === m.type && h.name.toLowerCase() === m.name.toLowerCase()));
+      setScene(id, { asset_requirements: [...have, ...add] });
+      push('ok', add.length ? `Added ${add.length} required asset${add.length === 1 ? '' : 's'}` : 'Every needed asset is already listed');
+    } catch (e) { fail(e); }
+  };
+  const content = (): Direction => ({ ...d, schema: 3, scenes: d.mode === 'static' ? [] : storyScenes.map((s) => sceneOf(s.scene_id)) });
 
   const preview = async () => {
     try {
@@ -95,6 +111,7 @@ export function AnimationDirectionStage() {
           <label><input type="radio" name="dir-mode" checked={d.mode === 'animated'} onChange={() => edit({ ...d, mode: 'animated' })} /> Animated scenes</label>
           {d.mode === 'animated' && (
             <>
+              <label>Profile <select value={d.profile.preset ?? 'natural'} onChange={(e) => edit({ ...d, profile: { ...d.profile, preset: e.target.value as Profile } })}>{(Object.keys(PROFILE_LABEL) as Profile[]).map((k) => <option key={k} value={k}>{PROFILE_LABEL[k]}</option>)}</select></label>
               <label>Motion intensity <select value={d.profile.intensity} onChange={(e) => edit({ ...d, profile: { intensity: e.target.value as Intensity } })}>{['subtle', 'medium', 'strong'].map((i) => <option key={i}>{i}</option>)}</select></label>
               <Btn small onClick={() => edit({ ...d, scenes: storyScenes.map(draftFor) })}>Draft from storyboard</Btn>
             </>
@@ -126,6 +143,24 @@ export function AnimationDirectionStage() {
                   cols={[['start', 'Start', 'number'], ['end', 'End', 'number'], ['actor', 'Actor'], ['action', 'Action']]} />
                 <Rows title="Asset requirements" rows={req} blank={{ type: 'artwork', name: '' }} onChange={(r) => setScene(st.scene_id, { asset_requirements: r })}
                   cols={[['type', 'Type', 'select:artwork,rig,motion'], ['name', 'Name'], ['note', 'Note']]} />
+                <label>Profile for this scene <select value={s.profile ?? ''} onChange={(e) => setScene(st.scene_id, { profile: (e.target.value || undefined) as Profile | undefined })}><option value="">Use the project profile</option>{(Object.keys(PROFILE_LABEL) as Profile[]).map((k) => <option key={k} value={k}>{PROFILE_LABEL[k]}</option>)}</select></label>
+                <Rows title="Expressions (seconds)" rows={s.expressions ?? []} blank={{ at: 0, actor: '', expression: '' }} onChange={(r) => setScene(st.scene_id, { expressions: r })} cols={[['at', 'At', 'number'], ['actor', 'Actor'], ['expression', 'Expression']]} />
+                <Rows title="Gestures (seconds)" rows={s.gestures ?? []} blank={{ start: 0, end: 1, actor: '', gesture: '' }} onChange={(r) => setScene(st.scene_id, { gestures: r })} cols={[['start', 'Start', 'number'], ['end', 'End', 'number'], ['actor', 'Actor'], ['gesture', 'Gesture']]} />
+                <label>Body language<input value={s.body_language ?? ''} onChange={(e) => setScene(st.scene_id, { body_language: e.target.value })} /></label>
+                <Rows title="Environment motion" rows={s.environment_motion ?? []} blank={{ element: '', motion: '' }} onChange={(r) => setScene(st.scene_id, { environment_motion: r })} cols={[['element', 'Element'], ['motion', 'Motion']]} />
+                <Rows title="Prop motion" rows={s.prop_motion ?? []} blank={{ prop: '', motion: '' }} onChange={(r) => setScene(st.scene_id, { prop_motion: r })} cols={[['prop', 'Prop'], ['motion', 'Motion']]} />
+                <div className="row gap wrap">
+                  <label className="row gap"><input type="checkbox" checked={!!s.physics?.gravity} onChange={(e) => setScene(st.scene_id, { physics: { ...s.physics, gravity: e.target.checked } })} /> Gravity</label>
+                  <label className="row gap"><input type="checkbox" checked={!!s.physics?.ground_contact} onChange={(e) => setScene(st.scene_id, { physics: { ...s.physics, ground_contact: e.target.checked } })} /> Ground contact</label>
+                  <label>Wind (0–1) <input type="number" min={0} max={1} step={0.1} value={s.physics?.wind ?? 0} onChange={(e) => setScene(st.scene_id, { physics: { ...s.physics, wind: Number(e.target.value) } })} /></label>
+                  <label>Easing <input value={s.timing?.easing ?? ''} onChange={(e) => setScene(st.scene_id, { timing: { easing: e.target.value || undefined } })} placeholder="ease_in_out" /></label>
+                </div>
+                <label>Continuity with other scenes<input value={s.continuity ?? ''} onChange={(e) => setScene(st.scene_id, { continuity: e.target.value })} /></label>
+                <Rows title="Depth layers" rows={s.layers ?? []} blank={{ name: '', depth: 'middle' }} onChange={(r) => setScene(st.scene_id, { layers: r as NonNullable<SceneDir['layers']> })} cols={[['name', 'Layer'], ['depth', 'Depth', 'select:background,middle,foreground']]} />
+                <Rows title="Joints and pivots (0–1 across the character)" rows={s.joints ?? []} blank={{ name: '', parent: '', pivot_x: 0.5, pivot_y: 0.5 }} onChange={(r) => setScene(st.scene_id, { joints: r })} cols={[['name', 'Joint'], ['parent', 'Parent'], ['pivot_x', 'Pivot x', 'number'], ['pivot_y', 'Pivot y', 'number'], ['min_deg', 'Min °', 'optnum'], ['max_deg', 'Max °', 'optnum']]} />
+                <label>Masks (one per line)<textarea rows={2} value={lines(s.masks)} onChange={(e) => setScene(st.scene_id, { masks: toList(e.target.value) })} /></label>
+                <label>Constraints (one per line)<textarea rows={2} value={lines(s.constraints)} onChange={(e) => setScene(st.scene_id, { constraints: toList(e.target.value) })} /></label>
+                <div><Btn small onClick={() => derive(st.scene_id)}>Derive requirements from this plan</Btn> <span className="muted small">Adds the assets the plan needs; your own entries are kept.</span></div>
                 <label>Notes<textarea rows={2} value={s.notes ?? ''} onChange={(e) => setScene(st.scene_id, { notes: e.target.value })} /></label>
               </div>
             )}
@@ -158,7 +193,7 @@ function Rows<T extends Record<string, any>>({ title, rows, blank, cols, onChang
         <div key={i} className="row gap wrap dir-row">
           {cols.map(([k, label, kind]) => kind?.startsWith('select:')
             ? <select key={k} aria-label={label} value={r[k]} onChange={(e) => set(i, k, e.target.value)}>{kind.slice(7).split(',').map((o) => <option key={o}>{o}</option>)}</select>
-            : <input key={k} aria-label={label} placeholder={label} type={kind === 'number' ? 'number' : 'text'} step={kind === 'number' ? 0.1 : undefined} value={r[k] ?? ''} onChange={(e) => set(i, k, kind === 'number' ? Number(e.target.value) : e.target.value)} />)}
+            : <input key={k} aria-label={label} placeholder={label} type={kind === 'number' || kind === 'optnum' ? 'number' : 'text'} step={kind === 'number' || kind === 'optnum' ? 0.1 : undefined} value={r[k] ?? ''} onChange={(e) => set(i, k, kind === 'number' ? Number(e.target.value) : kind === 'optnum' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)} />)}
           <Btn small kind="ghost" onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label={`Remove ${title} ${i + 1}`}>Remove</Btn>
         </div>
       ))}
