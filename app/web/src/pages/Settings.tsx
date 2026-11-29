@@ -252,20 +252,26 @@ export function SettingsPage() {
     } catch { /* ignore */ }
   };
 
-  const [dirLimits, setDirLimits] = useState({ reasoning: '', calls: '', seconds: '' });
+  const [limitStage, setLimitStage] = useState<'direction' | 'motion'>('direction');
+  const [allLimits, setAllLimits] = useState<any>({ aiBudgets: {}, aiReasoning: {} });
+  const dirLimits = { reasoning: allLimits.aiReasoning?.[limitStage] ?? '', calls: String(allLimits.aiBudgets?.[limitStage]?.max_calls ?? ''), seconds: String(allLimits.aiBudgets?.[limitStage]?.max_seconds ?? '') };
+  const [draftLimits, setDraftLimits] = useState<{ reasoning?: string; calls?: string; seconds?: string }>({});
+  const shown = { ...dirLimits, ...draftLimits };
+  const setDirLimits = (v: { reasoning: string; calls: string; seconds: string }) => setDraftLimits(v);
   const [aiUsage, setAiUsage] = useState<{ summary: { calls: number; failed: number; calls_without_tokens: number; input_tokens: number; output_tokens: number; by_stage: { stage: string; provider: string; model: string | null; calls: number; failed: number }[] } } | null>(null);
   const [limitsMsg, setLimitsMsg] = useState('');
   useEffect(() => {
-    api.get<any>('/llm/config').then((c) => setDirLimits({ reasoning: c.aiReasoning?.direction ?? '', calls: String(c.aiBudgets?.direction?.max_calls ?? ''), seconds: String(c.aiBudgets?.direction?.max_seconds ?? '') })).catch(() => {});
+    api.get<any>('/llm/config').then((c) => setAllLimits({ aiBudgets: c.aiBudgets ?? {}, aiReasoning: c.aiReasoning ?? {} })).catch(() => {});
     api.get<any>('/ai/usage').then(setAiUsage).catch(() => {});
   }, [activeLLM.data?.active]);
   const saveDirLimits = async () => {
     setLimitsMsg('');
     const num = (v: string) => (v.trim() === '' ? null : Number(v));
-    const calls = num(dirLimits.calls), seconds = num(dirLimits.seconds);
+    const calls = num(shown.calls), seconds = num(shown.seconds);
     if ([calls, seconds].some((n) => n !== null && (!Number.isInteger(n) || n < 1))) { setLimitsMsg('Limits must be whole numbers of at least 1, or blank for no limit.'); return; }
     try {
-      await api.put('/llm/config', { aiReasoning: { direction: dirLimits.reasoning || null }, aiBudgets: { direction: calls === null && seconds === null ? null : { ...(calls !== null ? { max_calls: calls } : {}), ...(seconds !== null ? { max_seconds: seconds } : {}) } } });
+      await api.put('/llm/config', { aiReasoning: { [limitStage]: shown.reasoning || null }, aiBudgets: { [limitStage]: calls === null && seconds === null ? null : { ...(calls !== null ? { max_calls: calls } : {}), ...(seconds !== null ? { max_seconds: seconds } : {}) } } });
+      setDraftLimits({}); api.get<any>('/llm/config').then((c) => setAllLimits({ aiBudgets: c.aiBudgets ?? {}, aiReasoning: c.aiReasoning ?? {} })).catch(() => {});
       setLimitsMsg('Saved. New drafts use these limits; a draft already waiting keeps the old reasoning level and must be started again.');
     } catch (e) { setLimitsMsg(e instanceof Error ? e.message : 'Could not save'); }
   };
@@ -826,21 +832,22 @@ export function SettingsPage() {
               {activeLLM.data?.active && (
                 <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
                   <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
-                    <strong style={{ fontSize: 15 }}>Animation Direction limits</strong>
+                    <strong style={{ fontSize: 15 }}>AI limits</strong>
+                    <select aria-label="Limits for" value={limitStage} onChange={(e) => { setLimitStage(e.target.value as 'direction' | 'motion'); setDraftLimits({}); }}><option value="direction">Animation Direction</option><option value="motion">Motion correction</option></select>
                     <span className="muted small">Per project. Drafting stops with a message when a limit is reached; it never switches provider.</span>
                   </div>
                   <div className="form">
                     <Field label="Reasoning effort" hint="Sent only to providers that support it (Claude Code does). Blank uses the provider default.">
-                      <select aria-label="Reasoning effort" value={dirLimits.reasoning} onChange={(e) => setDirLimits({ ...dirLimits, reasoning: e.target.value })}>
+                      <select aria-label="Reasoning effort" value={shown.reasoning} onChange={(e) => setDirLimits({ ...shown, reasoning: e.target.value })}>
                         <option value="">Provider default</option>
                         {['low', 'medium', 'high', 'xhigh', 'max'].map((l) => <option key={l} value={l}>{l}</option>)}
                       </select>
                     </Field>
                     <Field label="Most AI requests per project" hint="Each request covers up to 4 scenes. Blank = no limit.">
-                      <input aria-label="Most AI requests per project" inputMode="numeric" value={dirLimits.calls} onChange={(e) => setDirLimits({ ...dirLimits, calls: e.target.value })} />
+                      <input aria-label="Most AI requests per project" inputMode="numeric" value={shown.calls} onChange={(e) => setDirLimits({ ...shown, calls: e.target.value })} />
                     </Field>
                     <Field label="Most AI seconds per project" hint="Total time the provider spent answering. Blank = no limit.">
-                      <input aria-label="Most AI seconds per project" inputMode="numeric" value={dirLimits.seconds} onChange={(e) => setDirLimits({ ...dirLimits, seconds: e.target.value })} />
+                      <input aria-label="Most AI seconds per project" inputMode="numeric" value={shown.seconds} onChange={(e) => setDirLimits({ ...shown, seconds: e.target.value })} />
                     </Field>
                     <div className="row gap" style={{ marginTop: 8 }}><Btn small kind="primary" onClick={saveDirLimits}>Save limits</Btn></div>
                     {limitsMsg && <p className="muted small" role="status">{limitsMsg}</p>}

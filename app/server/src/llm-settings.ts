@@ -32,7 +32,7 @@ export function isProviderEndpoint(value: unknown): value is string {
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
 }
 
-export const AI_STAGES = ['research', 'script', 'storyboard', 'direction'];
+export const AI_STAGES = ['research', 'script', 'storyboard', 'direction', 'motion'];
 export const REASONING = ['low', 'medium', 'high', 'xhigh', 'max'];
 export function checkBudgets(value: unknown): void {
   const map = fields(value, AI_STAGES);
@@ -65,7 +65,7 @@ function parseSettings(value: unknown): LLMSettings {
     strings(config, ['apiKey', 'imageModel']);
   }
   if (record.videoModels !== undefined) {
-    const stages = ['research', 'script', 'storyboard', 'direction'];
+    const stages = ['research', 'script', 'storyboard', 'direction', 'motion'];
     strings(fields(record.videoModels, stages), stages);
   }
   if (record.aiBudgets !== undefined) checkBudgets(record.aiBudgets);

@@ -90,7 +90,7 @@ export interface LLMSettings {
   openaiCompatible?: { baseUrl: string; apiKey?: string; model: string };
   openrouter?: { apiKey?: string; model: string; imageModel?: string };
   videoModelsProvider?: string | null;
-  videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string };
+  videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string; motion?: string };
   /** Per workflow stage: the most AI calls and seconds of AI time one project may use there (AI-01). Absent = no limit. */
   aiBudgets?: Record<string, { max_calls?: number; max_seconds?: number }>;
   /** Per workflow stage: how hard the provider should think. Only providers that support it receive it. */

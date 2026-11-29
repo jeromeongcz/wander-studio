@@ -91,7 +91,7 @@ function recordOrigins(before: StoryboardContent | null, after: StoryboardConten
 
 /** Studio service layer: kind-specific validation on top of the generic engine. */
 /** The workflow stages that have their own model setting and usage record. */
-export type AIStage = 'research' | 'script' | 'storyboard' | 'direction';
+export type AIStage = 'research' | 'script' | 'storyboard' | 'direction' | 'motion';
 
 export class Studio {
   engine: Engine;
@@ -182,6 +182,7 @@ export class Studio {
       if (ctx.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled');
     };
     return {
+      ai_correct_motion: async (ctx) => this.animation.runAiCorrection(ctx),
       qc_render: async (ctx) => {
         const renderId = String(ctx.params.renderId ?? '');
         ctx.progress(0.05, 'Measuring the finished video (blank and frozen frames, silence, loudness, size)');

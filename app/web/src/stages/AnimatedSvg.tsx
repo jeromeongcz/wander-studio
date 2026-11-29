@@ -225,6 +225,8 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
   const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
   const [framingBusy, setFramingBusy] = useState(false);
+  const [aiFix, setAiFix] = useState('');
+  const [aiFixBusy, setAiFixBusy] = useState(false);
   const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
   const [coverage, setCoverage] = useState<{ planned: number; matched: number; passed: boolean; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[] } | null>(null);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
@@ -421,6 +423,18 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
       ...(targeted || isMotionRefinement ? { targetLayerIds: isArt ? targetLayers : motionTargets } : {}),
       ...(cues ? { dialogueCues: cues } : {}),
     });
+  };
+  const correctWithAI = async () => {
+    if (!confirm('Ask the selected AI provider to correct this motion?\n\nSent: your instruction, this scene\'s artwork group names, rig joint names, the planned beats and the motion track numbers. No picture data, project name or paths.\nIf the provider is Claude Code, it uses your Claude plan. The result is a new draft revision you can review or undo.')) return;
+    setAiFixBusy(true);
+    try {
+      const started = await api.post<{ job: { id: string } }>(`${path}/motion/ai-correct`, { revision, instruction: aiFix });
+      let job: { state: string; error?: { message?: string } | null; result?: { edits?: string[]; reason?: string } } = { state: 'queued' };
+      do { await new Promise(r => setTimeout(r, 800)); job = await api.get(`/jobs/${started.job.id}`); } while (job.state === 'queued' || job.state === 'running');
+      if (job.state !== 'succeeded') throw new Error(job.state === 'cancelled' ? 'Cancelled. Nothing was changed.' : job.error?.message ?? 'The correction failed. Nothing was changed.');
+      data.reload(); history.reload(); setAiFix(''); setPlaying(false);
+      push('ok', `Saved a motion draft for review (${(job.result?.edits ?? []).join(', ')}).${job.result?.reason ? ' ' + job.result.reason : ''}`);
+    } catch (e) { fail(e); } finally { setAiFixBusy(false); }
   };
   const localMotion = async (edit: ObjectRecord) => {
     setMotionEditBusy(true);
@@ -792,6 +806,15 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <span className="muted small">Compares the rig's joints, parents, pivots and angle limits with the joints Animation Direction planned for this scene.</span>
               </div>
               {coverage && <ul className="te-findings">{coverage.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>}
+            </div>}
+            {record.artworkApproved && record.animation && <div className="stack" aria-label="Correct motion with AI">
+              <label>Describe the change in your own words
+                <textarea rows={2} maxLength={500} value={aiFix} placeholder="e.g. make the walk heavier, or have the wave come after he turns" onChange={e => setAiFix(e.target.value)} disabled={aiFixBusy} />
+              </label>
+              <div className="row gap wrap">
+                <Btn small disabled={aiFixBusy || working || motionEditBusy || aiFix.trim().length < 4 || !provider.data?.active} onClick={correctWithAI}>{aiFixBusy ? 'Working out the edits…' : 'Correct with AI…'}</Btn>
+                <span className="muted small">{provider.data?.active ? 'The AI can only choose from the local edits above (strengthen, smooth, limit, retime, presets, one keyframe, procedural, physics); every one is checked against this artwork and rig, and if any fails nothing is saved.' : 'Choose an AI provider in Settings first.'}</span>
+              </div>
             </div>}
             {record.artworkApproved && <div className="stack" aria-label="Motion from the plan">
               <div className="row gap wrap">

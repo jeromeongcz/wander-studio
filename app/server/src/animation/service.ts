@@ -18,6 +18,8 @@ import { inspectMotion, poseAt } from './pose.ts';
 import { inspectFraming, suggestTracking } from '../render/camera-framing.ts';
 import type { Camera } from '../render/motion.ts';
 import { buildMotionTimeline } from './motion-timeline.ts';
+import { buildCorrectionPrompt, parseCorrectionAnswer } from './ai-correction.ts';
+import { requireBudget } from '../ai-budget.ts';
 import { rigCoverage } from './rig-coverage.ts';
 import { suggestFromPlan } from './plan-motion.ts';
 import type { Rig } from './model.ts';
@@ -48,6 +50,39 @@ type VerifiedOutput = {token:string;sha256:string;bytes:number};
 type Stored = Draft & {verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
 type LibraryItem={id:string;revision:string;name:string;kind:string;groupId:string;createdAt:string;svg:string;rig_json:string|null};
 type Key = ReturnType<AnimatedSvgStudio['locate']>;
+/** One local motion edit on in-memory motion (no storage). Shared by the motion editor and the AI correction, so both go through the same validation. */
+export function applyEditOp(drawing:ReturnType<typeof parseArtwork>,current:ReturnType<typeof readMotion>|undefined,rig:ReturnType<typeof readRig>,duration:number,request:Record<string,unknown>):{animation:NonNullable<Stored['animation']>;report?:ReturnType<typeof amplifyMotion>['report']} {
+  switch (request.operation) {
+    case 'preset':
+      return {animation:addMotionPreset(drawing,current,rig,duration,request.preset,request.targets)};
+    case 'amplify': {
+      if (!current) return bad('Save an animation before strengthening its motion.');
+      const result = amplifyMotion(drawing,current,rig,request.targets,request.multiplier);
+      return {animation:result.animation,report:result.report};
+    }
+    case 'smooth':
+    case 'clamp':
+      return {animation:correctMotion(drawing,current,rig,request.operation,request.targets).animation};
+    case 'interactions':
+      return {animation:addInteractions(drawing,current,rig,request.interactions).animation};
+    case 'procedural':
+      return {animation:addProcedural(drawing,current,rig,duration,{character:request.character,environment:request.environment,camera:request.camera})};
+    case 'physics':
+      return {animation:addPhysics(drawing,current,rig,request.physics).animation};
+    case 'retime':
+      if (!current) return bad('Save an animation before retiming it.');
+      return {animation:retimeMotion(drawing,current,rig,request.duration)};
+    case 'keyframe': {
+      if (!current) return bad('Save an animation before editing its keyframes.');
+      const animation = editMotionKey(drawing,current,rig,request);
+      if (canonical(animation) === canonical(current)) return bad('Change the time, value or easing before saving.');
+      return {animation};
+    }
+    default:
+      return bad('Choose a local motion edit.');
+  }
+}
+
 export class AnimatedSvgStudio {
   private s:Studio;
   private referenceBatches=new Map<string,{provider:TextLLMProvider;model?:string;images:ImageReference[];settings:ReturnType<typeof readSettings>}>();
@@ -283,61 +318,76 @@ export class AnimatedSvgStudio {
     const rig = readRig(source.rig,drawing,current ?? {duration:source.duration,tracks:[]});
     let animation: NonNullable<Stored['animation']>;
     let report: ReturnType<typeof amplifyMotion>['report'] | undefined;
-    switch (request.operation) {
-      case 'preset':
-        animation = addMotionPreset(drawing,current,rig,source.duration,request.preset,request.targets);
-        break;
-      case 'amplify': {
-        if (!current) return bad('Save an animation before strengthening its motion.');
-        const result = amplifyMotion(drawing,current,rig,request.targets,request.multiplier);
-        animation = result.animation;
-        report = result.report;
-        break;
+    if (request.operation === 'undo') {
+      if (typeof request.sourceRevision !== 'string' || request.sourceRevision !== source.parentRevision) {
+        return bad('Choose the immediately previous motion revision.');
       }
-      case 'undo': {
-        if (typeof request.sourceRevision !== 'string' || request.sourceRevision !== source.parentRevision) {
-          return bad('Choose the immediately previous motion revision.');
-        }
-        const parent = this.revision(key,request.sourceRevision);
-        if (!parent.animation || parent.svg !== source.svg || canonical(parent.rig) !== canonical(source.rig)) {
-          return bad('The previous revision does not share the current artwork and rig.');
-        }
-        animation = readMotion(parent.animation,drawing);
-        readRig(rig,drawing,animation);
-        break;
+      const parent = this.revision(key,request.sourceRevision);
+      if (!parent.animation || parent.svg !== source.svg || canonical(parent.rig) !== canonical(source.rig)) {
+        return bad('The previous revision does not share the current artwork and rig.');
       }
-      case 'smooth':
-      case 'clamp':
-        animation = correctMotion(drawing,current,rig,request.operation,request.targets).animation;
-        break;
-      case 'interactions':
-        animation = addInteractions(drawing,current,rig,request.interactions).animation;
-        break;
-      case 'procedural':
-        animation = addProcedural(drawing,current,rig,source.duration,{character:request.character,environment:request.environment,camera:request.camera});
-        break;
-      case 'physics': {
-        const result = addPhysics(drawing,current,rig,request.physics);
-        animation = result.animation;
-        break;
-      }
-      case 'retime':
-        if (!current) return bad('Save an animation before retiming it.');
-        animation = retimeMotion(drawing,current,rig,request.duration);
-        break;
-      case 'keyframe':
-        if (!current) return bad('Save an animation before editing its keyframes.');
-        animation = editMotionKey(drawing,current,rig,request);
-        if (canonical(animation) === canonical(current)) return bad('Change the time, value or easing before saving.');
-        break;
-      default:
-        return bad('Choose a local motion edit.');
+      animation = readMotion(parent.animation,drawing);
+      readRig(rig,drawing,animation);
+    } else {
+      const done = applyEditOp(drawing,current,rig,source.duration,request);
+      animation = done.animation;
+      report = done.report;
     }
     // Retain source art, rig, metadata and prompts verbatim. Old renders and attached assets belong to their original revision.
     const {video:_video,verifiedOutput:_output,assetId:_asset,cameraBaked:_baked,...previous} = source;
     const revision = randomUUID();
     this.put(key,{...previous,animation,revision,parentRevision:source.revision,state:'draft',duration:animation.duration});
     return {revision, report};
+  }
+  /** Queue an AI correction of the saved motion (V3-MOT-COR-04). Nothing is sent until the job runs; needs a selected provider. */
+  startAiCorrection(id:string,index:number,request:Record<string,unknown>){
+    const key=this.locate(id,index);
+    const source=this.check(key,request.revision)!;
+    this.current(key,source);
+    this.assertNoAnimationWork(key.project.id);
+    if(!source.artworkApproved)return bad('Approve the artwork before correcting motion.');
+    if(!source.animation)return bad('Save an animation before asking for a correction.');
+    const instruction=typeof request.instruction==='string'?request.instruction.trim():'';
+    if(instruction.length<4||instruction.length>500)return bad('Describe the change in 4 to 500 characters.');
+    const busy=this.s.engine.db.prepare("SELECT 1 FROM jobs WHERE project_id=? AND kind='ai_correct_motion' AND state IN ('queued','running') LIMIT 1").get(key.project.id);
+    if(busy)throw new EngineError('BUSY','A correction is already being worked out. Wait for it or cancel it.');
+    requireBudget(this.s.engine,'motion',key.project.id,this.s.config.aiBudgets?.motion,1);
+    const job=this.s.jobs.enqueue('ai_correct_motion',{projectId:key.project.id,artifactId:key.a.id,params:{ai:this.s.pinAI('motion'),storyboardId:key.a.id,index,revision:source.revision,instruction}});
+    return {job};
+  }
+  async runAiCorrection(ctx:JobCtx){
+    const p=ctx.params as {storyboardId:string;index:number;revision:string;instruction:string};
+    const {provider,model,reasoning}=this.s.resolvePinnedAI(ctx.params.ai,'motion');
+    const key=this.locate(p.storyboardId,p.index);
+    const source=this.check(key,p.revision)!;
+    const drawing=parseArtwork(source.svg);
+    const current=readMotion(source.animation,drawing);
+    const rig=readRig(source.rig,drawing,current);
+    const [dirArt]=this.s.engine.list(key.project.id,{kind:'animation_direction'});
+    const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const prompt=buildCorrectionPrompt({instruction:p.instruction,drawing,motion:current,rig,plan:dir?.scenes?.find(x=>x.scene_id===key.sceneId),duration:current.duration});
+    ctx.progress(0,'Checking the AI provider.');
+    const st=await provider.healthCheck();
+    if(!st.ok)throw new EngineError('PROVIDER_ERROR',`${st.detail}. Select a working AI provider in Settings → AI Provider.`);
+    requireBudget(this.s.engine,'motion',key.project.id,this.s.config.aiBudgets?.motion);
+    const metered=this.s.meter(provider as TextLLMProvider,{stage:'motion',project_id:key.project.id,job_id:ctx.job.id,model,reasoning});
+    ctx.progress(0.2,'Asking the AI for the edits.');
+    const answer=await ctx.checkpoint('motion:correction',{provider:provider.id,model:model??null,prompt},()=>metered.generateText({prompt,model,reasoning,signal:ctx.signal}));
+    const {operations,reason}=parseCorrectionAnswer(String(answer));
+    // run every edit in memory first; one failing edit saves nothing
+    let motion=current,duration=current.duration;
+    operations.forEach((op,i)=>{
+      try{
+        const r=applyEditOp(drawing,motion,readRig(source.rig,drawing,motion),duration,op);
+        motion=readMotion(r.animation,drawing);duration=motion.duration;
+      }catch(e){throw new EngineError('VALIDATION',`Edit ${i+1} (${String(op.operation)}) could not be applied: ${(e as Error).message} Nothing was changed.`);}
+    });
+    if(canonical(motion)===canonical(current))throw new EngineError('VALIDATION','The edits did not change the motion. Nothing was changed.');
+    this.check(key,p.revision); // the scene must not have changed while the AI worked
+    const {video:_video,verifiedOutput:_output,assetId:_asset,cameraBaked:_baked,...previous}=source;
+    const revision=randomUUID();
+    this.put(key,{...previous,animation:motion,revision,parentRevision:source.revision,state:'draft',duration:motion.duration});
+    return {revision,edits:operations.map(o=>String(o.operation)),reason};
   }
   approveArtwork(id:string,i:number,revision:unknown){
     const k=this.locate(id,i),e=this.check(k,revision)!;

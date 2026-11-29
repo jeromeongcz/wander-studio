@@ -369,6 +369,10 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const {id,i}=sceneAnimation(req);
     return studio.animation.editMotion(id,i,body(req));
   });
+  app.post('/artifacts/:id/animated-svg/:index/motion/ai-correct', async (req, reply) => {
+    const {id,i}=sceneAnimation(req);
+    return reply.status(202).send(studio.animation.startAiCorrection(id,i,body(req)));
+  });
   app.post('/artifacts/:id/animated-svg/:index/motion-clip/export', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.exportClip(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/motion-clip/save', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.saveMotionClip(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/motion-clip/bind', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.bindClip(id,i,body(req));});
@@ -665,7 +669,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
       if (b.videoModels !== undefined) {
         const vm = record(b.videoModels, 'videoModels');
         for (const [key, value] of Object.entries(vm)) {
-          if (!['research', 'script', 'storyboard', 'direction'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
+          if (!['research', 'script', 'storyboard', 'direction', 'motion'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
         }
         const provider = llm.activeIdOrNull();
         const previous = config.videoModelsProvider === undefined || config.videoModelsProvider === provider ? config.videoModels : undefined;
@@ -850,7 +854,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const project = String((req.query as { project_id?: string }).project_id ?? '');
     if (!project) throw new EngineError('VALIDATION', 'project_id is required');
     studio.engine.getProject(project);
-    return { stages: ['research', 'script', 'storyboard', 'direction'].map((st) => ({ ...budgetStatus(studio.engine, st, project, config.aiBudgets?.[st]), reasoning: config.aiReasoning?.[st] ?? null })) };
+    return { stages: ['research', 'script', 'storyboard', 'direction', 'motion'].map((st) => ({ ...budgetStatus(studio.engine, st, project, config.aiBudgets?.[st]), reasoning: config.aiReasoning?.[st] ?? null })) };
   });
   app.get('/ai/usage', async (req) => summarizeUsage(studio.engine, { project_id: (req.query as { project_id?: string }).project_id || undefined, stage: (req.query as { stage?: string }).stage || undefined }));
   app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
