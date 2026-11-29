@@ -37,7 +37,7 @@ export function blinkTimes(duration: number, interval: number, blinkSeconds: num
   return times;
 }
 
-type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'visibility'; pivot?: Point; keys: { time: number; value: number | Point | string; ease?: string }[] };
+type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'opacity' | 'visibility'; pivot?: Point; keys: { time: number; value: number | Point | string; ease?: string }[] };
 
 /**
  * spec = {
@@ -46,7 +46,7 @@ type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'vis
  *   eyes?:      { target, max?, look: [{ time, x, y }] }  // the pupils glance toward points, clamped to `max` pixels
  *   idle?:      { target, pivot, degrees?, shift?, period?, seed?, head?: { target, pivot, degrees? } }  // standing still: a slow weight shift, a faint lean, the head answering it
  *   gestures?:  [{ target, property?, pivot?, start, end, value, in?, out?, wave? }]  // a raised arm, a nod; overlaps blend smoothly
- *   expressions?: { groups: { name: groupId }, cues: [{ time, expression }] }       // which face group shows when
+ *   expressions?: { groups: { name: groupId }, cues: [{ time, expression }], fade? }  // which face group shows when; `fade` seconds cross-fades instead of switching instantly
  * }
  */
 export function compileCharacter(value: unknown, duration: number): Track[] {
@@ -195,6 +195,22 @@ function compileExpressions(value: unknown, duration: number): Track[] {
     cues.push({ time: round(time), expression: c.expression as string });
   }
   if (cues[0].time > 0) cues.unshift({ time: 0, expression: names.includes('neutral') ? 'neutral' : cues[0].expression });
+  const fade = num(spec.fade ?? 0, 0, 1, 'expression fade');
+  if (fade > 0) {
+    // cross-fade: at each cue the old face fades out while the new one fades in, so both are partly visible for `fade` seconds
+    for (let i = 1; i < cues.length; i++) if (cues[i].time - cues[i - 1].time < fade) bad('Expression cues must be at least one fade apart.');
+    return names.map((name): Track => {
+      const keys: Track['keys'] = [{ time: 0, value: cues[0].expression === name ? 1 : 0 }];
+      for (let i = 1; i < cues.length; i++) {
+        const was = cues[i - 1].expression === name ? 1 : 0, now = cues[i].expression === name ? 1 : 0;
+        if (was === now) continue;
+        if (cues[i].time > keys.at(-1)!.time) keys.push({ time: cues[i].time, value: was, ease: 'linear' });
+        keys.push({ time: round(Math.min(duration, cues[i].time + fade)), value: now, ease: 'smooth' });
+      }
+      if (keys.at(-1)!.time < duration) keys.push({ time: duration, value: keys.at(-1)!.value as number, ease: 'linear' });
+      return { target: text(groups[name], `The ${name} group`), property: 'opacity', keys };
+    });
+  }
   return names.map((name): Track => ({
     target: text(groups[name], `The ${name} group`), property: 'visibility',
     keys: [

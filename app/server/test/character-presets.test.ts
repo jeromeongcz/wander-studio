@@ -159,3 +159,17 @@ test('gesture and expression specs are validated', () => {
   refuses({ expressions: { groups: { a: 'faceHappy', b: 'faceNeutral' }, cues: [{ time: 1, expression: 'c' }] } }, /no group/);
   refuses({ expressions: { groups: { a: 'faceHappy', b: 'faceNeutral' }, cues: [{ time: 2, expression: 'a' }, { time: 1, expression: 'b' }] } }, /increasing/);
 });
+
+test('expression fade cross-fades between faces instead of switching, and totals one face at every instant', () => {
+  const m = readMotion({ duration: 6, character: { expressions: { fade: 0.4, groups: { neutral: 'faceNeutral', happy: 'faceHappy', surprised: 'faceSurprised' }, cues: [{ time: 2, expression: 'happy' }, { time: 4, expression: 'surprised' }] } } }, drawing);
+  const op = (t: number, id: string) => Number(parseArtwork(drawFrame(drawing, m, t, 200, 300)).ids.get(id)?.attr.opacity ?? 1);
+  assert.deepEqual([op(1, 'faceNeutral'), op(1, 'faceHappy')], [1, 0], 'before the cue only the first face shows');
+  assert.ok(op(2.2, 'faceNeutral') > 0.1 && op(2.2, 'faceNeutral') < 0.9 && op(2.2, 'faceHappy') > 0.1 && op(2.2, 'faceHappy') < 0.9, 'halfway through, both are partly visible');
+  for (const t of [0.5, 2, 2.1, 2.2, 2.3, 2.4, 3, 4.2, 5]) {
+    const total = op(t, 'faceNeutral') + op(t, 'faceHappy') + op(t, 'faceSurprised');
+    assert.ok(Math.abs(total - 1) < 0.05, `the faces add up to one face at ${t}s: ${total}`);
+  }
+  assert.deepEqual([op(3, 'faceNeutral'), op(3, 'faceHappy'), op(3, 'faceSurprised')], [0, 1, 0]);
+  assert.deepEqual([op(5, 'faceHappy'), op(5, 'faceSurprised')], [0, 1]);
+  assert.throws(() => readMotion({ duration: 6, character: { expressions: { fade: 0.5, groups: { a: 'faceNeutral', b: 'faceHappy' }, cues: [{ time: 1, expression: 'b' }, { time: 1.2, expression: 'a' }] } } }, drawing), /one fade apart/);
+});

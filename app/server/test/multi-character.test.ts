@@ -54,7 +54,7 @@ test('pass: two characters swap places and arc apart; invalid or unmeasurable re
   assert.throws(() => compileCharacters(d, m, [{ kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2, gap: 5 }, { kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2 }]), /already has a translate track/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'tomas', start: 0, end: 1 }]), /shoulder pivot/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'rock', start: 0, end: 1, pivot: [110, 164], limit: 10 }]), /too far round/);
-  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach, a pass, a face or a swap/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach, a pass, a push, a face or a swap/);
   assert.throws(() => compileCharacters(d, m, []), /1–8/);
 });
 
@@ -73,4 +73,17 @@ test('face and swap: a second copy of the art replaces the first at one moment, 
   assert.deepEqual(copy?.keys.map((k) => k.value), [[0, 0], [100, 0]], 'the mirrored copy follows the same path');
   assert.match(report.items[0].detail, /replaces mira at 3.0s and repeats its movement/);
   assert.throws(() => compileCharacters(art, base, [{ kind: 'swap', hide: 'tree_back', show: 'tree_back', at: 1 }]), /different groups/);
+});
+
+test('push: the prop slides and rolls, then rests where it stopped; refused when it cannot be measured', () => {
+  const { animation, report } = addCharacters(d, m, undefined, [{ kind: 'push', actor: 'mira', prop: 'rock', start: 1, end: 3, distance: 90, spin: 360 }]);
+  const slide = tr(animation, 'rock', 'translate').keys, roll = tr(animation, 'rock', 'rotate') as unknown as { keys: { time: number; value: number }[]; pivot: number[] };
+  assert.deepEqual(slide.map((k) => k.time), [0, 1, 3, 6]);
+  assert.deepEqual(slide[2].value, [90, 0]);
+  assert.deepEqual(slide[3].value, [90, 0], 'and rests there');
+  assert.equal(roll.keys[2].value, 360);
+  assert.deepEqual(roll.pivot, [200, 260], 'rolls about its own centre');
+  assert.match(report.items[0].detail, /pushes rock 90px right and it rolls 360°/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'push', actor: 'mira', prop: 'rock', start: 0, end: 1, distance: 0 }]), /at least 1px/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'push', actor: 'mira', prop: 'blob', start: 0, end: 1, distance: 50, spin: 90 }]), /cannot be measured/);
 });

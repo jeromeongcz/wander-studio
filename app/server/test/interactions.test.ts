@@ -143,3 +143,22 @@ test('a reflection mirrors its source about the waterline, and a cast shadow fol
   assert.throws(() => compileInteractions(art, src, undefined, { cast_shadow: { target: 'shadow', source: 'pelvis' } }), /no moving/);
   assert.throws(() => compileInteractions(art, src, undefined, { reflection: { target: 'print1', source: 'walker', waterline: 'x' } }), /waterline/);
 });
+
+test('a cast shadow thrown by a light angle is pushed sideways and stretched by the slant; a high light barely moves it', () => {
+  const src = readMotion({ duration: 2.6, tracks: [{ target: 'walker', property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: 2.6, value: [60, 0], ease: 'smooth' }] }] }, art);
+  const cast = (light: Record<string, unknown>) => compileInteractions(art, src, undefined, { cast_shadow: { target: 'shadow', source: 'walker', light } });
+  const low = cast({ angle: 45, height: 100, pivot: [10, 240] });
+  const shadow = low.tracks.find((t) => t.target === 'shadow' && t.property === 'translate')!;
+  assert.deepEqual(shadow.keys.at(-1)!.value, [160, 0], 'moved 60 by the walker and 100 by a 45 degree light');
+  const stretch = low.tracks.find((t) => t.target === 'shadow' && t.property === 'scale')!;
+  assert.deepEqual(stretch.keys[0].value, [1.6, 1], 'stretched by 60% of the slant');
+  assert.deepEqual(stretch.pivot, [10, 240]);
+  const high = cast({ angle: 5, height: 100, pivot: [10, 240] });
+  assert.ok((high.tracks.find((t) => t.target === 'shadow' && t.property === 'translate')!.keys.at(-1)!.value as number[])[0] < 70, 'a light almost overhead throws a short shadow');
+  const left = cast({ angle: -45, height: 100, pivot: [10, 240] });
+  assert.deepEqual(left.tracks.find((t) => t.target === 'shadow' && t.property === 'translate')!.keys.at(-1)!.value, [-40, 0], 'from the right the shadow falls left');
+  assert.equal(low.report.items[0].tracks, 2);
+  assert.throws(() => cast({ angle: 95, height: 100, pivot: [0, 0] }), /light angle/);
+  const m = readMotion({ duration: 2.6, tracks: [...src.tracks, ...low.tracks] as never }, art);
+  assert.ok(m.tracks.length >= 3);
+});

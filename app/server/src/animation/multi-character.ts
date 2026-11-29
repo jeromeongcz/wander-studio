@@ -19,6 +19,7 @@ export interface CharacterReport { items: { kind: string; actor: string; detail:
  *   { kind: 'approach', actor, target, start, end, gap? }                    // actor walks (slides) toward target and stops `gap` px short of it
  *   { kind: 'reach', actor, arm, target, start, end, hold?, pivot?, limit? }  // the arm turns about its shoulder to point at the target, holds, and returns
  *   { kind: 'pass', a, b, start, end, offset? }                              // the two swap places; one arcs up, the other down, so they do not overlap
+ *   { kind: 'push', actor, prop, start, end, distance, spin? }                // the actor pushes a prop: it slides `distance` px (negative = left) and eases to a stop; `spin` degrees rolls it (a ball, a barrel)
  *   { kind: 'face', actor, mirror, at }                                      // turn round: the mirrored copy of the art replaces the actor at `at`
  *   { kind: 'swap', hide, show, at }                                         // pass behind or in front: a copy drawn in the other layer order replaces this one
  * ]
@@ -101,6 +102,20 @@ export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknow
       tracks.push({ target: a, property: 'translate', keys: hold([{ time: 0, value: [0, 0] }, { time: start, value: [0, 0] }, { time: mid, value: [round(dx / 2), round(dy / 2 - offset)], ease: 'smooth' }, { time: end, value: [dx, dy], ease: 'smooth' }, { time: duration, value: [dx, dy] }]) });
       tracks.push({ target: b, property: 'translate', keys: hold([{ time: 0, value: [0, 0] }, { time: start, value: [0, 0] }, { time: mid, value: [round(-dx / 2), round(-dy / 2 + offset)], ease: 'smooth' }, { time: end, value: [round(-dx), round(-dy)], ease: 'smooth' }, { time: duration, value: [round(-dx), round(-dy)] }]) });
       report.items.push({ kind: 'pass', actor: a, detail: `${a} and ${b} swap places, ${a} passing ${offset}px above ${b}` });
+    } else if (e.kind === 'push') {
+      const actor = name(e.actor, 'The actor'), prop = name(e.prop, 'The prop');
+      const { start, end } = span(e);
+      const distance = num(e.distance, -3000, 3000, 'push distance');
+      if (Math.abs(distance) < 1) bad('Push the prop by at least 1px.');
+      const spin = num(e.spin ?? 0, -3600, 3600, 'spin');
+      claim(prop, 'translate');
+      tracks.push({ target: prop, property: 'translate', keys: hold([{ time: 0, value: [0, 0] }, { time: start, value: [0, 0] }, { time: end, value: [round(distance), 0], ease: 'smooth' }, { time: duration, value: [round(distance), 0] }]) });
+      if (spin !== 0) {
+        const b = groupBounds(drawing, prop) ?? bad(`The shapes in ${prop} cannot be measured, so it cannot roll about its centre.`);
+        claim(prop, 'rotate');
+        tracks.push({ target: prop, property: 'rotate', pivot: [round((b.x0 + b.x1) / 2), round((b.y0 + b.y1) / 2)], keys: hold([{ time: 0, value: 0 }, { time: start, value: 0 }, { time: end, value: round(spin), ease: 'smooth' }, { time: duration, value: round(spin) }]) });
+      }
+      report.items.push({ kind: 'push', actor, detail: `${actor} pushes ${prop} ${Math.abs(distance).toFixed(0)}px ${distance > 0 ? 'right' : 'left'}${spin ? ` and it rolls ${spin}°` : ''}, easing to a stop` });
     } else if (e.kind === 'face' || e.kind === 'swap') {
       // negative scales are not allowed and tracks cannot change drawing order, so turning round and passing behind something
       // are both done with a second copy of the artwork: one copy is shown before `at`, the other from then on
@@ -115,7 +130,7 @@ export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknow
       const moving = motion.tracks.find((x) => x.target === first && x.property === 'translate');
       if (moving) { claim(second, 'translate'); tracks.push({ target: second, property: 'translate', keys: moving.keys.map((k) => ({ ...k })) }); }
       report.items.push({ kind: e.kind, actor: first, detail: `${second} replaces ${first} at ${at.toFixed(1)}s${moving ? ' and repeats its movement' : ''}` });
-    } else bad('A character interaction is an approach, a reach, a pass, a face or a swap.');
+    } else bad('A character interaction is an approach, a reach, a pass, a push, a face or a swap.');
   }
   return { tracks, report };
 }

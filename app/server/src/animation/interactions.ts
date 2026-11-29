@@ -27,7 +27,7 @@ export interface InteractionReport { contacts: number; items: { kind: string; ta
  *   shadow?: { target, anchor?, fall?: 0..1, opacity?: 0..1 },                        // under the body: smaller and fainter as it leaves the ground
  *   vegetation?: [{ target, pivot, x, radius?, degrees? }]                            // bends away while the body is near
  *   reflection?: { target, source, waterline }                                        // a mirrored copy of the source's moving and turning, about the waterline
- *   cast_shadow?: { target, source, offset?: [x,y] }                                   // a shadow that moves with the source, offset along the light
+ *   cast_shadow?: { target, source, offset?: [x,y], light?: { angle, height, pivot } }  // a shadow that moves with the source, offset along the light; with `light` it is thrown by the light's angle (degrees from straight above, positive = from the left) and stretches with it
  * }
  */
 export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig | undefined, spec: unknown): { tracks: MotionTrack[]; report: InteractionReport } {
@@ -188,8 +188,18 @@ export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig |
     const move = driver(source, 'translate');
     if (!move) return bad(`${source} has no moving to cast a shadow of.`);
     claim(target, 'translate');
-    tracks.push({ target, property: 'translate', keys: move.keys.map((k) => ({ ...k, value: Array.isArray(k.value) ? ([round(k.value[0] + off[0]), round(k.value[1] + off[1])] as Pt) : k.value })) });
-    items.push({ kind: 'cast_shadow', target, tracks: 1 });
+    // a light at an angle throws the shadow sideways by height × tan(angle) and stretches it by the same slant; none is the old fixed offset
+    let thrown = 0, stretch = 1, pivot: Pt | undefined;
+    if (c.light !== undefined) {
+      const l = record(c.light, 'The light');
+      const angle = num(l.angle, -80, 80, 'light angle'), height = num(l.height, 1, 2000, 'caster height');
+      pivot = anchorOf({ anchor: l.pivot });
+      thrown = Math.tan((angle * Math.PI) / 180) * height;
+      stretch = 1 + Math.abs(Math.tan((angle * Math.PI) / 180)) * 0.6;
+    }
+    tracks.push({ target, property: 'translate', keys: move.keys.map((k) => ({ ...k, value: Array.isArray(k.value) ? ([round(k.value[0] + off[0] + thrown), round(k.value[1] + off[1])] as Pt) : k.value })) });
+    if (pivot && stretch !== 1) { claim(target, 'scale'); tracks.push({ target, property: 'scale', pivot, keys: [{ time: 0, value: [round(stretch), 1] as Pt }, { time: motion.duration, value: [round(stretch), 1] as Pt }] }); }
+    items.push({ kind: 'cast_shadow', target, tracks: pivot && stretch !== 1 ? 2 : 1 });
   }
   if (!items.length) bad('Choose footprints, dust, splash, shadow, vegetation, reflection or a cast shadow.');
   return { tracks, report: { contacts: contacts.length, items } };
