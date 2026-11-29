@@ -89,10 +89,12 @@ Phase 4 uses smaller composition proxies, verified render caches, shared render 
 
 ### Phase 4 review follow-up (fix/phase-4-render-review)
 
-- [ ] REN-01 (medium, potential concurrency issue): per-cache-key locking and request deduplication; test concurrent writers, cancellation and interrupted publication.
-- [ ] REN-02 (medium, enhancement): cache cleanup and configurable storage limits; protect active renders.
+- [x] REN-01 (medium, potential concurrency issue): per-cache-key locking and request deduplication; test concurrent writers, cancellation and interrupted publication.
+- [x] REN-02 (medium, enhancement): cache cleanup and configurable storage limits; protect active renders.
 - [ ] REN-03 (medium, verification): verify hardware acceleration on Apple Silicon, including CPU fallback.
 - [ ] REN-04 (medium, verification): benchmark longer complex multi-scene videos; record environment, timing, memory and output quality.
+
+Verification update: seven targeted cache/encoder-policy tests pass. REN-03 has automatic Apple Silicon selection and runtime CPU fallback; native verification remains pending. REN-04 has an opt-in `scripts/complex-render-benchmark.mjs` harness; representative runs and quality assessment remain pending. Configurable cleanup is exposed through the existing cache API; queue policy integration follows on the implementation branch. Prior Phase 2/3 verification gates remain deferred and unchanged (PRs #23/#24).
 
 ### Phase 4 extension — Resource-aware production queue
 

@@ -1,10 +1,15 @@
+import {leaseCache,waitForCacheCleanup} from './cache-leases.ts';
 import { EngineError } from '../engine.ts';
 
 type Waiting = { start: () => void; signal?: AbortSignal; cancel: () => void };
 
 /** Share one heavy rendering slot across previews and exports on this server. */
 export class RenderScheduler {
-  private active = false;
+  private active = 0;
+  private concurrency=1;
+  private leaseRoot?:string;
+  constructor(options:{concurrency?:number;leaseRoot?:string}={}){this.leaseRoot=options.leaseRoot;this.configure(options.concurrency??1);}
+  configure(concurrency:number){if(!Number.isInteger(concurrency)||concurrency<1||concurrency>4)throw new EngineError('VALIDATION','Render concurrency must be 1–4');this.concurrency=concurrency;this.next();}
   private exports: Waiting[] = [];
   private previews: Waiting[] = [];
 
@@ -21,11 +26,13 @@ export class RenderScheduler {
           reject(signal?.reason);
         },
         start: () => {
-          Promise.resolve().then(() => {
+          const release=leaseCache(this.leaseRoot?[this.leaseRoot]:[]);
+          Promise.resolve().then(async () => {
+            await waitForCacheCleanup();
             signal?.throwIfAborted();
             return work();
           }).then(resolve, reject).finally(() => {
-            this.active = false;
+            release();this.active--;
             this.next();
           });
         },
@@ -37,11 +44,9 @@ export class RenderScheduler {
   }
 
   private next() {
-    if (this.active) return;
-    const pending = this.exports.shift() ?? this.previews.shift();
-    if (!pending) return;
-    pending.signal?.removeEventListener('abort', pending.cancel);
-    this.active = true;
-    pending.start();
+    while(this.active<this.concurrency){
+      const pending=this.exports.shift()??this.previews.shift();if(!pending)return;
+      pending.signal?.removeEventListener('abort',pending.cancel);this.active++;pending.start();
+    }
   }
 }
