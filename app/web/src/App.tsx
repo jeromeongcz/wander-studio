@@ -6,6 +6,7 @@ import { AssetLibrary } from './pages/AssetLibrary';
 import { ProjectPage } from './pages/Project';
 import { SettingsPage } from './pages/Settings';
 import { Notifications } from './Notifications';
+import { SceneStatus } from './SceneStatus';
 import { CodexModelMenu } from './CodexModelMenu';
 import { Icon, Btn, Modal } from './ui';
 import { api } from './api';
@@ -174,6 +175,7 @@ export function App() {
           ) : (
             <span className="ai-label" title={`Active AI: ${activeAI.id}`}>{activeAI.id}</span>
           ))}
+          {routePath.startsWith('/p/') && projectId && <SceneStatus projectId={projectId} />}
           <Notifications />
           <button className="icon-btn" onClick={toggle} aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'} title="Switch theme"><Icon name={theme === 'light' ? 'moon' : 'sun'} /></button>
         </div>
