@@ -134,3 +134,40 @@ test('a cancelled check is reported as cancelled, never as a result', async () =
   ac.abort();
   await assert.rejects(() => qcRender(f, expected(), bins, ac.signal), (e: any) => e.code === 'CANCELLED');
 });
+
+import { parseMotion } from '../src/render/qc.ts';
+test('motion is measured from the frames: a moving picture and a clear camera move pass, a barely moving one is named', async () => {
+  assert.deepEqual(parseMotion(''), { mean: null, windows: [] });
+  const log = 'frame:0    pts:0       pts_time:0\nlavfi.signalstats.YAVG=0\nframe:1    pts:1       pts_time:0.5\nlavfi.signalstats.YAVG=2\nframe:2    pts:2       pts_time:1.5\nlavfi.signalstats.YAVG=4\n';
+  assert.deepEqual(parseMotion(log), { mean: 3, windows: [2, 4] }, 'the first frame has nothing to differ from');
+  const moving = await qcRender(clip('m-moving.mp4', 'testsrc2', 'sine=frequency=300:duration=4'), expected(), bins);
+  assert.ok(moving.metrics.motion_mean! > 1, `a moving pattern: ${moving.metrics.motion_mean}`);
+  assert.ok(!moving.findings.some((f) => f.id.startsWith('low-motion')));
+  // a 10% zoom over 4 s is clearly visible; a 1% zoom is not
+  const base = join(dir, 'm-base.png');
+  execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30:d=1', '-frames:v', '1', base]);
+  const zoom = (name: string, rate: number) => {
+    const out = join(dir, name);
+    execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-loop', '1', '-i', base, '-f', 'lavfi', '-i', 'sine=frequency=300:duration=5', '-vf', `zoompan=z='1+${rate}*on/149':d=150:s=320x240:fps=30`, '-t', '5', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', out]);
+    return out;
+  };
+  const clear = await qcRender(zoom('m-clear.mp4', 0.1), expected({ duration: 5 }), bins);
+  assert.ok(clear.metrics.motion_mean! > 0.3 && !clear.findings.some((f) => f.id.startsWith('low-motion')), `a 10% zoom is visible: ${clear.metrics.motion_mean}`);
+  const faint = await qcRender(zoom('m-faint.mp4', 0.01), expected({ duration: 5 }), bins);
+  assert.ok(faint.metrics.motion_mean! < 0.15, `a 1% zoom is barely visible: ${faint.metrics.motion_mean}`);
+  const f = faint.findings.find((x) => x.id.startsWith('low-motion'))!;
+  assert.ok(f && f.severity === 'warn' && f.at === 0, JSON.stringify(faint.findings.map((x) => x.id)));
+  assert.equal(faint.passed, true, 'a warning, not a failure');
+});
+
+test('a frozen picture is reported as frozen, not twice as low motion', async () => {
+  const r = await qcRender(clip('m-still.mp4', 'color=c=0x336699', 'sine=frequency=300:duration=4'), expected(), bins);
+  assert.ok(r.findings.some((x) => x.id.startsWith('frozen')));
+  assert.ok(!r.findings.some((x) => x.id.startsWith('low-motion')), JSON.stringify(r.findings.map((x) => x.id)));
+});
+
+test('judge: a low-motion run of three seconds is reported, a shorter one is not', () => {
+  const m = { ...{ duration: 8, width: 320, height: 240, fps: 30, has_audio_stream: true, black: [], frozen: [], silent: [], loudness_lufs: -16, true_peak_db: -3 }, motion_windows: [2, 2, 0.05, 0.05, 0.05, 2, 2, 2] };
+  assert.deepEqual(judge(m, { ...expected({ duration: 8 }) }).map((f) => f.id), ['low-motion:2']);
+  assert.deepEqual(judge({ ...m, motion_windows: [2, 2, 0.05, 0.05, 2, 2, 2, 2] }, expected({ duration: 8 })), []);
+});

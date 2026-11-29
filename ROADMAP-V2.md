@@ -78,7 +78,7 @@ Implementation branch: feature/animation-engine-v2. Coordinate with fix/phase-3-
 
 - [ ] ANI-01 (medium): transformed bounding-box checks, safe-area constraints and clipping warnings; preserve intentional off-screen motion.
 - [ ] ANI-02 (medium): explicit background/middle-ground/foreground assignments for parallax; validate layer ordering.
-- [ ] ANI-03 (medium, enhancement): automatic motion visibility scoring using representative rendered frames.
+- [ ] ANI-03 (medium, enhancement): automatic motion visibility scoring using representative rendered frames. *Progress (2026-11 V3 work, tested on real clips): the render quality check now scores motion visibility from the rendered frames themselves: frame-to-frame luma difference (`tblend` + `signalstats`) for every frame, averaged per second; runs of three or more seconds below 0.15 (about a 1% zoom; a 10% zoom over 4 s measures 0.6 and a moving pattern 2.5) are reported as "almost nothing moves on screen" (a warning, not a failure), and a run already reported as a frozen picture is not reported twice. Open: per-scene scoring (the check is per finished video), representative-frame comparison for the unrendered preview, and thresholds tuned on real project renders.*
 - [ ] ANI-04 (medium, enhancement): collision and overlapping-layer detection with warnings for unintended intersections.
 
 ## Phase 4 — feature/render-optimization

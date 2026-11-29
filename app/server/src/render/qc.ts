@@ -8,11 +8,13 @@ export interface QcExpected { duration: number; width: number; height: number; f
 export interface QcMetrics {
   duration: number | null; width: number | null; height: number | null; fps: number | null; has_audio_stream: boolean;
   black: Span[]; frozen: Span[]; silent: Span[]; loudness_lufs: number | null; true_peak_db: number | null;
+  /** average frame-to-frame luma change (0..255) over the whole video, and for each second of it; how much actually moves on screen */
+  motion_mean?: number | null; motion_windows?: number[];
 }
 export interface QcFinding { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }
 export interface QcReport { checked_at: string; metrics: QcMetrics; findings: QcFinding[]; passed: boolean }
 
-export const QC = { durationTolerance: 0.5, blackWarn: 0.5, blackError: 2, frozenInfo: 1, frozenWarn: 8, silenceWarn: 3, loudMin: -30, loudMax: -9, peakWarn: -1, peakError: 0 } as const;
+export const QC = { motionLow: 0.15, motionSpan: 3, durationTolerance: 0.5, blackWarn: 0.5, blackError: 2, frozenInfo: 1, frozenWarn: 8, silenceWarn: 3, loudMin: -30, loudMax: -9, peakWarn: -1, peakError: 0 } as const;
 
 /** Parse "key: value" pairs of an ffmpeg detector into spans (start/end, or start + duration). */
 export function parseSpans(log: string, startKey: string, endKey: string, durationKey?: string): Span[] {
@@ -35,6 +37,29 @@ export function parseSpans(log: string, startKey: string, endKey: string, durati
 export const parseBlack = (log: string): Span[] => [...log.matchAll(/black_start:(-?[\d.]+)\s+black_end:(-?[\d.]+)/g)].map((m) => ({ start: Number(m[1]), end: Number(m[2]) }));
 export const parseFrozen = (log: string): Span[] => parseSpans(log, 'lavfi.freezedetect.freeze_start', 'lavfi.freezedetect.freeze_end');
 export const parseSilent = (log: string): Span[] => parseSpans(log, 'silence_start', 'silence_end');
+
+/**
+ * Frame-difference measurements printed by `tblend=difference,signalstats,metadata`: for every frame, the average luma of
+ * the difference to the frame before it. Returns the overall mean and one mean per second. (Calibrated on real clips: a
+ * moving test pattern ≈ 2.5, a 10% zoom over 4 s ≈ 0.6, a 1% zoom ≈ 0.08, a still picture 0.)
+ */
+export function parseMotion(log: string): { mean: number | null; windows: number[] } {
+  const per: { t: number; v: number }[] = [];
+  let t: number | null = null;
+  for (const line of log.split('\n')) {
+    const f = line.match(/pts_time:(-?[\d.]+)/);
+    if (f) t = Number(f[1]);
+    const y = line.match(/lavfi\.signalstats\.YAVG=(-?[\d.]+)/);
+    if (y && t !== null) { per.push({ t, v: Number(y[1]) }); t = null; }
+  }
+  if (!per.length) return { mean: null, windows: [] };
+  const seconds = Math.floor(per.at(-1)!.t) + 1;
+  const sums = new Array<number>(seconds).fill(0), counts = new Array<number>(seconds).fill(0);
+  for (const p of per.slice(1)) { const w = Math.min(seconds - 1, Math.max(0, Math.floor(p.t))); sums[w] += p.v; counts[w]++; } // the first frame has nothing before it to differ from
+  const windows = sums.map((s, i) => (counts[i] ? Number((s / counts[i]).toFixed(3)) : 0));
+  const all = per.slice(1);
+  return { mean: all.length ? Number((all.reduce((n, p) => n + p.v, 0) / all.length).toFixed(3)) : null, windows };
+}
 
 /** The ebur128 summary at the end of the log: integrated loudness (LUFS) and true peak (dBFS). */
 export function parseLoudness(log: string): { lufs: number | null; peak: number | null } {
@@ -63,6 +88,20 @@ export function judge(m: QcMetrics, x: QcExpected): QcFinding[] {
   for (const f of m.frozen) {
     const l = len(f, total);
     if (l >= QC.frozenInfo) out.push({ id: `frozen:${f.start.toFixed(2)}`, severity: l >= QC.frozenWarn ? 'warn' : 'info', at: f.start, message: `The picture does not change for ${l.toFixed(1)}s from ${f.start.toFixed(1)}s${l >= QC.frozenWarn ? '; consider a camera move or a cut.' : ' (normal for a still scene).'}` });
+  }
+  // barely any visible motion: runs of seconds in which almost nothing changes on screen (a still held with no camera move),
+  // except where the picture is frozen outright, which is reported above
+  const win = m.motion_windows ?? [];
+  let runStart = -1;
+  for (let i = 0; i <= win.length; i++) {
+    const low = i < win.length && win[i] < QC.motionLow;
+    if (low && runStart < 0) runStart = i;
+    if (!low && runStart >= 0) {
+      const len = i - runStart;
+      const covered = m.frozen.some((f) => Math.min(i, Number.isFinite(f.end) ? f.end : total) - Math.max(runStart, f.start) >= 0.8 * len);
+      if (len >= QC.motionSpan && !covered) out.push({ id: `low-motion:${runStart}`, severity: 'warn', at: runStart, message: `Almost nothing moves on screen for ${len}s from ${runStart}s. Add a camera move or some motion so it does not look like a still.` });
+      runStart = -1;
+    }
   }
   if (m.has_audio_stream) {
     const silentTotal = m.silent.reduce((n, s) => n + len(s, total), 0);
@@ -94,14 +133,17 @@ export async function qcRender(file: string, x: QcExpected, bins: { ffmpeg: stri
   }
   const metrics: QcMetrics = { duration, width, height, fps, has_audio_stream: audio, black: [], frozen: [], silent: [], loudness_lufs: null, true_peak_db: null };
   if (duration !== null && width !== null) {
-    const vf = 'blackdetect=d=0.3:pix_th=0.10,freezedetect=n=0.003:d=1';
+    const vf = 'blackdetect=d=0.3:pix_th=0.10,freezedetect=n=0.003:d=1,tblend=all_mode=difference,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-';
     const args = ['-hide_banner', '-nostats', '-i', file, '-vf', vf];
     if (audio) args.push('-af', 'silencedetect=noise=-50dB:d=1.5,ebur128=peak=true:framelog=quiet');
     args.push('-f', 'null', '-');
-    const { stderr } = await run(bins.ffmpeg, args, { timeout: 300_000, signal });
+    const { stdout, stderr } = await run(bins.ffmpeg, args, { timeout: 300_000, signal });
     metrics.black = parseBlack(stderr);
     metrics.frozen = parseFrozen(stderr);
     metrics.silent = parseSilent(stderr);
+    const mo = parseMotion(stdout);
+    metrics.motion_mean = mo.mean;
+    metrics.motion_windows = mo.windows;
     const l = parseLoudness(stderr);
     metrics.loudness_lufs = l.lufs;
     metrics.true_peak_db = l.peak;

@@ -355,3 +355,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 ## UI-05 second slice handoff
 - Done: regenerate-with-impact dialog and honest disabled actions in `SceneStatus.tsx`.
 - Next: ANI-03 motion visibility from rendered frames, then the V2 AI-DEF audit.
+
+## ANI-03 handoff (V2 item, built during V3)
+- Done: `parseMotion`, `motion_mean`/`motion_windows` in the render QC metrics, the `low-motion` finding, 3 tests in `render-qc.test.ts` (now 11). The QC card shows the finding like the others.
+- Next: the V2 AI-DEF audit.
