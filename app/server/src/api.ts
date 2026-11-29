@@ -220,7 +220,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   // Ask the selected AI provider to draft plans for some scenes. A background job: cancellable, bounded, validated, never approves.
   app.post('/artifacts/:id/direction/draft', async (req, reply) => {
     const b = body(req);
-    return reply.status(202).send(studio.directionWriter.start((req.params as { id: string }).id, { sceneIds: b.scene_ids, overwrite: b.overwrite === true, reopen: b.reopen === true }));
+    return reply.status(202).send(studio.directionWriter.start((req.params as { id: string }).id, { sceneIds: b.scene_ids, overwrite: b.overwrite === true, reopen: b.reopen === true, fresh: b.fresh === true }));
   });
   app.post('/artifacts/:id/direction-requirements', async (req) => {
     const a = studio.engine.get((req.params as { id: string }).id);

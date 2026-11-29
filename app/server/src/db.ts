@@ -445,6 +445,9 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_ai_usage_project ON ai_usage(project_id, stage);`,
 
+  // answers the AI already gave for identical scene words, style and AI setting; no prompts or credentials, only the repaired plan
+  `CREATE TABLE direction_cache (key TEXT PRIMARY KEY, plan TEXT NOT NULL, created_at TEXT NOT NULL);`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

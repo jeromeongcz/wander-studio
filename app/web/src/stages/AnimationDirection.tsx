@@ -63,7 +63,7 @@ export function AnimationDirectionStage() {
     setDrafting(null);
     if (j.state === 'succeeded') {
       const r = j.result ?? {};
-      push('ok', `Drafted ${r.drafted ?? 0} scene plan${r.drafted === 1 ? '' : 's'}${r.kept_existing ? `, kept ${r.kept_existing} you had already planned` : ''}${r.skipped ? `, ${r.skipped} could not be drafted` : ''}. Review them, then approve.`, r.repairs?.length ? r.repairs.slice(0, 5) : undefined);
+      push('ok', `Drafted ${r.drafted ?? 0} scene plan${r.drafted === 1 ? '' : 's'}${r.kept_existing ? `, kept ${r.kept_existing} you had already planned` : ''}${r.local ? `, ${r.local} flat scene${r.local === 1 ? "" : "s"} planned locally without asking the AI` : ""}${r.reused ? `, ${r.reused} reused from an identical earlier answer` : ""}${r.skipped ? `, ${r.skipped} could not be drafted` : ''}. Review them, then approve.`, r.repairs?.length ? r.repairs.slice(0, 5) : undefined);
       setDirty(false); doc.reload(); reload();
     } else if (j.state === 'failed') fail(new Error(j.error?.message ?? 'Drafting failed. Nothing was changed.'));
     else push('warn', 'Drafting was cancelled. Nothing was changed.');

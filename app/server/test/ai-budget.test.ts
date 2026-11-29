@@ -80,3 +80,36 @@ test('changing the reasoning level after queuing refuses the job instead of sile
   assert.equal(t.studio.jobs.get(started.job.id).state, 'failed');
   assert.equal(seen.calls, 0);
 });
+
+// ---- V3-AI-02: local plans and reuse come before any AI request ----
+test('flat scenes are planned locally and never sent; identical scenes are reused; fresh asks again', async () => {
+  const seen = { calls: 0 };
+  const t = setup({}, seen);
+  const sb = t.engine.list(t.p, { kind: 'storyboard' })[0];
+  const c = t.engine.getContent(sb.id) as { scenes: Record<string, unknown>[] };
+  // A is a text card (local), B and C are identical pictures (one request, the second reuses the first), D differs
+  c.scenes[0].asset_type = 'text_overlay';
+  c.scenes[1].visual_description = c.scenes[2].visual_description = 'a boat on a lake'; c.scenes[1].title = c.scenes[2].title = 'Boat';
+  t.engine.saveVersion(sb.id, c, { actor: 'system' });
+  const first = t.studio.directionWriter.start(t.dir.id, { sceneIds: ['A', 'B'] });
+  assert.deepEqual({ requests: first.requests, local: first.local, reused: first.reused }, { requests: 1, local: 1, reused: 0 });
+  await t.studio.jobs.idle();
+  const done = t.studio.jobs.get(first.job.id);
+  assert.equal(done.state, 'succeeded', JSON.stringify(done.error));
+  assert.equal(seen.calls, 1);
+  const plans = (t.engine.getContent(t.dir.id) as { scenes: { scene_id: string; mode: string }[] }).scenes;
+  assert.equal(plans.find((s) => s.scene_id === 'A')!.mode, 'static');
+  const second = t.studio.directionWriter.start(t.dir.id, { sceneIds: ['C'] });
+  assert.deepEqual({ requests: second.requests, reused: second.reused }, { requests: 0, reused: 1 }, 'same words, style and AI setting: no request');
+  await t.studio.jobs.idle();
+  assert.equal(seen.calls, 1, 'nothing was asked');
+  assert.equal(t.studio.jobs.get(second.job.id).state, 'succeeded');
+  assert.ok(plans && (t.engine.getContent(t.dir.id) as { scenes: { scene_id: string }[] }).scenes.some((s) => s.scene_id === 'C'));
+  const again = t.studio.directionWriter.start(t.dir.id, { sceneIds: ['B'], overwrite: true, fresh: true });
+  assert.equal(again.requests, 1, 'fresh bypasses the reuse');
+  await t.studio.jobs.idle();
+  assert.equal(seen.calls, 2);
+  t.studio.config.aiReasoning = { direction: 'high' };
+  assert.equal(t.studio.directionWriter.start(t.dir.id, { sceneIds: ['B'], overwrite: true }).requests, 1, 'a different reasoning level is a different answer');
+  await t.studio.jobs.idle();
+});

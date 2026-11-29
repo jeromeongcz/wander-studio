@@ -3,6 +3,7 @@
 // counts bounded, impossible times removed, any field that still fails validation removed) and only then merged. A draft
 // is a proposal saved as an ordinary unapproved version: nothing is approved, scenes that already have your plan are kept
 // unless you ask to overwrite them, and approved work needs the usual reopen. Only scene text is ever sent.
+import { createHash } from 'node:crypto';
 import { requireBudget } from '../ai-budget.ts';
 import { EngineError } from '../engine.ts';
 import type { JobCtx } from '../jobs.ts';
@@ -123,6 +124,22 @@ export function parseDirectionAnswer(answer: string, asked: Map<string, number>)
   return { scenes, repairs, skipped };
 }
 
+/** Scene kinds that are flat pictures by nature: planned here, with no AI request. */
+const STILL_TYPES = ['text_overlay', 'icon', 'map', 'infographic'];
+
+/** A local first-resort plan (V3-AI-02): a still scene of a flat kind with no characters needs no AI to plan. */
+export function localPlan(sc: Scene): SceneDirection | null {
+  if (!STILL_TYPES.includes(sc.asset_type) || sc.animation_plan?.characters?.trim()) return null;
+  const environment = cut(sc.title, 120) || cut(sc.visual_description, 120);
+  return validateDirectionShape({ schema: 3, mode: 'static', scenes: [{ scene_id: sc.scene_id!, mode: 'static', ...(environment ? { environment } : {}) }] }).scenes[0];
+}
+
+/** Plans are reused when the same scene words, project style and AI setting were already answered (V3-AI-02). */
+export function cacheKey(ps: PromptScene, ctx: { category?: string; style?: string; provider: string; model: string | null; reasoning?: string | null }): string {
+  const { scene_id: _id, n: _n, ...words } = ps;
+  return createHash('sha256').update(JSON.stringify({ v: 1, words, category: cut(ctx.category, 60), style: cut(ctx.style, 160), provider: ctx.provider, model: ctx.model, reasoning: ctx.reasoning ?? null })).digest('hex');
+}
+
 const hasPlan = (s: SceneDirection | undefined) => !!s && !!(s.characters?.length || s.environment || s.objects?.length || s.interactions?.length || s.beats?.length || s.gestures?.length || s.expressions?.length || s.environment_motion?.length || s.prop_motion?.length || s.camera);
 
 /** Put drafts into the plan. Scenes you already planned are kept unless `overwrite`; your notes are never replaced. */
@@ -155,8 +172,28 @@ export class DirectionWriter {
     return { sb, scenes: c.scenes.filter((x) => !!x.scene_id), style: c.style_notes };
   }
 
+  /** Which of the chosen scenes need the AI: the rest are planned locally or taken from earlier identical answers. */
+  private triage(projectId: string, ids: string[], ai: { provider: string; model: string | null; reasoning?: string | null }, fresh: boolean) {
+    const { scenes, style } = this.storyboard(projectId);
+    const category = this.s.engine.getProject(projectId).category ?? undefined;
+    const local: SceneDirection[] = [], cached: SceneDirection[] = [], ask: { sc: Scene; n: number; key: string }[] = [];
+    for (const id of ids) {
+      const n = scenes.findIndex((x) => x.scene_id === id) + 1;
+      const sc = scenes[n - 1];
+      if (!sc) continue;
+      const mine = localPlan(sc);
+      if (mine) { local.push(mine); continue; }
+      const key = cacheKey(promptScene(sc, n), { category, style, ...ai });
+      const hit = fresh ? undefined : (this.s.engine.db.prepare('SELECT plan FROM direction_cache WHERE key = ?').get(key) as { plan: string } | undefined);
+      let plan: SceneDirection | undefined;
+      try { plan = hit ? validateDirectionShape({ schema: 3, mode: 'animated', scenes: [{ ...JSON.parse(hit.plan), scene_id: id }] }).scenes[0] : undefined; } catch { plan = undefined; }
+      if (plan) cached.push(plan); else ask.push({ sc, n, key });
+    }
+    return { local, cached, ask, scenes, style, category };
+  }
+
   /** Queue a draft for the chosen scenes (default: the ones with no plan yet). Needs a selected AI provider; nothing is sent until the job runs. */
-  start(directionId: string, o: { sceneIds?: unknown; overwrite?: boolean; reopen?: boolean } = {}) {
+  start(directionId: string, o: { sceneIds?: unknown; overwrite?: boolean; reopen?: boolean; fresh?: boolean } = {}) {
     const dir = this.s.engine.get(directionId);
     if (dir.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
     const { scenes } = this.storyboard(dir.project_id);
@@ -172,22 +209,28 @@ export class DirectionWriter {
     if (dir.state === 'approved' && !o.reopen) throw new EngineError('PROTECTED', `${dir.label} is approved; pass reopen to change it (the approved version stays in history)`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'draft_direction' AND state IN ('queued','running')").get(dir.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'A plan is already being drafted. Wait for it or cancel it.');
-    requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction, Math.ceil(ids.length / MAX_BATCH));
-    const job = this.s.jobs.enqueue('draft_direction', { projectId: dir.project_id, artifactId: dir.id, params: { ai: this.s.pinAI('direction'), directionId, sceneIds: ids, overwrite: o.overwrite === true, reopen: o.reopen === true } });
-    return { job, scenes: ids.length, requests: Math.ceil(ids.length / MAX_BATCH) };
+    const ai = this.s.pinAI('direction');
+    const t = this.triage(dir.project_id, ids, ai, o.fresh === true);
+    const requests = Math.ceil(t.ask.length / MAX_BATCH);
+    if (requests) requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction, requests);
+    const job = this.s.jobs.enqueue('draft_direction', { projectId: dir.project_id, artifactId: dir.id, params: { ai, directionId, sceneIds: ids, overwrite: o.overwrite === true, reopen: o.reopen === true, fresh: o.fresh === true } });
+    return { job, scenes: ids.length, requests, local: t.local.length, reused: t.cached.length };
   }
 
   async run(ctx: JobCtx) {
-    const p = ctx.params as { directionId: string; sceneIds: string[]; overwrite?: boolean; reopen?: boolean };
+    const p = ctx.params as { directionId: string; sceneIds: string[]; overwrite?: boolean; reopen?: boolean; fresh?: boolean };
     const { provider: active, model, reasoning } = this.s.resolvePinnedAI(ctx.params.ai, 'direction');
     const dir = this.s.engine.get(p.directionId);
-    const { scenes, style } = this.storyboard(dir.project_id);
     const project = this.s.engine.getProject(dir.project_id);
-    ctx.progress(0, 'Checking the AI provider before drafting.');
-    const st = await active.healthCheck();
-    if (!st.ok) throw new EngineError('PROVIDER_ERROR', `${st.detail}. Select a working AI provider in Settings → AI Provider.`);
-    const picked = p.sceneIds.map((id) => ({ sc: scenes.find((x) => x.scene_id === id), n: scenes.findIndex((x) => x.scene_id === id) + 1 })).filter((x): x is { sc: Scene; n: number } => !!x.sc);
-    const drafts: SceneDirection[] = [], repairs: string[] = [], skipped: string[] = [];
+    const t = this.triage(dir.project_id, p.sceneIds, { provider: active.id, model: model ?? null, reasoning: reasoning ?? null }, p.fresh === true);
+    const { scenes, style } = t;
+    const picked = t.ask;
+    if (picked.length) {
+      ctx.progress(0, 'Checking the AI provider before drafting.');
+      const st = await active.healthCheck();
+      if (!st.ok) throw new EngineError('PROVIDER_ERROR', `${st.detail}. Select a working AI provider in Settings → AI Provider.`);
+    }
+    const drafts: SceneDirection[] = [...t.local, ...t.cached], repairs: string[] = [], skipped: string[] = [];
     const metered = this.s.meter(active, { stage: 'direction', project_id: dir.project_id, job_id: ctx.job.id, model, reasoning });
     for (let b = 0; b * MAX_BATCH < picked.length; b++) {
       if (ctx.signal.aborted) throw new EngineError('CANCELLED', `Cancelled after ${drafts.length} scene(s)`);
@@ -197,11 +240,15 @@ export class DirectionWriter {
       const answer = await ctx.checkpoint(`direction:batch:${b}`, { provider: active.id, model: model ?? null, prompt }, () => { requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction); return metered.generateText({ prompt, model, reasoning, signal: ctx.signal }); });
       const r = parseDirectionAnswer(String(answer), new Map(batch.map((x) => [x.sc.scene_id!, x.sc.target_duration || 4])));
       drafts.push(...r.scenes); repairs.push(...r.repairs); skipped.push(...r.skipped);
+      for (const sc of r.scenes) { // remember the repaired plan so the same scene is not asked again
+        const key = batch.find((x) => x.sc.scene_id === sc.scene_id)?.key;
+        if (key) this.s.engine.db.prepare('INSERT OR REPLACE INTO direction_cache (key, plan, created_at) VALUES (?,?,?)').run(key, JSON.stringify(sc), new Date().toISOString());
+      }
     }
-    if (!drafts.length) throw new EngineError('PROVIDER_ERROR', 'The AI’s answer had no usable scene plans. Nothing was changed.');
+    if (!drafts.length && picked.length) throw new EngineError('PROVIDER_ERROR', 'The AI’s answer had no usable scene plans. Nothing was changed.');
     const existing = this.s.engine.getContent(p.directionId) as AnimationDirectionContent | null;
     const merged = mergeDrafts(existing, drafts, p.overwrite === true);
     if (merged.applied.length) this.s.save(p.directionId, merged.content, { actor: 'ai', reopen: p.reopen });
-    return { drafted: merged.applied.length, kept_existing: merged.kept.length, skipped: skipped.length, repairs: repairs.slice(0, 20) };
+    return { drafted: merged.applied.length, kept_existing: merged.kept.length, skipped: skipped.length, repairs: repairs.slice(0, 20), local: t.local.length, reused: t.cached.length, requests: Math.ceil(picked.length / MAX_BATCH) };
   }
 }
