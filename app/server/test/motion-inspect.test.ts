@@ -174,3 +174,16 @@ test('a big turn from rest with no wind-up gets a note; one with a small opposit
   assert.deepEqual(turn([{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 2.5, value: 40, ease: 'smooth' }, { time: 3, value: 40 }]), [], 'a slow turn is not a quick one');
   assert.deepEqual(turn([{ time: 0, value: 0 }, { time: 3, value: 8 }]), [], 'a small turn is not a big one');
 });
+
+test('a long slide at constant speed with no easing is noted as mechanical, with a fix that eases it', () => {
+  const slide = (keys: { time: number; value: [number, number]; ease?: string }[]) => {
+    const m = readMotion({ duration: 4, tracks: [{ target: 'pelvis', property: 'translate', keys }] }, art);
+    return inspectMotion(art, m, readRig({ joints: [{ id: 'hip', target: 'pelvis', pivot: [0, 130] }] }, art, m)).findings.filter((f) => f.id.startsWith('constant-speed'));
+  };
+  const flat = slide([{ time: 0, value: [0, 0] }, { time: 3, value: [150, 0] }]);
+  assert.deepEqual(flat.map((f) => [f.id, f.severity, f.fix?.operation]), [['constant-speed:pelvis', 'info', 'smooth']]);
+  assert.deepEqual(slide([{ time: 0, value: [0, 0] }, { time: 3, value: [150, 0], ease: 'smooth' }]), [], 'eased');
+  assert.deepEqual(slide([{ time: 0, value: [0, 0] }, { time: 3, value: [20, 0] }]), [], 'a short slide is fine');
+  assert.deepEqual(slide([{ time: 0, value: [0, 0] }, { time: 0.5, value: [150, 0] }]), [], 'a quick one is fine');
+  assert.deepEqual(slide([{ time: 0, value: [0, 0] }, { time: 1, value: [30, 0] }, { time: 3, value: [150, 0] }]), [], 'changing speed is not constant');
+});

@@ -745,10 +745,11 @@ textarea.vis { min-height: 0; field-sizing: content; }
 
 /* Motion lanes */
 .ml { display: flex; flex-direction: column; gap: 6px; }
-.ml-row { display: grid; grid-template-columns: minmax(96px, 150px) 1fr; gap: 8px; align-items: start; }
+.ml-row { display: grid; grid-template-columns: 1fr; gap: 4px; align-items: start; } /* stacked: the panel can be narrow, and a track needs width to be readable and draggable */
+.ml-head { flex-direction: row !important; gap: 8px; align-items: baseline; }
 .ml-head { display: flex; flex-direction: column; }
 .ml-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ml-item { display: grid; grid-template-columns: minmax(70px, 140px) 1fr; gap: 6px; align-items: center; }
+.ml-item { display: grid; grid-template-columns: 1fr; gap: 2px; align-items: center; }
 .ml-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ml-track { position: relative; height: 16px; border-radius: 6px; background: var(--panel-2, #eef4f3); border: 1px solid var(--line); }
 .ml-span { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: var(--brand); opacity: .55; }

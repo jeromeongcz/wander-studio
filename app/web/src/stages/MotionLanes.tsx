@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { api } from '../api';
 import { useAsync } from '../hooks';
 import { Btn, Pill, fmtSec } from '../ui';
@@ -12,7 +13,9 @@ interface Timing { estimate_seconds: number | null; motion_seconds: number | nul
  * time axis, with every keyframe marked. It shows saved data only. When real narration differs from the motion's length,
  * it offers an undoable retime (new draft revision, same artwork); it never redraws anything.
  */
-export function MotionLanes({ path, revision, busy, onRetime }: { path: string; revision?: string; busy: boolean; onRetime: (seconds: number) => void }) {
+export function MotionLanes({ path, revision, busy, onRetime, onMoveKey }: { path: string; revision?: string; busy: boolean; onRetime: (seconds: number) => void; onMoveKey?: (trackId: string, keyIndex: number, time: number) => void }) {
+  const [drag, setDrag] = useState<{ id: string; i: number; t: number } | null>(null);
+  const moved = useRef(false);
   const tl = useAsync(() => api.get<Timeline>(`${path}/motion-timeline`), [path, revision]);
   const timing = useAsync(() => api.get<Timing>(`${path}/motion-timing`), [path, revision]);
   const data = tl.data;
@@ -40,7 +43,17 @@ export function MotionLanes({ path, revision, busy, onRetime }: { path: string; 
                   <span className="ml-label small">{it.label}</span>
                   <span className="ml-track">
                     {it.end > it.start && <i className="ml-span" style={{ left: pos(it.start), width: `calc(${pos(it.end)} - ${pos(it.start)})` }} />}
-                    {it.keys.map((k, i) => <b key={i} className="ml-key" style={{ left: pos(k.time) }} title={`${fmtSec(k.time)}${k.ease ? ` · ${k.ease}` : ''}`} />)}
+                    {it.keys.map((k, i) => {
+                      const canDrag = !!onMoveKey && it.source === 'motion' && !busy;
+                      const live = drag && drag.id === it.id && drag.i === i ? drag.t : k.time;
+                      return <b key={i} className="ml-key" role={canDrag ? 'slider' : undefined} aria-label={canDrag ? `${it.label} key ${i + 1} at ${fmtSec(k.time)}` : undefined} aria-valuenow={canDrag ? Number(k.time.toFixed(2)) : undefined} aria-valuemin={canDrag ? 0 : undefined} aria-valuemax={canDrag ? data.duration : undefined} tabIndex={canDrag ? 0 : undefined}
+                        style={{ left: pos(live), ...(canDrag ? { cursor: 'ew-resize', touchAction: 'none', width: 8, marginLeft: -4 } : {}) }} title={`${fmtSec(k.time)}${k.ease ? ` · ${k.ease}` : ''}${canDrag ? ' · drag to move, or use the arrow keys' : ''}`}
+                        onPointerDown={canDrag ? (e) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); moved.current = false; setDrag({ id: it.id, i, t: k.time }); } : undefined}
+                        onPointerMove={canDrag ? (e) => { if (!drag || drag.id !== it.id || drag.i !== i) return; const r = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect(); const t = Math.round(Math.max(0, Math.min(data.duration, ((e.clientX - r.left) / r.width) * data.duration)) * 20) / 20; if (Math.abs(t - k.time) > 0.04) moved.current = true; setDrag({ id: it.id, i, t }); } : undefined}
+                        onPointerUp={canDrag ? () => { if (drag && moved.current && Math.abs(drag.t - k.time) > 0.04) onMoveKey!(it.id, i, drag.t); setDrag(null); } : undefined}
+                        onPointerCancel={canDrag ? () => setDrag(null) : undefined}
+                        onKeyDown={canDrag ? (e) => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); onMoveKey!(it.id, i, Math.max(0, Math.min(data.duration, Math.round((k.time + (e.key === 'ArrowRight' ? 0.1 : -0.1)) * 10) / 10))); } : undefined} />;
+                    })}
                   </span>
                 </div>
               ))}

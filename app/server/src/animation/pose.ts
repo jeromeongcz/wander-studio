@@ -163,6 +163,18 @@ export function inspectMotion(drawing: Drawing, motion: Motion, rig: Rig | undef
     const windup = after.some((v) => Math.sign(v) === -Math.sign(swing) && Math.abs(v) >= 2);
     if (!windup) findings.push({ id: `no-anticipation:${j.id}`, severity: 'info', at: round(t0), message: `${j.id} turns ${Math.abs(swing).toFixed(0)}° within half a second at ${t0.toFixed(1)}s with no small wind-up the other way first, which can look stiff. A few degrees back before the move gives it anticipation.` });
   }
+  // mechanical motion: a long slide at one constant speed with no easing reads as a machine, not a living thing (a note, not a fault)
+  for (const tr of motion.tracks) {
+    if (tr.property !== 'translate' || tr.keys.length < 2 || tr.id?.startsWith('walk-v1-') || tr.id?.startsWith('ik-')) continue;
+    const pts = tr.keys.map((k) => ({ t: k.time, v: k.value as [number, number] })).filter((p) => Array.isArray(p.v));
+    if (pts.length < 2 || tr.keys.slice(1).some((k) => k.ease && k.ease !== 'linear')) continue;
+    const span = pts.at(-1)!.t - pts[0].t;
+    const dist = Math.hypot(pts.at(-1)!.v[0] - pts[0].v[0], pts.at(-1)!.v[1] - pts[0].v[1]);
+    if (span < 1 || dist < 0.08 * diag) continue;
+    const speeds = pts.slice(1).map((p, i) => Math.hypot(p.v[0] - pts[i].v[0], p.v[1] - pts[i].v[1]) / (p.t - pts[i].t));
+    if (Math.max(...speeds) - Math.min(...speeds) > 0.02 * Math.max(...speeds)) continue;
+    findings.push({ id: `constant-speed:${tr.target}`, severity: 'info', at: round(pts[0].t), message: `${tr.target} slides ${dist.toFixed(0)} px at one constant speed with no easing, which looks mechanical. Easing the start and stop makes it feel alive.`, fix: { operation: 'smooth', targets: [tr.target], label: `Ease ${tr.target}` } });
+  }
   // visibility: how far the best-moving joint travels, against the picture size
   let best = 0;
   for (const j of rig.joints) { let path = 0; for (let i = 1; i < series.length; i++) { const a = series[i - 1].pose.get(j.id)!, b = series[i].pose.get(j.id)!; path += Math.hypot(b.x - a.x, b.y - a.y); } best = Math.max(best, path); }
