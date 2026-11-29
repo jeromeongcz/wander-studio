@@ -187,3 +187,18 @@ test('a hard dark-to-bright cut is reported from the real decoded frames; a simi
   assert.equal(without.metrics.cut_brightness, undefined, 'no cut times, no cut check');
   assert.equal(r.passed, true, 'a warning does not fail the check');
 });
+
+test('a sharp colour change at a cut with similar brightness is a note, not a warning', async () => {
+  const out = join(dir, 'colour.mp4');
+  // pure red then pure green have close brightness-weighted luma only roughly; pick two colours of equal luma but far apart in colour
+  execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=0xff6060:s=320x240:r=30:d=2', '-f', 'lavfi', '-i', 'color=c=0x30a0ff:s=320x240:r=30:d=2', '-f', 'lavfi', '-i', 'color=c=0x2fa0ff:s=320x240:r=30:d=2',
+    '-filter_complex', '[0][1][2]concat=n=3:v=1:a=0', '-pix_fmt', 'yuv420p', out]);
+  const r = await qcRender(out, expected({ duration: 6, has_audio: false, cuts: [2, 4] }), bins);
+  const c = r.metrics.cut_brightness!;
+  assert.ok(c[0].colour! > 0.4 && c[1].colour! < 0.05, `colour shift ${c[0].colour} then ${c[1].colour}`);
+  assert.ok(Math.abs(c[0].after - c[0].before) < 0.5, 'brightness alone would not have flagged it');
+  assert.equal(r.findings.filter((f) => f.id.startsWith('cut-jump')).length, 0);
+  assert.deepEqual(r.findings.filter((f) => f.id.startsWith('cut-colour')).map((f) => [f.id, f.severity]), [['cut-colour:2.00', 'info']], 'only the sharp change, not the near-identical one');
+  assert.equal(r.passed, true);
+});

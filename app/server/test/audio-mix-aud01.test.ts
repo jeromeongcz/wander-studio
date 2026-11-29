@@ -132,3 +132,22 @@ test('real mix: two-pass normalization lands closer to the target than single pa
   assert.throws(() => validateMixShape({ loudness: { enabled: true, two_pass: 'yes' } }));
   assert.ok(validateMixShape({ loudness: { enabled: true, two_pass: true } }));
 });
+
+test('per-scene music levels change the music only inside their stretch, measured on a real mix', () => {
+  const tone = join(dir, 'tone.wav');
+  ff('-f', 'lavfi', '-i', 'sine=frequency=220:duration=6', '-af', 'volume=-12dB', tone);
+  const spec: MixSpec = { narration_gain_db: -40, ducking: { enabled: false }, music: [{ clip_id: 'm', gain_db: -10 }], music_scenes: [{ start: 2, end: 4, gain_db: -12 }] };
+  assert.ok(validateMixShape(spec));
+  assert.throws(() => validateMixShape({ music_scenes: [{ start: 3, end: 2, gain_db: -3 }] }), /end after/);
+  assert.throws(() => validateMixShape({ music_scenes: [{ start: 0, end: 2, gain_db: -90 }] }));
+  const g = buildMixGraph({ narration: [{ path: voice, start: 0 }], music: [{ path: tone, spec: spec.music![0] }], sfx: [], spec, duration: 6 });
+  const out = join(dir, 'scenes.wav');
+  ff(...g.inputs.flatMap((p) => ['-i', p]), '-filter_complex', g.filter, '-map', g.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', out);
+  const level = (from: number, len: number) => {
+    const log = spawnSync(FFMPEG, ['-hide_banner', '-nostats', '-ss', String(from), '-t', String(len), '-i', out, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+    return Number(/mean_volume: (-?[\d.]+) dB/.exec(log)![1]);
+  };
+  const before = level(0.3, 1.4), inside = level(2.3, 1.4), after = level(4.3, 1.4);
+  assert.ok(Math.abs(before - after) < 0.5, `outside the stretch the level is unchanged: ${before} vs ${after}`);
+  assert.ok(Math.abs((before - inside) - 12) < 1, `inside it is 12 dB quieter: ${before - inside}`);
+});

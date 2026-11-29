@@ -25,12 +25,12 @@ export interface QcMetrics {
   /** average frame-to-frame luma change (0..255) over the whole video, and for each second of it; how much actually moves on screen */
   motion_mean?: number | null; motion_windows?: number[];
   /** brightness (0..1) just before and after each cut, when the cut times were known */
-  cut_brightness?: { at: number; before: number; after: number }[];
+  cut_brightness?: { at: number; before: number; after: number; /** distance between the average colours either side of the cut, 0..1 */ colour?: number }[];
 }
 export interface QcFinding { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }
 export interface QcReport { checked_at: string; metrics: QcMetrics; findings: QcFinding[]; passed: boolean }
 
-export const QC = { cutJump: 0.5, motionLow: 0.15, motionSpan: 3, durationTolerance: 0.5, blackWarn: 0.5, blackError: 2, frozenInfo: 1, frozenWarn: 8, silenceWarn: 3, loudMin: -30, loudMax: -9, peakWarn: -1, peakError: 0 } as const;
+export const QC = { cutJump: 0.5, cutColour: 0.45, motionLow: 0.15, motionSpan: 3, durationTolerance: 0.5, blackWarn: 0.5, blackError: 2, frozenInfo: 1, frozenWarn: 8, silenceWarn: 3, loudMin: -30, loudMax: -9, peakWarn: -1, peakError: 0 } as const;
 
 /** Parse "key: value" pairs of an ffmpeg detector into spans (start/end, or start + duration). */
 export function parseSpans(log: string, startKey: string, endKey: string, durationKey?: string): Span[] {
@@ -131,6 +131,9 @@ export function judge(m: QcMetrics, x: QcExpected): QcFinding[] {
   for (const c of m.cut_brightness ?? []) {
     if (Math.abs(c.after - c.before) > QC.cutJump) out.push({ id: `cut-jump:${c.at.toFixed(2)}`, severity: 'warn', at: c.at, message: `The picture jumps from ${c.before < c.after ? 'dark to bright' : 'bright to dark'} at the cut at ${c.at.toFixed(1)}s (brightness ${(c.before * 100).toFixed(0)}% to ${(c.after * 100).toFixed(0)}%). If that is not intended, match the two scenes' lighting or use a fade.` });
   }
+  for (const c of m.cut_brightness ?? []) {
+    if (c.colour !== undefined && c.colour > QC.cutColour && Math.abs(c.after - c.before) <= QC.cutJump) out.push({ id: `cut-colour:${c.at.toFixed(2)}`, severity: 'info', at: c.at, message: `The overall colour changes sharply at the cut at ${c.at.toFixed(1)}s (a ${(c.colour * 100).toFixed(0)}% shift in the average colour). If the two scenes should look like one video, check their palette and style.` });
+  }
   const rank = { error: 0, warn: 1, info: 2 } as const;
   return out.sort((a, b) => rank[a.severity] - rank[b.severity] || (a.at ?? 0) - (b.at ?? 0));
 }
@@ -168,16 +171,21 @@ export async function qcRender(file: string, x: QcExpected, bins: { ffmpeg: stri
     metrics.true_peak_db = l.peak;
   }
   if (width !== null && duration !== null && x.cuts?.length) {
-    const luma = async (t: number): Promise<number | null> => {
+    const luma = async (t: number): Promise<{ y: number; rgb: [number, number, number] } | null> => {
       try {
-        const r = await runBuffer(bins.ffmpeg, ['-v', 'error', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-vf', 'scale=16:16,format=gray', '-f', 'rawvideo', '-'], signal);
-        return r.length >= 256 ? r.reduce((a, b) => a + b, 0) / r.length / 255 : null;
+        const r = await runBuffer(bins.ffmpeg, ['-v', 'error', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-vf', 'scale=16:16,format=rgb24', '-f', 'rawvideo', '-'], signal);
+        if (r.length < 768) return null;
+        const sum = [0, 0, 0];
+        for (let i = 0; i + 2 < r.length; i += 3) { sum[0] += r[i]; sum[1] += r[i + 1]; sum[2] += r[i + 2]; }
+        const n = r.length / 3;
+        const rgb: [number, number, number] = [sum[0] / n / 255, sum[1] / n / 255, sum[2] / n / 255];
+        return { y: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], rgb };
       } catch (e) { if ((e as { code?: string }).code === 'CANCELLED') throw e; return null; }
     };
     const out: NonNullable<QcMetrics['cut_brightness']> = [];
     for (const at of x.cuts.filter((c) => c > 0.3 && c < duration - 0.3).slice(0, 60)) {
       const [before, after] = [await luma(at - 0.12), await luma(at + 0.12)];
-      if (before !== null && after !== null) out.push({ at: Number(at.toFixed(2)), before: Number(before.toFixed(3)), after: Number(after.toFixed(3)) });
+      if (before !== null && after !== null) out.push({ at: Number(at.toFixed(2)), before: Number(before.y.toFixed(3)), after: Number(after.y.toFixed(3)), colour: Number((Math.hypot(before.rgb[0] - after.rgb[0], before.rgb[1] - after.rgb[1], before.rgb[2] - after.rgb[2]) / Math.sqrt(3)).toFixed(3)) });
     }
     metrics.cut_brightness = out;
   }

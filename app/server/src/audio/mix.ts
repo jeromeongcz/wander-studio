@@ -5,6 +5,8 @@ export interface MixSpec {
   music?: { clip_id: string; start?: number; gain_db?: number; fade_in?: number; fade_out?: number; loop?: boolean }[];
   sfx?: { clip_id: string; at: number; gain_db?: number }[];
   ducking?: { enabled: boolean; amount?: number; release_ms?: number };
+  /** extra music level for stretches of the video (a scene), on top of the music's own gain and before ducking: quieter in a dramatic scene, louder in a montage */
+  music_scenes?: { start: number; end: number; gain_db: number }[];
   /** Ambient beds (room tone, rain, crowd): looped under the whole video, quiet, and never ducked. Uses music-kind clips. */
   ambience?: { clip_id: string; gain_db?: number; fade_in?: number; fade_out?: number }[];
   /** Master loudness normalization of the final mix (EBU R128 loudnorm, single pass). Off unless enabled. */
@@ -50,6 +52,15 @@ export function validateMixShape(m: unknown): MixSpec {
     if (!isObj(l) || typeof l.enabled !== 'boolean') throw bad('loudness needs enabled');
     num('loudness.target_lufs', l.target_lufs, LOUDNESS.min, LOUDNESS.max);
     if (l.two_pass !== undefined && typeof l.two_pass !== 'boolean') throw bad('loudness.two_pass must be true or false');
+  }
+  if (m.music_scenes !== undefined) {
+    if (!Array.isArray(m.music_scenes) || m.music_scenes.length > 60) throw bad('music_scenes must be a list of at most 60 stretches');
+    for (const r of m.music_scenes) {
+      if (!isObj(r)) throw bad('Each music stretch must be an object');
+      num('music_scenes.start', r.start, 0, 36000); num('music_scenes.end', r.end, 0, 36000); num('music_scenes.gain_db', r.gain_db, -40, 12);
+      if (typeof r.start !== 'number' || typeof r.end !== 'number' || typeof r.gain_db !== 'number') throw bad('A music stretch needs start, end and gain_db');
+      if (r.end <= r.start) throw bad('A music stretch must end after it starts');
+    }
   }
   if (m.ducking !== undefined) {
     const d = m.ducking;
@@ -115,7 +126,10 @@ export function buildMixGraph(args: {
       parts.push(`[${idx}:a]${chain.join(',')}[m${i}]`);
     });
     const ml = music.map((_, i) => `[m${i}]`);
-    parts.push(`${ml.join('')}amix=inputs=${ml.length}:normalize=0:duration=longest[musicbed]`);
+    const levels = (spec.music_scenes ?? []).filter((r) => r.gain_db !== 0 && r.start < duration);
+    const raw = levels.length ? 'musicraw' : 'musicbed';
+    parts.push(`${ml.join('')}amix=inputs=${ml.length}:normalize=0:duration=longest[${raw}]`);
+    if (levels.length) parts.push(`[musicraw]${levels.map((r) => `volume=${r.gain_db}dB:enable='between(t,${r.start.toFixed(3)},${Math.min(duration, r.end).toFixed(3)})'`).join(',')}[musicbed]`);
     if (duck) {
       const amount = spec.ducking?.amount ?? 8;
       parts.push(`[musicbed][narr_sc]sidechaincompress=threshold=0.03:ratio=${amount}:attack=20:release=${spec.ducking?.release_ms ?? 400}[ducked]`);

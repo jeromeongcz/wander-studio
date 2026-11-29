@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from '../api';
 import { withReopen } from '../actions';
 import { useAsync } from '../hooks';
@@ -10,6 +10,7 @@ interface Mix {
   music?: { clip_id: string; start?: number; gain_db?: number; fade_in?: number; fade_out?: number; loop?: boolean }[];
   sfx?: { clip_id: string; at: number; gain_db?: number }[];
   ducking?: { enabled: boolean; amount?: number; release_ms?: number };
+  music_scenes?: { start: number; end: number; gain_db: number }[];
   ambience?: { clip_id: string; gain_db?: number; fade_in?: number; fade_out?: number }[];
   loudness?: { enabled: boolean; target_lufs?: number; two_pass?: boolean };
 }
@@ -65,6 +66,8 @@ export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCa
       onChanged();
     } catch (e) { fail(e); }
   };
+  const [drag, setDrag] = useState<{ i: number; at: number } | null>(null);
+  const moved = useRef(false);
   const gain = mix.narration_gain_db ?? 0;
   const muted = gain <= -40;
   const step = (db: number) => Math.max(-40, Math.min(12, (muted ? 0 : gain) + db));
@@ -101,12 +104,40 @@ export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCa
         {row('Music',
           <label className="small"><input type="checkbox" checked={!!mix.ducking?.enabled} onChange={(e) => applyMix({ ...mix, ducking: { ...mix.ducking, enabled: e.target.checked } }, e.target.checked ? 'Turned on ducking' : 'Turned off ducking')} /> Duck under narration</label>,
           (mix.music ?? []).map((m, i) => block(m.start ?? 0, total - (m.start ?? 0), `Music ${i + 1} · ${m.gain_db ?? 0} dB`, i)))}
+        {(mix.music ?? []).length > 0 && (
+          <details className="te-scene-music">
+            <summary>Music level per scene{(mix.music_scenes ?? []).some((r) => r.gain_db !== 0) ? ' (adjusted)' : ''}</summary>
+            <div className="row gap wrap" style={{ marginTop: 6 }}>
+              {timeline.scenes.map((sc: any) => {
+                const cur = (mix.music_scenes ?? []).find((r) => Math.abs(r.start - sc.start) < 0.01 && Math.abs(r.end - (sc.start + sc.duration)) < 0.01)?.gain_db ?? 0;
+                return (
+                  <label key={sc.scene_id} className="small">Scene {sc.index + 1} (dB)
+                    <input type="number" min={-40} max={12} step={1} defaultValue={cur} key={`${sc.scene_id}:${cur}`} aria-label={`Music level for scene ${sc.index + 1}`} style={{ width: 70 }}
+                      onBlur={(e) => {
+                        const v = Math.max(-40, Math.min(12, Number(e.target.value)));
+                        if (!Number.isFinite(v) || v === cur) return;
+                        const others = (mix.music_scenes ?? []).filter((r) => !(Math.abs(r.start - sc.start) < 0.01 && Math.abs(r.end - (sc.start + sc.duration)) < 0.01));
+                        const next = v === 0 ? others : [...others, { start: sc.start, end: sc.start + sc.duration, gain_db: v }];
+                        applyMix({ ...mix, music_scenes: next }, `Changed the music level for scene ${sc.index + 1}`);
+                      }} />
+                  </label>
+                );
+              })}
+            </div>
+            <p className="muted small" style={{ marginBottom: 0 }}>Added to the music's own level, before ducking. 0 leaves a scene as it is.</p>
+          </details>
+        )}
         {row('Ambience', <span className="muted small">{(mix.ambience ?? []).length} loop{(mix.ambience ?? []).length === 1 ? '' : 's'}</span>,
           (mix.ambience ?? []).map((a, i) => block(0, total, `Ambience ${i + 1} · ${a.gain_db ?? -24} dB`, i)))}
         {row('Master loudness', <label className="small"><input type="checkbox" checked={!!mix.loudness?.enabled} onChange={(e) => applyMix({ ...mix, loudness: { enabled: e.target.checked, target_lufs: mix.loudness?.target_lufs ?? -16 } }, e.target.checked ? 'Turned on loudness normalization' : 'Turned off loudness normalization')} /> Normalize{mix.loudness?.enabled ? ` to ${mix.loudness.target_lufs ?? -16} LUFS` : ''}</label>, null)}
         {row('Sound effects', <span className="muted small">{(mix.sfx ?? []).length} placed{selSfx !== null && mix.sfx?.[selSfx] ? ' · editing one' : ''}</span>,
-          (mix.sfx ?? []).map((x, i) => <button key={i} type="button" className={`te-marker${selSfx === i ? ' on' : ''}`} style={{ left: pct(x.at, total) }} title={`Sound effect at ${fmtSec(x.at)}. Click to edit.`} aria-label={`Edit sound effect ${i + 1} at ${fmtSec(x.at)}`} aria-pressed={selSfx === i}
-            onClick={(e) => { e.stopPropagation(); setSelSfx(selSfx === i ? null : i); }} />))}
+          (mix.sfx ?? []).map((x, i) => <button key={i} type="button" className={`te-marker${selSfx === i ? ' on' : ''}`} style={{ left: pct(drag?.i === i ? drag.at : x.at, total), touchAction: 'none', cursor: 'grab' }} title={`Sound effect at ${fmtSec(x.at)}. Click to edit, drag to move.`} aria-label={`Edit sound effect ${i + 1} at ${fmtSec(x.at)}`} aria-pressed={selSfx === i}
+            onPointerDown={(e) => { e.stopPropagation(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); moved.current = false; setDrag({ i, at: x.at }); }}
+            onPointerMove={(e) => { if (drag?.i !== i) return; const r = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect(); const at = Math.round(Math.max(0, Math.min(total, ((e.clientX - r.left) / r.width) * total)) * 20) / 20; if (Math.abs(at - x.at) > 0.04) moved.current = true; setDrag({ i, at }); }}
+            onPointerUp={(e) => { e.stopPropagation(); if (drag?.i === i && moved.current && Math.abs(drag.at - x.at) > 0.04) applyMix({ ...mix, sfx: mix.sfx!.map((y, k) => (k === i ? { ...y, at: drag.at } : y)) }, 'Moved a sound effect'); setDrag(null); }}
+            onPointerCancel={() => setDrag(null)}
+            onKeyDown={(e) => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); const at = Math.max(0, Math.min(total, Math.round((x.at + (e.key === 'ArrowRight' ? 0.1 : -0.1)) * 10) / 10)); applyMix({ ...mix, sfx: mix.sfx!.map((y, k) => (k === i ? { ...y, at } : y)) }, 'Moved a sound effect'); }}
+            onClick={(e) => { e.stopPropagation(); if (moved.current) { moved.current = false; return; } setSelSfx(selSfx === i ? null : i); }} />))}
         {selSfx !== null && mix.sfx?.[selSfx] && (() => {
           const x = mix.sfx![selSfx];
           const change = (patch: Partial<NonNullable<Mix['sfx']>[number]>, label: string) => applyMix({ ...mix, sfx: mix.sfx!.map((y, k) => (k === selSfx ? { ...y, ...patch } : y)) }, label);
