@@ -27,7 +27,7 @@ export function loopPeriod(duration: number, wanted: number, perCycle = SAMPLES)
 }
 
 /** A looping sine of `amplitude` about `rest`, started at `phase` (0..1 of a cycle). Equal first and last values. */
-function sine(duration: number, wanted: number, phase: number, at: (s: number) => number | Point): Track['keys'] {
+export function sine(duration: number, wanted: number, phase: number, at: (s: number) => number | Point): Track['keys'] {
   const { period, cycles } = loopPeriod(duration, wanted);
   const keys: Track['keys'] = [];
   for (let i = 0; i <= cycles * SAMPLES; i++) keys.push({ time: round(Math.min(duration, (i * period) / SAMPLES)), value: at(Math.sin(2 * Math.PI * (i / SAMPLES + phase))), ease: 'smooth' });

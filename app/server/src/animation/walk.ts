@@ -14,10 +14,28 @@ const smooth=(t:number)=>t*t*(3-2*t);
 const rad=(d:number)=>d*Math.PI/180;
 const lerp=(a:number,b:number,t:number)=>a+(b-a)*t;
 
+/**
+ * A gait scales the walk the author described: `stroll` is slower and shorter, `jog` is quicker with longer strides, higher
+ * knees and a stronger bob and arm swing. It is still the same planted-foot walk (one foot is always on the ground, so
+ * this is a jog, not a sprint with a flight phase), which is why the feet cannot slide. Scaling is bounded so a rig that
+ * could walk does not suddenly overreach; if it would, the usual reach check explains what to shorten.
+ */
+const GAITS:Record<string,{seconds:number;length:number;lift:number;bob:number;swing:number}>={
+  walk:{seconds:1,length:1,lift:1,bob:1,swing:1},
+  stroll:{seconds:1.35,length:.7,lift:.7,bob:.6,swing:.6},
+  jog:{seconds:.6,length:1.35,lift:1.6,bob:1.8,swing:1.5},
+};
+function withGait(spec:Record<string,unknown>):Record<string,unknown>{
+  if(spec.gait===undefined)return spec;
+  const g=typeof spec.gait==='string'?GAITS[spec.gait]:undefined;
+  if(!g)return fail('Choose a gait: walk, stroll or jog.');
+  const base=(key:string,fallback:number)=>typeof spec[key]==='number'?spec[key] as number:fallback;
+  return {...spec,stepSeconds:Math.max(.2,base('stepSeconds',0)*g.seconds),stepLength:base('stepLength',0)*g.length,lift:base('lift',0)*g.lift,bob:Math.min(100,base('bob',0)*g.bob),armSwing:Math.min(50,base('armSwing',14)*g.swing)};
+}
 export function bakeWalk(value:unknown,d:Drawing,duration:number):{tracks:MotionTrack[];protectedTransforms:Set<string>} {
   const protectedTransforms=new Set<string>();
   if(value===undefined)return {tracks:[],protectedTransforms};
-  const spec=object(value);
+  const spec=withGait(object(value));
   const start=num(spec.start??0,0,duration,'start');
   const stepSeconds=num(spec.stepSeconds,.2,4,'step duration');
   const steps=num(spec.steps,1,4,'step count');

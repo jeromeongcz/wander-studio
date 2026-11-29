@@ -3,6 +3,7 @@
 // same tracks (blink timing comes from a seeded generator). Pivots are explicit so the artwork decides where each part
 // turns; the existing motion validation still checks targets, pivots, key counts and limits.
 import { EngineError } from '../engine.ts';
+import { sine } from './environment-presets.ts';
 
 const bad = (message: string): never => { throw new EngineError('VALIDATION', message); };
 type Point = [number, number];
@@ -43,6 +44,7 @@ type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'vis
  *   breathing?: { target, pivot, amount?, period? }      // the chest/torso group rises and settles
  *   blink?:     { target, pivot, interval?, seconds?, seed? } // the eyes group closes briefly at seeded moments
  *   eyes?:      { target, max?, look: [{ time, x, y }] }  // the pupils glance toward points, clamped to `max` pixels
+ *   idle?:      { target, pivot, degrees?, shift?, period?, seed?, head?: { target, pivot, degrees? } }  // standing still: a slow weight shift, a faint lean, the head answering it
  *   gestures?:  [{ target, property?, pivot?, start, end, value, in?, out?, wave? }]  // a raised arm, a nod; overlaps blend smoothly
  *   expressions?: { groups: { name: groupId }, cues: [{ time, expression }] }       // which face group shows when
  * }
@@ -97,6 +99,7 @@ export function compileCharacter(value: unknown, duration: number): Track[] {
     if (keys.at(-1)!.time < duration) keys.push({ time: duration, value: keys.at(-1)!.value });
     out.push({ target: text(e.target, 'Eye target'), property: 'translate', keys });
   }
+  if (spec.idle !== undefined) out.push(...compileIdle(spec.idle, duration));
   out.push(...compileGestures(spec.gestures, duration));
   out.push(...compileExpressions(spec.expressions, duration));
   return out;
@@ -199,4 +202,27 @@ function compileExpressions(value: unknown, duration: number): Track[] {
       ...(cues.at(-1)!.time < duration ? [{ time: duration, value: cues.at(-1)!.expression === name ? 'visible' : 'hidden', ease: 'step' }] : []),
     ],
   }));
+}
+
+/**
+ * Idle standing: the body shifts its weight from one foot to the other and leans very slightly, and the head tilts a little
+ * the other way to stay level. Slow, small, and an exact number of cycles per clip, so it loops. `seed` only sets where in
+ * the cycle it starts, so two characters standing together do not sway in step.
+ */
+function compileIdle(value: unknown, duration: number): Track[] {
+  const i = record(value, 'Idle');
+  const target = text(i.target, 'Idle target');
+  const pivot = pair(i.pivot, 'idle pivot');
+  const degrees = num(i.degrees ?? 1.2, 0.1, 6, 'idle lean');
+  const shift = num(i.shift ?? 2, 0, 30, 'idle weight shift');
+  const wanted = num(i.period ?? 4.5, 1.5, 20, 'idle period');
+  const phase = seeded(Math.floor(num(i.seed ?? 1, 0, 2 ** 31, 'idle seed')))();
+  const out: Track[] = [{ target, property: 'rotate', pivot, keys: sine(duration, wanted, phase, (s) => round(degrees * s)) as Track['keys'] }];
+  if (shift > 0) out.push({ target, property: 'translate', keys: sine(duration, wanted, phase, (s) => [round(shift * s), 0] as Point) as Track['keys'] });
+  if (i.head !== undefined) {
+    const h = record(i.head, 'The head');
+    const hd = num(h.degrees ?? degrees * 1.5, 0.1, 10, 'head tilt');
+    out.push({ target: text(h.target, 'Head target'), property: 'rotate', pivot: pair(h.pivot, 'head pivot'), keys: sine(duration, wanted, phase + 0.1, (s) => round(-hd * s)) as Track['keys'] });
+  }
+  return out;
 }
