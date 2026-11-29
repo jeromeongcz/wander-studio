@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAsync, useInterval } from './hooks';
-import { Icon, Pill, StateBadge, useToast } from './ui';
+import { Btn, Icon, Modal, Pill, StateBadge, useToast } from './ui';
 import type { Project } from './types';
 
 interface SceneRow { scene_id: string; index: number; title: string; asset_artifact_id: string | null; state: string; direction: 'animated' | 'static' | 'unplanned'; basis_recorded: boolean; stale: string[]; artwork_kept: boolean }
 interface Job { id: string; kind: string; state: string; progress?: number; message?: string | null; created_at?: string; superseded_by?: string | null; error?: { message?: string } | null; params?: { sceneId?: string; sceneIds?: string[] } }
+interface Impact { id: string; label: string; kind: string; state: string; would_revoke: boolean }
 interface AssetProgress { done: number; total: number; remaining: string[]; unit: string }
 
 const ACTIVE = ['queued', 'running'];
@@ -20,6 +21,7 @@ const elapsed = (iso?: string) => { const s = iso ? Math.max(0, Math.round((Date
 export function SceneStatus({ projectId }: { projectId: string }) {
   const { fail, push } = useToast();
   const [open, setOpen] = useState(false);
+  const [regen, setRegen] = useState<{ scene: SceneRow; impact: Impact[] | null } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const status = useAsync(() => api.get<{ scenes: SceneRow[] }>(`/projects/${projectId}/scene-status`), [projectId]);
   const project = useAsync(() => api.get<Project>(`/projects/${projectId}`), [projectId]);
@@ -52,8 +54,27 @@ export function SceneStatus({ projectId }: { projectId: string }) {
   const jobFor = (id: string) => running.find((j) => j.params?.sceneId === id || j.params?.sceneIds?.includes(id));
   const cancel = async (j: Job) => { try { await api.post(`/jobs/${j.id}/cancel`); push('ok', 'Cancelling; work already saved is kept'); refresh(); } catch (e) { fail(e); } };
   const retry = async (j: Job) => { try { await api.post(`/jobs/${j.id}/retry`, {}); push('ok', 'Retrying only the pictures that are not finished'); refresh(); } catch (e) { fail(e); } };
+  // Regenerating a picture replaces the scene's visual, so say exactly what it would revoke before asking.
+  const askRegenerate = async (scene: SceneRow) => {
+    setRegen({ scene, impact: null });
+    try {
+      const r = scene.asset_artifact_id ? await api.get<{ dependents: Impact[] }>(`/artifacts/${scene.asset_artifact_id}/impact`) : { dependents: [] };
+      setRegen({ scene, impact: r.dependents });
+    } catch (e) { fail(e); setRegen(null); }
+  };
+  const regenerate = async () => {
+    if (!regen || !sbId) return;
+    const approved = regen.scene.state === 'approved';
+    try {
+      const r = await api.post<{ scenes: number }>(`/artifacts/${sbId}/sketches`, { indexes: [regen.scene.index], reopen: approved });
+      push('ok', `Drawing ${r.scenes} picture${r.scenes === 1 ? '' : 's'}…`);
+      setRegen(null);
+      refresh();
+    } catch (e) { fail(e); }
+  };
   const mark = (ok: boolean | null | undefined) => <span className={ok ? 'ss-ok' : 'ss-no'} aria-label={ok ? 'done' : 'not yet'}>{ok ? '✓' : '–'}</span>;
 
+  const hits = regen?.impact?.filter((d) => d.would_revoke) ?? [];
   return (
     <div className="notif ss" ref={box}>
       <button className="btn btn-sm ss-btn" aria-expanded={open} aria-haspopup="dialog" aria-label={`Scene status, ${ready} of ${scenes.length} scenes ready`} onClick={() => { setOpen(!open); if (!open) refresh(); }} title="Scene status">
@@ -93,13 +114,31 @@ export function SceneStatus({ projectId }: { projectId: string }) {
                       <button className="btn btn-sm btn-danger" onClick={() => cancel(job)}>Cancel</button>
                     </div>
                   )}
-                  <a className="small" href={`#/p/${projectId}/visuals#scene${s.index + 1}`} onClick={() => setOpen(false)}>Open scene</a>
+                  <div className="row gap wrap small">
+                    <a href={`#/p/${projectId}/visuals#scene${s.index + 1}`} onClick={() => setOpen(false)}>Open scene</a>
+                    <button className="btn btn-sm" disabled={!!job || !sbId} title={job ? 'Work is already running on this scene' : 'Draw this scene’s picture again, after showing what it would change'} onClick={() => askRegenerate(s)}>Regenerate picture…</button>
+                    <button className="btn btn-sm" disabled title="Pausing is not supported yet: running work can be cancelled, and finished pictures are kept.">Pause</button>
+                    <button className="btn btn-sm" disabled title="Prioritizing is not supported yet: work runs in the order it was started.">Prioritize</button>
+                  </div>
                 </li>
               );
             })}
           </ul>
           <a className="btn btn-sm" href={`#/p/${projectId}/visuals`} onClick={() => setOpen(false)}>Open Visuals &amp; Animation</a>
         </div>
+      )}
+      {regen && (
+        <Modal title={`Regenerate the picture for scene ${regen.scene.index + 1}?`} onClose={() => setRegen(null)}>
+          {regen.impact === null ? <p className="muted">Checking what this would change…</p> : (
+            <div className="stack">
+              <p style={{ margin: 0 }}>A new picture is drawn for <strong>{regen.scene.title}</strong>. The old one stays in the Asset Library, and other scenes are not touched.</p>
+              {regen.scene.state === 'approved' && <div className="notice warn">This scene’s visual is approved. Drawing a new one revokes that approval; you approve it again afterwards.</div>}
+              {hits.length > 0 ? <div className="notice warn"><strong>{hits.length} approved or in-review item{hits.length === 1 ? '' : 's'} would be marked “needs revision”:</strong> {hits.slice(0, 6).map((d) => d.label).join(', ')}{hits.length > 6 ? `, and ${hits.length - 6} more` : ''}.</div> : <p className="muted small" style={{ margin: 0 }}>Nothing that depends on this scene is approved yet.</p>}
+              <p className="muted small" style={{ margin: 0 }}>Only the picture is redrawn. Rigging and motion are changed from the scene’s own panel (Open scene), which shows its own impact.</p>
+              <div className="row gap"><span className="grow" /><Btn onClick={() => setRegen(null)}>Cancel</Btn><Btn kind="primary" onClick={regenerate}>Regenerate picture</Btn></div>
+            </div>
+          )}
+        </Modal>
       )}
     </div>
   );
