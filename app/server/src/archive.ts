@@ -21,6 +21,7 @@ const TABLES: { name: string; where: string }[] = [
   { name: 'versions', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
   { name: 'artifact_deps', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
   { name: 'approval_events', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
+  { name: 'scene_basis', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
   { name: 'assets', where: 'project_id = :p' },
   { name: 'audio_clips', where: 'project_id = :p' },
   { name: 'renders', where: 'project_id = :p' },
