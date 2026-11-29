@@ -19,6 +19,7 @@ import { inspectFraming, suggestTracking } from '../render/camera-framing.ts';
 import type { Camera } from '../render/motion.ts';
 import { buildMotionTimeline } from './motion-timeline.ts';
 import { rigCoverage } from './rig-coverage.ts';
+import { suggestFromPlan } from './plan-motion.ts';
 import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { correctMotion, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
@@ -82,6 +83,14 @@ export class AnimatedSvgStudio {
     let rig:Rig|undefined;
     if(e?.rig){const d=parseArtwork(e.svg);rig=readRig(e.rig,d,e.animation?readMotion(e.animation,d):{duration:e.duration,tracks:[]});}
     return rigCoverage(plan?.joints,rig);
+  }
+  /** What the Animation Direction plan implies for this scene's artwork (fixed rules, no AI). Read-only; applying it is a normal motion edit. */
+  planMotion(id:string,index:number){
+    const k=this.locate(id,index),e=this.get(k);
+    if(!e)throw new EngineError('NOT_FOUND','This scene has no animation yet.');
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    return suggestFromPlan(parseArtwork(e.svg),dir?.scenes?.find(s=>s.scene_id===k.sceneId));
   }
   /** Fingerprints of a scene's saved rig and motion (null when it has no animation), for dependency tracking. Read-only. */
   fingerprints(storyboardId:string,sceneId:string):{rig:string;motion:string}|null{

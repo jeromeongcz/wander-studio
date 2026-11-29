@@ -225,6 +225,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
   const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
   const [framingBusy, setFramingBusy] = useState(false);
+  const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
   const [coverage, setCoverage] = useState<{ planned: number; matched: number; passed: boolean; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[] } | null>(null);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
   const [keyEdit, setKeyEdit] = useState<{revision:string; trackId:string; keyIndex:number; time:string; value:string; ease:string}>();
@@ -791,6 +792,19 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <span className="muted small">Compares the rig's joints, parents, pivots and angle limits with the joints Animation Direction planned for this scene.</span>
               </div>
               {coverage && <ul className="te-findings">{coverage.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>}
+            </div>}
+            {record.artworkApproved && <div className="stack" aria-label="Motion from the plan">
+              <div className="row gap wrap">
+                <Btn small onClick={async () => { try { setPlanMotion(await api.get(`${path}/plan-motion`)); } catch (e) { fail(e); } }}>Suggest motion from the plan</Btn>
+                {planMotion && (!!planMotion.environment || !!planMotion.camera) && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'procedural', ...(planMotion.environment ? { environment: planMotion.environment } : {}), ...(planMotion.camera ? { camera: planMotion.camera } : {}) })}>Apply the suggestion</Btn>}
+                <span className="muted small">Matches the plan's environment motion, wind and depth layers to this artwork's named groups. Fixed rules, no AI; applying makes a new draft revision.</span>
+              </div>
+              {planMotion && <ul className="te-findings">
+                {planMotion.applied.map(t => <li key={'a' + t}><Pill tone="good">will add</Pill><span className="grow">{t}</span></li>)}
+                {planMotion.needs_pivot.map(n => <li key={'p' + n.target}><Pill tone="warn">needs you</Pill><span className="grow">{n.why}</span></li>)}
+                {planMotion.unmatched.map(t => <li key={'u' + t}><Pill tone="neutral">skipped</Pill><span className="grow">{t}</span></li>)}
+                {!planMotion.applied.length && !planMotion.needs_pivot.length && !planMotion.unmatched.length && <li><span className="grow">The plan has nothing for this scene to suggest.</span></li>}
+              </ul>}
             </div>}
             {record.animation && <div className="stack" aria-label="Camera framing">
               <div className="row gap wrap">
