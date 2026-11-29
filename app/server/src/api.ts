@@ -1,6 +1,6 @@
 import { publicProviderConfig } from './redact.ts';
 import Fastify from 'fastify';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { isInside } from './platform.ts';
 import { join, basename, extname } from 'node:path';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
@@ -825,7 +825,15 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const names = new Map(engine.listProjects().map((p) => [p.id, p.name]));
     return engine.listProjects().flatMap((p) => studio.render.listRenders(p.id)).map((r) => ({ ...r, project_name: names.get(r.project_id) ?? null })).sort((a, b) => (a.id < b.id ? 1 : -1));
   });
-  app.post('/renders/:id/qc', async (req) => studio.render.qc((req.params as { id: string }).id));
+  // Quality check as a background job (cancellable, one at a time per render); the result is stored with the render.
+  app.post('/renders/:id/qc', async (req, reply) => {
+    const r = studio.render.getRender((req.params as { id: string }).id);
+    if (!existsSync(join(studio.config.root, r.rel_path))) throw new EngineError('NOT_FOUND', 'The rendered file is missing from disk. Render it again.');
+    const active = studio.engine.db.prepare("SELECT id FROM jobs WHERE kind = 'qc_render' AND state IN ('queued','running') AND params_json LIKE ?").get(`%"renderId":"${r.id}"%`) as { id: string } | undefined;
+    if (active) return reply.status(202).send(studio.jobs.get(active.id));
+    return reply.status(202).send(studio.jobs.enqueue('qc_render', { projectId: r.project_id, params: { renderId: r.id } }));
+  });
+  app.get('/renders/:id/qc', async (req) => ({ report: studio.render.getQc((req.params as { id: string }).id) }));
   app.get('/renders/:id/file', async (req, reply) => {
     const r = studio.render.getRender((req.params as { id: string }).id);
     return reply.type('video/mp4').send(createReadStream(join(studio.config.root, r.rel_path)));

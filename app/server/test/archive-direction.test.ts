@@ -96,3 +96,16 @@ test('an archive made before directions existed is restored without losing appro
   assert.equal(dst.engine.get(p.asset).state, 'approved', 'approved visual stays approved');
   assert.ok(dst.engine.db.prepare('SELECT 1 FROM scene_basis WHERE artifact_id = ?').get(p.asset), 'basis backfilled');
 });
+
+test('a stored quality-check result travels with its render in an archive', async () => {
+  const src = boot();
+  const p = await planned(src);
+  src.engine.db.prepare(`INSERT INTO renders (id, project_id, lang_code, format, variant, rel_path, width, height, fps, duration_seconds, bytes, sha256, has_audio, timeline_hash, created_at) VALUES ('R1',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(p.id, 'en', 'vertical_9x16', 'clean', 'projects/x.mp4', 10, 10, 30, 4, 1, 'x', 1, 'h', new Date().toISOString());
+  src.engine.db.prepare("INSERT INTO render_qc (render_id, report_json, checked_at, job_id) VALUES ('R1', ?, ?, NULL)").run(JSON.stringify({ passed: false, findings: [], metrics: {}, checked_at: 'T' }), '2000-01-01T00:00:00.000Z');
+  const arch = await src.call('POST', `/projects/${p.id}/archive`, {});
+  assert.equal(arch.status, 201, JSON.stringify(arch.json));
+  const dst = boot();
+  assert.equal((await dst.call('POST', '/archive/restore', { path: arch.json.path })).status, 201);
+  assert.equal((dst.engine.db.prepare("SELECT checked_at FROM render_qc WHERE render_id = 'R1'").get() as any).checked_at, '2000-01-01T00:00:00.000Z');
+});

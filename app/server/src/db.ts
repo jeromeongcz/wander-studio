@@ -410,6 +410,14 @@ const MIGRATIONS: string[] = [
     recorded_at TEXT NOT NULL
   );`,
 
+  // The last quality-check result for a finished render (QC-01). Measured from the file; replaced on re-check.
+  `CREATE TABLE render_qc (
+    render_id TEXT PRIMARY KEY REFERENCES renders(id) ON DELETE CASCADE,
+    report_json TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    job_id TEXT
+  );`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

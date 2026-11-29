@@ -168,6 +168,14 @@ export class Studio {
       if (ctx.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled');
     };
     return {
+      qc_render: async (ctx) => {
+        const renderId = String(ctx.params.renderId ?? '');
+        ctx.progress(0.05, 'Measuring the finished video (blank and frozen frames, silence, loudness, size)');
+        const report = await this.render.qc(renderId, ctx.signal);
+        guard(ctx);
+        this.render.saveQc(renderId, report, ctx.job.id);
+        return { passed: report.passed, findings: report.findings.length };
+      },
       render_composition: async (ctx) => {
         await requireHealthy(this.config, { fontsOk: undefined });
         ctx.log(`Rendering ${ctx.params.compositionId}`);

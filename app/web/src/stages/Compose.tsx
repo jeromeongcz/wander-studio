@@ -37,6 +37,7 @@ function Composition({ lang, format }: { lang: string; format: string }) {
   const [t, setT] = useState(0.5);
   const [captions, setCaptions] = useState(true);
   const [popup, setPopup] = useState(false);
+  const [qcTick, setQcTick] = useState(0);
   useEffect(() => {
     if (!popup) return;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setPopup(false); };
@@ -127,7 +128,7 @@ function Composition({ lang, format }: { lang: string; format: string }) {
                           <div className="row gap wrap"><strong>{v === 'captioned' ? 'With captions' : 'Clean (no captions)'}</strong><span className="grow" /><span className="muted small">{fmtSec(r.duration_seconds)} · {fmtBytes(r.bytes)}</span></div>
                           <video controls preload="metadata" src={url(`/renders/${r.id}/file`)} style={{ maxWidth: '100%', maxHeight: 420, background: '#000', borderRadius: 8 }} />
                           <span className="muted small mono">sha256 {r.sha256.slice(0, 16)}…</span>
-                          <RenderQc renderId={r.id} />
+                          <RenderQc renderId={r.id} onDone={() => setQcTick((t) => t + 1)} />
                         </div>
                       );
                     })}
@@ -170,7 +171,7 @@ function Composition({ lang, format }: { lang: string; format: string }) {
         </>
       )}
 
-      <Card title="Final render approval"><ArtifactBar artifact={fin} onChanged={done} /><p className="muted small" style={{ marginBottom: 0 }}>Watch the finished video before approving. Approval is yours alone; only approved renders are included in the export package.</p></Card>
+      <Card title="Final render approval"><QcGate renders={(['captioned', 'clean'] as const).flatMap((v) => { const r = latest(v); return r ? [{ id: r.id as string, variant: v as string }] : []; })} tick={qcTick} /><ArtifactBar artifact={fin} onChanged={done} /><p className="muted small" style={{ marginBottom: 0 }}>Watch the finished video before approving. Approval is yours alone; only approved renders are included in the export package.</p></Card>
     </div>
   );
 }
@@ -290,30 +291,59 @@ function TimelineBuilder({ lang, format, timeline, built, stale, onBuild, onPick
   );
 }
 
-interface QcReport { checked_at: string; passed: boolean; metrics: { loudness_lufs: number | null; true_peak_db: number | null; black: unknown[]; frozen: unknown[]; silent: unknown[]; duration: number | null }; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }[] }
+export interface QcReport { checked_at: string; passed: boolean; metrics: { loudness_lufs: number | null; true_peak_db: number | null }; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }[] }
 
-/** Quality check of the finished video itself (blank or frozen frames, silence, loudness, size and duration). Measured, not guessed. */
-function RenderQc({ renderId }: { renderId: string }) {
+/** One-word verdict of a stored quality check, for the render card and the approval gate. */
+const qcVerdict = (r: QcReport | null) => !r ? { tone: 'neutral' as const, text: 'Not checked' } : !r.passed ? { tone: 'bad' as const, text: `Problems found (${r.findings.filter((f) => f.severity === 'error').length})` } : r.findings.some((f) => f.severity === 'warn') ? { tone: 'warn' as const, text: 'Passed with notes' } : { tone: 'good' as const, text: 'Passed' };
+
+/** Quality check of the finished video itself, run as a background job (cancellable) with the result kept. Measured, not guessed. */
+function RenderQc({ renderId, onDone }: { renderId: string; onDone: () => void }) {
   const { fail } = useToast();
-  const [busy, setBusy] = useState(false);
-  const [r, setR] = useState<QcReport | null>(null);
-  const run = async () => {
-    setBusy(true);
-    try { setR(await api.post<QcReport>(`/renders/${renderId}/qc`)); } catch (e) { fail(e); } finally { setBusy(false); }
-  };
+  const stored = useAsync(() => api.get<{ report: QcReport | null }>(`/renders/${renderId}/qc`), [renderId]);
+  const [job, setJob] = useState<any>(null);
+  const running = job && (job.state === 'queued' || job.state === 'running');
+  useInterval(async () => {
+    const j = await api.get(`/jobs/${job.id}`);
+    setJob(j);
+    if (!['queued', 'running'].includes(j.state)) {
+      if (j.state === 'failed') fail(new Error(j.error?.message ?? 'The quality check failed'));
+      stored.reload();
+      onDone();
+    }
+  }, running ? 700 : null);
+  const start = async () => { try { setJob(await api.post(`/renders/${renderId}/qc`)); } catch (e) { fail(e); } };
+  const r = stored.data?.report ?? null;
+  const v = qcVerdict(r);
   return (
     <div className="stack">
       <div className="row gap wrap">
-        <Btn small onClick={run} disabled={busy}>{busy ? 'Checking the video…' : r ? 'Check again' : 'Run quality check'}</Btn>
-        {r && <Pill tone={r.passed ? (r.findings.length ? 'warn' : 'good') : 'bad'}>{r.passed ? (r.findings.length ? 'Passed with notes' : 'Passed') : 'Problems found'}</Pill>}
-        {r && <span className="muted small">{r.metrics.loudness_lufs !== null ? `${r.metrics.loudness_lufs.toFixed(1)} LUFS` : 'no audio measured'}{r.metrics.true_peak_db !== null ? ` · peak ${r.metrics.true_peak_db.toFixed(1)} dBFS` : ''}</span>}
+        <Btn small onClick={start} disabled={!!running}>{running ? 'Checking the video…' : r ? 'Check again' : 'Run quality check'}</Btn>
+        {running && <Btn small kind="danger" onClick={async () => setJob(await api.post(`/jobs/${job.id}/cancel`))}>Cancel</Btn>}
+        <Pill tone={v.tone}>{v.text}</Pill>
+        {r && <span className="muted small">{r.metrics.loudness_lufs !== null ? `${r.metrics.loudness_lufs.toFixed(1)} LUFS` : 'no audio measured'}{r.metrics.true_peak_db !== null ? ` · peak ${r.metrics.true_peak_db.toFixed(1)} dBFS` : ''} · checked {new Date(r.checked_at).toLocaleString()}</span>}
       </div>
+      {job?.state === 'cancelled' && <p className="muted small" style={{ margin: 0 }}>Cancelled. The previous result, if any, is unchanged.</p>}
       {r && r.findings.length > 0 && (
         <ul className="te-findings">
           {r.findings.map((f) => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}
         </ul>
       )}
       {r && !r.findings.length && <p className="muted small" style={{ margin: 0 }}>No blank or frozen frames, silence, clipping or size problems were found.</p>}
+    </div>
+  );
+}
+
+/** Shown with the final render approval: what the stored quality checks say about each finished video. Informational: approval stays yours. */
+function QcGate({ renders, tick }: { renders: { id: string; variant: string }[]; tick: number }) {
+  const all = useAsync(() => Promise.all(renders.map((r) => api.get<{ report: QcReport | null }>(`/renders/${r.id}/qc`).then((x) => ({ variant: r.variant, report: x.report })))), [renders.map((r) => r.id).join(), tick]);
+  if (!renders.length) return null;
+  const rows = all.data ?? [];
+  const bad = rows.some((x) => x.report && !x.report.passed);
+  const unchecked = rows.some((x) => !x.report);
+  return (
+    <div className={`notice ${bad ? 'bad' : unchecked ? 'warn' : ''}`} role="status">
+      <strong>Quality check:</strong> {rows.map((x) => `${x.variant === 'captioned' ? 'With captions' : 'Clean'}: ${qcVerdict(x.report).text}`).join(' · ')}.{' '}
+      {bad ? 'Review the problems under Finished videos before you approve.' : unchecked ? 'Run the quality check under Finished videos before you approve.' : 'Watch the video yourself too; approval is yours alone.'}
     </div>
   );
 }

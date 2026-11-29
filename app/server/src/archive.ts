@@ -25,6 +25,7 @@ const TABLES: { name: string; where: string }[] = [
   { name: 'assets', where: 'project_id = :p' },
   { name: 'audio_clips', where: 'project_id = :p' },
   { name: 'renders', where: 'project_id = :p' },
+  { name: 'render_qc', where: 'render_id IN (SELECT id FROM renders WHERE project_id = :p)' },
   { name: 'pronunciation_entries', where: 'project_id = :p' },
   { name: 'publishing_kits', where: 'project_id = :p' },
   { name: 'thumbnails', where: 'project_id = :p' },

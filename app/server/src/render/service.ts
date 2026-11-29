@@ -562,6 +562,18 @@ export class RenderService {
     return this.engine.db.prepare(`SELECT * FROM renders WHERE ${where.join(' AND ')} ORDER BY id DESC`).all(...args) as unknown as RenderRow[];
   }
 
+  /** Keep the latest quality-check result with the render it measured. */
+  saveQc(renderId: string, report: QcReport, jobId?: string): void {
+    this.getRender(renderId);
+    this.engine.db.prepare('INSERT OR REPLACE INTO render_qc (render_id, report_json, checked_at, job_id) VALUES (?,?,?,?)').run(renderId, JSON.stringify(report), report.checked_at, jobId ?? null);
+  }
+
+  getQc(renderId: string): QcReport | null {
+    this.getRender(renderId);
+    const row = this.engine.db.prepare('SELECT report_json FROM render_qc WHERE render_id = ?').get(renderId) as { report_json: string } | undefined;
+    return row ? (JSON.parse(row.report_json) as QcReport) : null;
+  }
+
   /** Measure a finished render (QC-01). Reports only what the file actually contains; nothing is stored or changed. */
   async qc(renderId: string, signal?: AbortSignal): Promise<QcReport> {
     const r = this.getRender(renderId);

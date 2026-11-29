@@ -94,7 +94,7 @@ test('real video: a frozen picture and wrong expectations are reported; an unrea
   assert.ok(r.findings.some((x) => x.id === 'unreadable'));
 });
 
-test('POST /renders/:id/qc measures the stored file and refuses a missing one', async () => {
+test('POST /renders/:id/qc runs as a job, stores the result with the render, dedupes, and refuses a missing file', async () => {
   const { Engine } = await import('../src/engine.ts');
   const { openDb } = await import('../src/db.ts');
   const { createProject } = await import('../src/pipeline.ts');
@@ -111,12 +111,26 @@ test('POST /renders/:id/qc measures the stored file and refuses a missing one', 
     row('R1', 'exports/api.mp4');
     row('R2', 'exports/gone.mp4');
     const app = buildApi(engine, { root });
-    const ok = await app.inject({ method: 'POST', url: '/renders/R1/qc' });
-    assert.equal(ok.statusCode, 200, ok.body);
-    assert.equal(ok.json().passed, true);
-    const missing = await app.inject({ method: 'POST', url: '/renders/R2/qc' });
-    assert.equal(missing.statusCode, 404);
+    assert.deepEqual((await app.inject({ method: 'GET', url: '/renders/R1/qc' })).json(), { report: null }, 'nothing is claimed before a check has run');
+    const first = await app.inject({ method: 'POST', url: '/renders/R1/qc' });
+    assert.equal(first.statusCode, 202, first.body);
+    const again = await app.inject({ method: 'POST', url: '/renders/R1/qc' });
+    assert.equal(again.json().id, first.json().id, 'a second request joins the running check instead of starting another');
+    let report: any = null;
+    for (let i = 0; i < 100 && !report; i++) { await new Promise((r) => setTimeout(r, 100)); report = (await app.inject({ method: 'GET', url: '/renders/R1/qc' })).json().report; }
+    assert.ok(report, 'the result was stored');
+    assert.equal(report.passed, true);
+    assert.equal((engine.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.json().id) as { state: string }).state, 'succeeded');
+    assert.equal((await app.inject({ method: 'POST', url: '/renders/R2/qc' })).statusCode, 404);
     assert.equal((await app.inject({ method: 'POST', url: '/renders/nope/qc' })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'GET', url: '/renders/R2/qc' })).json().report, null);
     await app.close();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a cancelled check is reported as cancelled, never as a result', async () => {
+  const f = clip('cancel.mp4', 'testsrc2', 'sine=frequency=300:duration=4');
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(() => qcRender(f, expected(), bins, ac.signal), (e: any) => e.code === 'CANCELLED');
 });
