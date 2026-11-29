@@ -22,6 +22,7 @@ import { buildCorrectionPrompt, parseCorrectionAnswer } from './ai-correction.ts
 import { requireBudget } from '../ai-budget.ts';
 import { rigCoverage } from './rig-coverage.ts';
 import { suggestFromPlan } from './plan-motion.ts';
+import { suggestSecondary } from './secondary.ts';
 import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { correctMotion, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
@@ -126,6 +127,15 @@ export class AnimatedSvgStudio {
     const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
     const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
     return suggestFromPlan(parseArtwork(e.svg),dir?.scenes?.find(s=>s.scene_id===k.sceneId));
+  }
+  /** Follow-through springs for the scene's hair and clothing, from its own artwork and motion (fixed rules). Read-only. */
+  secondaryMotion(id:string,index:number){
+    const k=this.locate(id,index),e=this.get(k);
+    if(!e?.animation)throw new EngineError('NOT_FOUND','This scene has no saved animation to add follow-through to.');
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const drawing=parseArtwork(e.svg);
+    return suggestSecondary(drawing,readMotion(e.animation,drawing),dir?.scenes?.find(s=>s.scene_id===k.sceneId)?.physics?.wind);
   }
   /** Fingerprints of a scene's saved rig and motion (null when it has no animation), for dependency tracking. Read-only. */
   fingerprints(storyboardId:string,sceneId:string):{rig:string;motion:string}|null{

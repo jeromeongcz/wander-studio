@@ -225,6 +225,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
   const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
   const [framingBusy, setFramingBusy] = useState(false);
+  const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
   const [aiFixBusy, setAiFixBusy] = useState(false);
   const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
@@ -822,6 +823,15 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 {planMotion && (!!planMotion.environment || !!planMotion.camera) && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'procedural', ...(planMotion.environment ? { environment: planMotion.environment } : {}), ...(planMotion.camera ? { camera: planMotion.camera } : {}) })}>Apply the suggestion</Btn>}
                 <span className="muted small">Matches the plan's environment motion, wind and depth layers to this artwork's named groups. Fixed rules, no AI; applying makes a new draft revision.</span>
               </div>
+              <div className="row gap wrap">
+                <Btn small onClick={async () => { try { setSecondary(await api.get(`${path}/secondary-motion`)); } catch (e) { fail(e); } }}>Suggest hair and cloth follow-through</Btn>
+                {secondary && secondary.physics.length > 0 && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'physics', physics: secondary.physics })}>Apply follow-through</Btn>}
+              </div>
+              {secondary && <ul className="te-findings">
+                {secondary.applied.map(t => <li key={'s' + t}><Pill tone="good">will add</Pill><span className="grow">{t}</span></li>)}
+                {secondary.skipped.map(t => <li key={'k' + t}><Pill tone="neutral">skipped</Pill><span className="grow">{t}</span></li>)}
+                {!secondary.applied.length && !secondary.skipped.length && <li><span className="grow">No hair or cloth parts were found by name (hair, cape, scarf, skirt, tail...).</span></li>}
+              </ul>}
               {planMotion && <ul className="te-findings">
                 {planMotion.applied.map(t => <li key={'a' + t}><Pill tone="good">will add</Pill><span className="grow">{t}</span></li>)}
                 {planMotion.needs_pivot.map(n => <li key={'p' + n.target}><Pill tone="warn">needs you</Pill><span className="grow">{n.why}</span></li>)}
