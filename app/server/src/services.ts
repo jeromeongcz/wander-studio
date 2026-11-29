@@ -1,3 +1,5 @@
+import { requireJobResources } from './job-resources.ts';
+import { createHash } from 'node:crypto';
 import { redact } from './redact.ts';
 import { AnimatedSvgStudio } from './animation/service.ts';
 import { Engine, EngineError, canonical } from './engine.ts';
@@ -111,10 +113,28 @@ export class Studio {
     this.cache = new CacheService(this.config);
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => redact(value, [this.config.openaiCompatible?.apiKey ?? '', this.config.openrouter?.apiKey ?? '']));
+    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+  }
+
+  /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */
+  pinAI() {
+    const provider = this.llm.active();
+    if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
+    const model = this.config.selectedLLMModel ?? null;
+    const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
+    return { provider: provider.id, model, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+  }
+
+  resolvePinnedAI(snapshot: unknown) {
+    if (!snapshot || canonical(snapshot) !== canonical(this.pinAI())) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
+    return { provider: this.llm.active()!, model: this.config.selectedLLMModel ?? undefined };
+  }
+
+  diagnostic(value: unknown) {
+    return redact(value, [this.config.openaiCompatible?.apiKey ?? '', this.config.openrouter?.apiKey ?? '']);
   }
 
   estimateScript(sc: ScriptContent): number {

@@ -16,7 +16,10 @@ interface JobSummary {
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   created_at: string;
-  error: { message: string } | null;
+  error: { message: string; recovery?: string } | null;
+  waiting_for_exit?: boolean;
+  superseded_by?: string | null;
+  checkpoints?: {stage:string;state:string}[];
 }
 
 /** A small catalogue of popular Ollama models to pick from when downloading. Sizes are approximate. */
@@ -337,13 +340,13 @@ export function SettingsPage() {
     }
   };
 
-  const selectable = (jobs.data ?? []).filter((j) => j.state !== 'queued' && j.state !== 'running');
+  const selectable = (jobs.data ?? []).filter((j) => j.state !== 'queued' && j.state !== 'running' && !j.waiting_for_exit);
   const allSel = selectable.length > 0 && selectable.every((j) => sel.includes(j.id));
   const toggleAll = () => setSel(allSel ? [] : selectable.map((j) => j.id));
   const toggle = (id: string) => setSel(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]);
   const deleteSelected = async () => {
     if (!sel.length) return;
-    if (!confirm(`Delete ${sel.length} job${sel.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
+    if (!confirm(`Delete ${sel.length} job${sel.length === 1 ? '' : 's'}? Their saved recovery stages will also be removed. This cannot be undone.`)) return;
     for (const id of sel) await api.del(`/jobs/${id}`);
     setSel([]);
     jobs.reload();
@@ -937,7 +940,7 @@ export function SettingsPage() {
                     <Card key={j.id} title="" className="card-padded">
                       <div className="row gap wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
                         <div className="row gap wrap" style={{ gap: 12, alignItems: 'center' }}>
-                          <input type="checkbox" checked={sel.includes(j.id)} onChange={() => toggle(j.id)} />
+                          <input type="checkbox" checked={sel.includes(j.id)} disabled={j.state === 'queued' || j.state === 'running' || j.waiting_for_exit} onChange={() => toggle(j.id)} />
                           <strong>{j.kind.replace(/_/g, ' ')}</strong>
                           <span className="muted small">{j.id.slice(0, 12)}…</span>
                           <Pill tone={j.state === 'succeeded' ? 'good' : j.state === 'failed' ? 'bad' : j.state === 'running' ? 'warn' : 'neutral'}>{j.state}</Pill>
@@ -946,6 +949,22 @@ export function SettingsPage() {
                           ) : <span className="muted small">Date unavailable</span>}
                         </div>
                         {j.state === 'failed' && j.error?.message && <span className="muted small">{j.error.message}</span>}
+                        {j.waiting_for_exit && <p className="notice warn">Waiting for the active operation to exit. The next heavy job will wait.</p>}
+                        {j.error?.recovery && <p className="muted small">{j.error.recovery}</p>}
+                        <div className="row gap wrap">
+                          {(j.state === 'queued' || j.state === 'running') && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/cancel`); jobs.reload(); }}>Cancel</Btn>}
+                          {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>Resume saved stages</Btn>}
+                          {j.kind === 'animated_svg_generate' && ['failed', 'cancelled'].includes(j.state) && <span className="hint">Resume from this scene in Storyboard to confirm the provider and references.</span>}
+                        </div>
+                        {!!j.checkpoints?.length && <details><summary>{j.checkpoints.filter((s: any) => s.state === 'complete').length} saved stage(s)</summary>
+                          {j.checkpoints.map((s: any) => <div key={s.stage} className="row gap wrap"><code>{s.stage}</code><span>{s.state}</span>
+                            {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => {
+                              if (!confirm('Repair this stage and all following stages? Earlier saved stages will be kept.')) return;
+                              await api.post(`/jobs/${j.id}/retry`, {fromStage:s.stage}); jobs.reload();
+                            }}>Repair from here</Btn>}
+                          </div>)}
+                        </details>}
+
                       </div>
                     </Card>
                   );

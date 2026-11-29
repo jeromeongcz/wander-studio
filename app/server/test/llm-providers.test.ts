@@ -196,6 +196,7 @@ test('ollama: generateText surfaces HTTP errors and empty answers', async () => 
 test('openai-compatible: health check and generateText', async () => {
   const calls: unknown[] = [];
   const fetch = fakeFetch({
+    '/models': (req) => { calls.push(req); return Response.json({ data: [] }); },
     '/chat/completions': (req) => { calls.push(req); return new Response(JSON.stringify({ choices: [{ message: { content: 'The answer' } }] })); },
   });
   const p = openAICompatibleProvider({ baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', model: 'qwen-max', fetchFn: fetch });
@@ -286,4 +287,21 @@ test('API: GET /llm/providers/:id/health 404s on unknown provider', async () => 
   const { call } = bootApi({ providers: [{ id: 'claude', name: 'claude' }] });
   const r = await call('GET', '/llm/providers/nope/health');
   assert.equal(r.status, 404);
+});
+
+
+test('cancelled compatible generation never sends a follow-up provider request', async () => {
+  const controller = new AbortController();
+  const requests: string[] = [];
+  const provider = openAICompatibleProvider({
+    baseUrl: 'https://example.test/v1', model: 'fixture',
+    fetchFn: async (url, init) => {
+      requests.push(String(url));
+      controller.abort();
+      init?.signal?.throwIfAborted();
+      return Response.json({});
+    },
+  });
+  await assert.rejects(provider.generateText({ prompt: 'Title', signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(requests, ['https://example.test/v1/chat/completions']);
 });

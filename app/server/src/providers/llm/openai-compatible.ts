@@ -61,16 +61,14 @@ export function openAICompatibleProvider(opts: OpenAICompatibleOptions): TextLLM
     const start = Date.now();
     try {
       const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-      const res = await f(chatUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}) },
-        body: JSON.stringify({
-          model: opts.model,
-          messages: [{ role: 'user', content: 'ping' }],
-          max_tokens: 1,
-          stream: false,
-        }),
+      const res = await f(`${base}/models`, {
+        headers: opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : undefined,
+        signal: AbortSignal.timeout(10_000),
       });
+      void res.body?.cancel().catch(() => {});
+      if (res.status === 404 || res.status === 405) {
+        return { ok: true, detail: 'Endpoint reachable. Model listing is unavailable, and generation has not been verified.', latencyMs: Date.now() - start, checkedAt: new Date().toISOString() };
+      }
       if (!res.ok) {
         return { ok: false, detail: `Endpoint returned HTTP ${res.status}`, latencyMs: Date.now() - start, lastError: `HTTP ${res.status}`, checkedAt: new Date().toISOString() };
       }
@@ -89,6 +87,7 @@ export function openAICompatibleProvider(opts: OpenAICompatibleOptions): TextLLM
       return health();
     },
     async generateText({ prompt, model, temperature, signal, onChunk }) {
+      signal?.throwIfAborted();
       const usedModel = model ?? opts.model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'No model configured for OpenAI-compatible provider');
       const start = Date.now();
@@ -118,8 +117,8 @@ export function openAICompatibleProvider(opts: OpenAICompatibleOptions): TextLLM
         return content;
       } catch (e) {
         if (e instanceof LLMProviderError) throw e;
-        const h = await health();
-        throw new LLMProviderError('PROVIDER_ERROR', `${h.detail}. ${(e as Error).message}`);
+        signal?.throwIfAborted();
+        throw new LLMProviderError('PROVIDER_ERROR', (e as Error).message);
       }
     },
   };

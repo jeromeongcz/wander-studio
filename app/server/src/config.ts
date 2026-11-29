@@ -33,6 +33,8 @@ export interface AppConfig {
   selectedLLMModel?: string | null;
   /** Directories scanned for caption fonts (TTF/OTF). */
   fontDirs?: string[];
+  /** Admission limits for the serial CPU-compatible job queue. */
+  jobResources?: { minFreeDiskBytes?: number; minFreeMemoryBytes?: number; stallTimeoutMs?: number };
   maxImportBytes: number;
   maxRemoteBytes: number;
   /** End-to-end stock download deadline, including redirects and response streaming. */
@@ -44,5 +46,5 @@ export function defaultRoot(): string {
 }
 
 export function resolveConfig(c: Partial<AppConfig> = {}): AppConfig {
-  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000 };
+  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000 };
 }

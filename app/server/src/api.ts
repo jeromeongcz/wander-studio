@@ -1,4 +1,4 @@
-import { redact, publicProviderConfig } from './redact.ts';
+import { publicProviderConfig } from './redact.ts';
 import Fastify from 'fastify';
 import { createReadStream } from 'node:fs';
 import { isInside } from './platform.ts';
@@ -17,7 +17,7 @@ import { ollamaProvider } from './providers/llm/ollama.ts';
 import { startOllama, stopOllama, ollamaProcessRunning, ollamaProcPid, isOllamaInstalled, installOllama, resolveOllamaBin } from './providers/llm/ollama-process.ts';
 import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
-import { readLLMSettings, writeLLMSettings } from './llm-settings.ts';
+import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { addFormat, addLanguage, createProject, removeFormat, removeLanguage } from './pipeline.ts';
 import { estimate, isPreset, PRESETS } from './studios/estimator.ts';
@@ -47,6 +47,9 @@ const STATUS: Record<string, number> = {
   RENDER_VERIFY: 500,
   DUPLICATE_PROJECT: 409,
   PREFLIGHT: 503,
+  RESOURCE_LIMIT: 503,
+  STALE_CHECKPOINT: 409,
+  CHECKPOINT_INVALID: 409,
   CANCELLED: 409,
   BUSY: 409,
   BATCH_PARTIAL: 500,
@@ -92,9 +95,12 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: 512 * 1024 * 1024 }, (_req, body, done) => done(null, body));
 
-  app.addHook('onSend', async (_req, reply, payload) => {
-    if (typeof payload !== 'string' || !String(reply.getHeader('content-type') ?? '').includes('application/json')) return payload;
-    return JSON.stringify(redact(JSON.parse(payload), [config.openaiCompatible?.apiKey ?? '', config.openrouter?.apiKey ?? '']));
+  // Scrub only diagnostic/configuration responses. Authored text and revision JSON must round-trip exactly.
+  app.addHook('preSerialization', async (req, reply, payload) => {
+    const route = req.routeOptions.url ?? '';
+    if (reply.statusCode >= 400 || route === '/preflight' || route === '/providers/:id/health' ||
+        route.startsWith('/llm/') || route === '/research/status') return studio.diagnostic(payload);
+    return payload;
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -169,6 +175,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.get('/studio/research', async () => studio.research.list(null));
   app.post('/studio/research/prompt', async (req) => ({ prompt: studio.research.prompt(null, { count: body(req).count, focus: body(req).focus, notes: body(req).notes, category: body(req).category }) }));
   app.post('/studio/research/batches', async (req, reply) => reply.status(202).send(studio.research.startStudioBatch({ count: body(req).count, focus: body(req).focus, notes: body(req).notes, category: body(req).category })));
+  app.post('/studio/research/batches/:id/resume', async (req, reply) =>
+    reply.status(202).send(studio.research.resumeStudioBatch((req.params as { id: string }).id)));
   app.post('/studio/research/batches/:id/cancel', async (req) => studio.research.cancelStudioBatch((req.params as { id: string }).id));
   app.post('/studio/research/import', async (req, reply) => reply.status(201).send(await studio.research.importText(null, body(req).text, { focus: body(req).focus, category: body(req).category })));
   app.post('/topic-ideas/:id/approve', async (req) => studio.research.approveIdea((req.params as { id: string }).id));
@@ -456,13 +464,13 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     if (typeof b.model !== 'string' || !b.model.trim()) throw new EngineError('VALIDATION', 'model is required');
     const model = b.model.trim();
     reply.raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-    const send = (obj: unknown) => reply.raw.write(`data: ${JSON.stringify(obj)}\n\n`);
+    const send = (obj: unknown) => reply.raw.write(`data: ${JSON.stringify(studio.diagnostic(obj))}\n\n`);
     send({ type: 'progress', status: `pulling ${model}`, percent: 0 });
     try {
       await p.pullModel({ model, onProgress: (pr) => send({ type: 'progress', ...pr }) });
       send({ type: 'done', model });
     } catch (e) {
-      send({ type: 'error', message: redact((e as Error).message, [config.openaiCompatible?.apiKey ?? '', config.openrouter?.apiKey ?? '']) });
+      send({ type: 'error', message: (e as Error).message });
     }
     reply.raw.end();
   });
@@ -554,11 +562,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
         return v as Record<string, any>;
       };
       const endpoint = (v: unknown): string => {
-        if (typeof v !== 'string') throw new EngineError('VALIDATION', 'Endpoint must be a web address');
-        let u: URL;
-        try { u = new URL(v); } catch { throw new EngineError('VALIDATION', 'Invalid endpoint URL'); }
-        if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw new EngineError('VALIDATION', 'Endpoint must use HTTP or HTTPS without embedded credentials');
-        // Local AI servers are explicitly user-configured and may use loopback/private addresses.
+        if (!isProviderEndpoint(v)) throw new EngineError('VALIDATION', 'Use an HTTP or HTTPS endpoint without credentials, query, or fragment');
         return v.trim();
       };
       if (b.ollamaHost !== undefined) settings.ollamaHost = endpoint(b.ollamaHost);
@@ -849,7 +853,11 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
-  app.post('/jobs/:id/retry', async (req, reply) => reply.status(202).send(studio.jobs.retry((req.params as { id: string }).id)));
+  app.get('/jobs/:id/checkpoints', async (req) => studio.jobs.get((req.params as { id: string }).id).checkpoints);
+  app.post('/jobs/:id/retry', async (req, reply) => {
+    if (body(req).fromStage !== undefined && typeof body(req).fromStage !== 'string') throw new EngineError('VALIDATION', 'fromStage must be a saved stage name');
+    return reply.status(202).send(studio.jobs.retry((req.params as { id: string }).id, {fromStage:body(req).fromStage}));
+  });
   app.delete('/jobs/:id', async (req) => studio.jobs.delete((req.params as { id: string }).id));
   app.get('/cache', async () => studio.cache.stats());
   app.post('/cache/prune', async (req) => {

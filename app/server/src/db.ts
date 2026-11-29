@@ -356,6 +356,48 @@ const MIGRATIONS: string[] = [
   `,
   // v13: approved vector assets may carry the joints for the saved character group.
   `ALTER TABLE animated_svg_library ADD COLUMN rig_json TEXT;`,
+  // v14: durable stage outputs, inherited only by explicit, input-matched retries.
+  `CREATE TABLE job_checkpoints (
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    input_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('running','complete','failed')),
+    output_json TEXT,
+    output_hash TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_json TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(job_id, stage)
+  );
+  CREATE INDEX idx_checkpoints_job_order ON job_checkpoints(job_id, ordinal);`,
+  // v15: keep retry lineage even when a later attempt's history is deleted.
+  `ALTER TABLE jobs ADD COLUMN superseded_by TEXT;
+  UPDATE jobs SET superseded_by = (
+    SELECT retry.id FROM jobs AS retry WHERE retry.retry_of = jobs.id ORDER BY retry.id DESC LIMIT 1
+  ) WHERE EXISTS (SELECT 1 FROM jobs AS retry WHERE retry.retry_of = jobs.id);`,
+  // v16: opt-in replay for standalone research. Older batches have no provider pin.
+  `ALTER TABLE topic_batches ADD COLUMN provider_pin TEXT;
+  CREATE TABLE studio_batch_attempts (
+    batch_id TEXT NOT NULL REFERENCES topic_batches(id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL, state TEXT NOT NULL, message TEXT, rejected_json TEXT, finished_at TEXT,
+    PRIMARY KEY(batch_id, attempt)
+  );
+  CREATE TABLE studio_checkpoints (
+    batch_id TEXT NOT NULL REFERENCES topic_batches(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    input_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('running','complete','failed')),
+    output_json TEXT,
+    output_hash TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_json TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(batch_id, stage)
+  );
+  CREATE INDEX idx_studio_checkpoint_order ON studio_checkpoints(batch_id, ordinal);`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

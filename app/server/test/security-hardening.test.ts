@@ -143,3 +143,77 @@ test('saved compatible provider keys stay bound to their original origin', async
     assert.equal((await update('https://second.example.test/v1', 'replacement-fixture-key')).json().openaiCompatible.hasApiKey, true);
   } finally { await app.close(); db.close(); }
 });
+
+test('running progress is already safe in SQLite before the terminal status replaces it', async () => {
+  const { JobRunner } = await import('../src/jobs.ts');
+  const db = openDb();
+  const engine = new Engine(db);
+  let stored: unknown;
+  const runner = new JobRunner(engine, { sample: async (ctx) => {
+    ctx.progress(0.25, 'Sampling fixture-key');
+    stored = db.prepare('SELECT message FROM jobs WHERE id = ?').get(ctx.job.id)?.message;
+  } }, (value) => redact(value, ['fixture-key']));
+  try {
+    runner.enqueue('sample', { projectId: engine.createProject('Sample', ['en']) });
+    await runner.idle();
+    assert.equal(stored, 'Sampling [REDACTED]');
+  } finally { db.close(); }
+});
+
+test('invalid persisted field types and endpoints preserve the original file until repaired', async () => {
+  const file = join(root, 'data', 'llm-settings.json');
+  const saved = await readFile(file, 'utf8');
+  try {
+    for (const value of [{ activeProvider: {} }, { defaultToFreeFirst: 'false' },
+      { openrouter: { model: 4 } }, { openaiCompatible: { baseUrl: 'fixture', model: '' } },
+      { videoModels: { research: [] } }, { ollamaHost: false }, { unexpected: true }]) {
+      const before = JSON.stringify(value);
+      await writeFile(file, before);
+      await assert.rejects(readLLMSettings(), /restore or repair/);
+      await assert.rejects(writeLLMSettings({ selectedModel: 'fixture' }), /restore or repair/);
+      assert.equal(await readFile(file, 'utf8'), before);
+    }
+  } finally { await writeFile(file, saved); }
+  assert.deepEqual(await readLLMSettings(), JSON.parse(saved));
+});
+
+test('project content round-trips verbatim while provider diagnostics omit credentials', async () => {
+  const db = openDb();
+  const registry = new LLMProviderRegistry();
+  const fixture = 'paper-lantern';
+  registry.register({ id: 'fixture', kind: 'claude', name: 'Fixture',
+    terms: { freeTier: '', requiresKey: false, commercialUse: '', privacy: '' },
+    async healthCheck() { return { ok: false, detail: fixture }; },
+    async generateText() { return ''; } });
+  const app = buildApi(new Engine(db), { root, openrouter: { apiKey: fixture, model: '' } }, registry);
+  try {
+    const name = 'Bearer of the paper-lantern';
+    const created = await app.inject({ method: 'POST', url: '/api/projects', payload: { name } });
+    assert.equal(created.statusCode, 201);
+    const project = await app.inject({ url: '/api/projects/' + created.json().id });
+    assert.equal(project.json().name, name);
+    const health = await app.inject({ method: 'POST', url: '/api/llm/providers/fixture/health' });
+    assert.equal(health.statusCode, 200);
+    assert.equal(health.json().detail, '[REDACTED]');
+  } finally { await app.close(); db.close(); }
+});
+
+test('special-purpose prefixes are classified locally and ambiguous DNS answers fail closed', async () => {
+  for (const address of ['192.0.2.23', '198.51.100.8', '203.0.113.9', '2001:0db8::7', '3fff:ffe::4']) {
+    assert.equal(isPrivateHost(address), true, address);
+  }
+  await assert.rejects(resolvePublicAddress('fixture.invalid', async () => [{ address: 'not-an-address', family: 4 }]));
+  await assert.rejects(resolvePublicAddress('fixture.invalid', async () => [{ address: '93.184.216.34', family: 6 }]));
+});
+
+test('citation redirects reapply address policy with a synthetic transport', async () => {
+  const { checkLinks } = await import('../src/research/links.ts');
+  const source = 'https://fixture.invalid/citation';
+  const calls: string[] = [];
+  const results = await checkLinks([source], async (url) => {
+    calls.push(String(url));
+    return Response.redirect('https://192.0.2.21/fixture');
+  });
+  assert.deepEqual(calls, [source]);
+  assert.equal(results.get(source)?.status, 'dead');
+});

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, lstat, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { EngineError } from '../engine.ts';
+import { EngineError, canonical } from '../engine.ts';
 import type { JobCtx } from '../jobs.ts';
 import { sha256File } from '../media.ts';
 import type { TextLLMProvider } from '../providers/llm/types.ts';
@@ -250,6 +250,7 @@ export class AnimatedSvgStudio {
       if((analyzeVision||reviewVision)&&typeof provider.generateVision!=='function')return bad('This provider has no image-capable adapter. Use the reference notes or select a supported vision model.');
       if((analyzeVision||reviewVision)&&b.expectedProvider!==provider.id)return bad('Confirm image use for the currently selected provider.');
       const brief=str(b.brief,5000),referenceNotes=str(b.referenceNotes,3000);
+      if(b.fromStage!==undefined&&(typeof b.fromStage!=='string'||typeof b.resumeJobId!=='string'))return bad('Stage repair requires a saved stage name and failed job.');
       const referenceBatch=randomUUID();
       if(this.referenceBatches.size>=12)throw new EngineError('BUSY','Generation queue is full.');
       if((operation==='motion'||operation==='refine-motion')&&(reuseLayer||libraryReuse||images.length))return bad('Motion-only generation cannot replace artwork or analyze new image references.');
@@ -265,9 +266,20 @@ export class AnimatedSvgStudio {
       };
       const dialogueCues=readTimedMouthCues(b.dialogueCues,Math.min(60,Math.max(0.1,k.scene.target_duration??5)));
       if(dialogueCues?.length&&(operation!=='motion'||!settings.dialogue))return bad('Enable dialogue and request motion before supplying timed mouth cues.');
+      const params={id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch,
+        resumeFingerprint:createHash('sha256').update(canonical({provider:this.s.pinAI(),model,settings,storyboardVersion:k.a.current_version_id,scene:k.scene,revision:e?.revision,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,images:images.map(ref=>({label:ref.label,mime:ref.mime,hash:createHash('sha256').update(ref.bytes).digest('hex')}))})).digest('hex')};
+      let retryOf:string|undefined;
+      if(b.resumeJobId!==undefined){
+        if(typeof b.resumeJobId!=='string')return bad('Choose a failed generation job to resume.');
+        const source=this.s.jobs.get(b.resumeJobId);
+        if(source.project_id!==k.project.id||source.artifact_id!==id||source.kind!==kind||source.params.sceneId!==k.sceneId||source.params.resumeFingerprint!==params.resumeFingerprint)
+          throw new EngineError('STALE_CHECKPOINT','The scene, provider, settings or reference inputs changed. Restore them or start a new confirmed job.');
+        retryOf=source.id;
+      }
       this.referenceBatches.set(referenceBatch,{provider,model,images,settings});
       setTimeout(()=>this.referenceBatches.delete(referenceBatch),60*60*1000).unref();
-      return {job:this.s.jobs.enqueue(kind,{projectId:k.project.id,artifactId:id,params:{id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch}})};
+      try{return {job:this.s.jobs.enqueue(kind,{projectId:k.project.id,artifactId:id,params,retryOf,fromStage:typeof b.fromStage==='string'?b.fromStage:undefined})};}
+      catch(error){this.referenceBatches.delete(referenceBatch);throw error;}
     }
     if(e)this.current(k,e);
     if(e?.state==='attached')return bad('Save a new draft to render a replacement for an attached clip.');
@@ -398,6 +410,7 @@ export class AnimatedSvgStudio {
     const stageDefaults=artOnly&&settings.strategy==='multi-pass'?{artDirection:true,renderedReview:settings.visualReview,targetedCorrections:true}:{};
     const reusable=settings.reuseApproved?this.list(k.a.id).filter((v,i)=>i!==k.index&&v&&v.state!=='draft').slice(0,6):[];
     const vision = provider.generateVision?.bind(provider);
+    let visionIndex=0;
     const reuse=reusable.map(x=>({id:x!.revision,version:x!.revision,kind:'background',notes:'Approved scene layers: '+x!.layers.join(', '),layers:undefined as {target:string;svg:string}[]|undefined}));
     const characterRigs:ReturnType<typeof extractCharacter>['rig'][]=[];
     if(p.reuseLayer){
@@ -417,14 +430,15 @@ export class AnimatedSvgStudio {
     const motionOperation=operation==='motion'||operation==='refine-motion';
     const prompts:CapturedPrompts=motionOperation?{baseArtwork:e?.prompts?.baseArtwork}:{};
     const opts:GenerateAnimatedSceneOptions={
+      checkpoint:(stage,input,operation)=>ctx.checkpoint(stage,input,operation),
       provider,model,settings:{...settings,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
       baseArtworkPrompt:additionalArt?baseArtworkPrompt+'\nAdditional scene artwork direction: '+additionalArt:baseArtworkPrompt,
       dialogueCues:p.dialogueCues,
       scene:{id:k.sceneId,visualDescription:[k.scene.visual_description,p.brief].filter(Boolean).join('\n'),duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),width:k.size.w,height:k.size.h,context:k.scene.animation_plan?JSON.stringify(k.scene.animation_plan):undefined},
       referenceNotes:p.referenceNotes,
       reuse,images,
-      ...(vision&&(p.analyzeVision||p.vision)?{analyzeReferences:({images:refs,prompt,signal})=>vision({model,prompt,images:refs.map(x=>x.bytes),signal})}:{}),
-      ...(vision&&(p.reviewVision||p.vision)?{visionReview:({image,prompt,signal})=>vision({model,prompt,images:[image],signal})}:{}),
+      ...(vision&&(p.analyzeVision||p.vision)?{analyzeReferences:({images:refs,prompt,signal})=>ctx.checkpoint('vision:references',{model:model??null,prompt,images:refs.map(x=>createHash('sha256').update(x.bytes).digest('hex'))},async()=>{const output=await vision({model,prompt,images:refs.map(x=>x.bytes),signal});signal?.throwIfAborted();return output;})}:{}),
+      ...(vision&&(p.reviewVision||p.vision)?{visionReview:({image,prompt,signal})=>ctx.checkpoint(`vision:review:${++visionIndex}`,{model:model??null,prompt,image:createHash('sha256').update(image).digest('hex')},async()=>{const output=await vision({model,prompt,images:[image],signal});signal?.throwIfAborted();return output;})}:{}),
       ...(operation==='motion'&&e?{motionOnly:{svg:e.svg,scene:e.scene,rig:e.rig}}:{}),
       ...(operation==='refine-motion'&&e?{refineMotion:{svg:e.svg,animation:e.animation,rig:e.rig,scene:e.scene,targetLayerIds:p.targetLayerIds,notes:p.brief}}:{}),
       ...(!motionOperation&&e&&p.targetLayerIds?{refine:{svg:e.svg,animation:e.animation,rig:e.rig,scene:e.scene,targetLayerIds:p.targetLayerIds,notes:p.brief}}:{}),

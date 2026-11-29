@@ -147,6 +147,7 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
       }
     },
     async generateText({ prompt, model, temperature, signal, onChunk }) {
+      signal?.throwIfAborted();
       const usedModel = model ?? opts.model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'No model configured for OpenRouter');
       const start = Date.now();
@@ -176,8 +177,8 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
         return content;
       } catch (e) {
         if (e instanceof LLMProviderError) throw e;
-        const h = await health();
-        throw new LLMProviderError('PROVIDER_ERROR', `${h.detail}. ${(e as Error).message}`);
+        signal?.throwIfAborted();
+        throw new LLMProviderError('PROVIDER_ERROR', (e as Error).message);
       }
     },
   };

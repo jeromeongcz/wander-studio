@@ -9,7 +9,7 @@ import { renderAsync } from '@resvg/resvg-js';
 import { SaxesParser } from 'saxes';
 import { join } from 'node:path';
 import { EngineError } from '../engine.ts';
-import { ffmpegBinary, run } from '../media.ts';
+import { ffmpegBinary, run, sha256File } from '../media.ts';
 import { rasterCommands } from '../platform.ts';
 import type { Studio } from '../services.ts';
 import type { JobCtx } from '../jobs.ts';
@@ -211,17 +211,15 @@ export class SketchArtist {
     if (protectedOnes.length && !o.reopen) throw new EngineError('PROTECTED', `Scene ${protectedOnes[0] + 1} is approved; pass reopen to replace its picture`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'sketch_scenes' AND state IN ('queued','running')").get(a.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'Scenes are already being drawn. Wait for that to finish or cancel it.');
-    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
+    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI(), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
     return { job, scenes: picked.length };
   }
 
   async run(ctx: JobCtx) {
     const { storyboardId, sceneIds, reopen, captionSpace } = ctx.params as { storyboardId: string; sceneIds: string[]; reopen?: boolean; captionSpace?: boolean };
-    const active = this.s.llm.active();
-    if (!active) throw bad('No AI provider selected. Choose one in Settings → AI Provider before drawing scenes.');
+    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai);
     ctx.progress(0, 'Checking local SVG-to-PNG support before drawing.');
     await verifySketchRenderer(this.s.config.root, ffmpegBinary(this.s.config.ffprobePath), ctx.signal);
-    const model = this.s.config.selectedLLMModel ?? undefined;
     const st = await active.healthCheck();
     if (!st.ok) throw bad(`${st.detail}. Select a working AI provider in Settings → AI Provider.`);
     let drawn = 0;
@@ -233,10 +231,19 @@ export class SketchArtist {
       if (index < 0) continue; // removed while we were working
       ctx.progress(n / sceneIds.length, `Drawing scene ${index + 1} (${n + 1} of ${sceneIds.length}). Finished pictures are kept if you cancel.`);
       try {
-        await this.draw(a.project_id, content!, index, { reopen, captionSpace, signal: ctx.signal }, active, model);
+        const existing = this.list(storyboardId)[index];
+        const attached = this.s.jobs.checkpoints.list(ctx.job.id).some((cp) => cp.stage === `sketch:${sceneId}:attached` && cp.state === 'complete');
+        if (attached && existing?.asset_id) {
+          const asset = this.s.assets.get(existing.asset_id);
+          const intact = await sha256File(this.s.assets.absPath(asset)).then(hash => hash === asset.sha256, () => false);
+          if (!intact) throw new EngineError('CHECKPOINT_INVALID', 'A completed scene picture is missing or corrupt. Restore the saved asset before resuming.');
+          drawn++; ctx.log(`Scene ${index + 1}: retained completed picture`); continue;
+        }
+        await this.draw(a.project_id, content!, index, { reopen, captionSpace, signal: ctx.signal }, active, model, ctx);
+        await ctx.checkpoint(`sketch:${sceneId}:attached`, { sceneId }, async () => ({ assetId: this.list(storyboardId)[index]?.asset_id }));
         drawn++;
       } catch (e) {
-        if ((e as EngineError).code === 'CANCELLED') throw e;
+        if (['CANCELLED','CHECKPOINT_INVALID','STALE_CHECKPOINT'].includes((e as EngineError).code)) throw e;
         failed.push(`Scene ${index + 1}: ${(e as Error).message}`);
         ctx.log(failed[failed.length - 1], 'warn');
       }
@@ -285,7 +292,7 @@ export class SketchArtist {
   }
 
   /** Rasterize a checked drawing and make it the scene's picture. Shared by model drawing and pasted SVG. */
-  private async attach(projectId: string, sb: StoryboardContent, index: number, svg: string, o: { reopen?: boolean; captionSpace?: boolean }, provider: string) {
+  private async attach(projectId: string, sb: StoryboardContent, index: number, svg: string, o: { reopen?: boolean; captionSpace?: boolean; signal?: AbortSignal }, provider: string) {
     const project = this.s.engine.getProject(projectId);
     const format = (project.settings.formats as string[] | undefined)?.[0] ?? 'vertical_9x16';
     const size = FRAME[format] ?? FRAME.vertical_9x16;
@@ -297,7 +304,8 @@ export class SketchArtist {
       const src = join(dir, 'frame.svg');
       const png = join(dir, 'frame.png');
       await writeFile(src, svg);
-      await rasterize(src, png, ffmpegBinary(this.s.config.ffprobePath));
+      await rasterize(src, png, ffmpegBinary(this.s.config.ffprobePath), { signal: o.signal });
+      o.signal?.throwIfAborted();
       const asset = await this.s.assets.importLocal(projectId, png, {
         type: 'illustration',
         name: `Sketch: scene ${index + 1}`,
@@ -307,6 +315,7 @@ export class SketchArtist {
         tags: ['storyboard-sketch'],
         params: { scene_id: scene.scene_id, prompt_version: 2, caption_space: captionSpace },
       });
+      if (o.signal?.aborted) { await this.s.assets.remove(asset.id); o.signal.throwIfAborted(); }
       // Retain the already checked source. The input prompt, validation, PNG render and linkage are unchanged.
       this.s.engine.db.prepare('INSERT INTO storyboard_svg_sources(asset_id,svg,source_hash) VALUES (?,?,?)')
         .run(asset.id, svg, createHash('sha256').update(svg).digest('hex'));
@@ -318,14 +327,15 @@ export class SketchArtist {
     }
   }
 
-  private async draw(projectId: string, sb: StoryboardContent, index: number, o: { reopen?: boolean; captionSpace?: boolean; signal?: AbortSignal }, active: TextLLMProvider, model?: string) {
+  private async draw(projectId: string, sb: StoryboardContent, index: number, o: { reopen?: boolean; captionSpace?: boolean; signal?: AbortSignal }, active: TextLLMProvider, model: string | undefined, ctx: JobCtx) {
     const project = this.s.engine.getProject(projectId);
     const format = (project.settings.formats as string[] | undefined)?.[0] ?? 'vertical_9x16';
     const size = FRAME[format] ?? FRAME.vertical_9x16;
     const scene = sb.scenes[index];
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
-    const generate = (instructions: string) => active.generateText({ prompt: instructions, model, signal: o.signal });
+    let call = 0;
+    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => active.generateText({ prompt: instructions, model, signal: o.signal }));
     let svg: string;
     try {
       svg = checkSvg(await generate(prompt), size);
@@ -333,6 +343,7 @@ export class SketchArtist {
       if ((error as Error).message !== 'The drawing is not well-formed SVG XML') throw error;
       svg = checkSvg(await generate(`${prompt}\n\nThe previous drawing had invalid SVG XML. Redraw it from scratch. Quote every attribute value, close every element, and use valid XML entities. Return only the complete SVG.`), size);
     }
+    ctx.signal.throwIfAborted();
     await this.attach(projectId, sb, index, svg, o, `${active.id}-sketch`);
   }
 }
