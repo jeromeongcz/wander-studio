@@ -152,3 +152,71 @@ export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig
   });
   return checked(drawing, { ...base, tracks: [...base.tracks, ...tracks] }, rig);
 }
+
+/** Local numeric corrections keep the scene clock and rest pose. Solved contact tracks stay protected. */
+export function adjustMotion(drawing:Drawing,input:Motion,rig:Rig|undefined,request:Record<string,unknown>){
+  const selected=request.scope==='scene'?new Set(input.tracks.map(t=>t.target)):new Set(targetIds(drawing,request.targets));
+  if(request.scope!==undefined&&!['scene','selected'].includes(String(request.scope)))return bad('Choose scene-wide or selected-layer correction.');
+  const factor=(key:string,min:number,max:number,otherwise=1)=>{const v=request[key]??otherwise;if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)return bad(`${key} must be between ${min} and ${max}.`);return v;};
+  const intensity=factor('intensity',0,6),displacement=factor('displacement',0,6),rotation=factor('rotation',0,6),speed=factor('speed',0.25,4);
+  const segment=request.motionDuration===undefined?undefined:factor('motionDuration',0.1,input.duration);
+  if(segment!==undefined&&speed!==1)return bad('Choose speed or motion segment duration, not both.');
+  if(request.duration!==undefined&&request.duration!==input.duration)return bad('The scene clock is locked to storyboard/audio. Change scene duration there before adjusting synchronized motion.');
+  const ease=request.easing;
+  if(ease!==undefined&&!['linear','smooth','easeIn','easeOut','step'].includes(String(ease)))return bad('Choose a supported easing.');
+  const protectedTargets=protectedMotionTargets(drawing,input),changed:string[]=[],skipped:{target:string;reason:string}[]=[];
+  const tracks=input.tracks.map(track=>{
+    if(!selected.has(track.target))return track;
+    if(!numeric.has(track.property)||protectedTargets.has(track.target)){
+      skipped.push({target:track.target,reason:protectedTargets.has(track.target)?'Solved walk/IK contacts must be edited in their solver.':'Path, paint and visibility timing stays unchanged.'});return track;
+    }
+    const requested=(transforms.has(track.property)?intensity:1)*(track.property==='translate'?displacement:track.property==='rotate'?rotation:1);
+    const rest=axes(track.keys[0].value),deltas=track.keys.map(k=>axes(k.value).map((v,i)=>v-rest[i]));
+    const [min,max]=bounds(track,rig);let applied=requested;
+    for(const delta of deltas)delta.forEach((v,i)=>{if(!v)return;applied=Math.min(applied,(v>0?max-rest[i]:rest[i]-min)/Math.abs(v));});
+    if(applied<0)return bad('The starting pose exceeds its numeric or rig limits.');
+    const start=track.keys[0].time,last=track.keys.at(-1)!.time;
+    const scale=segment===undefined?1/speed:segment/(last-start);
+    if(start+(last-start)*scale>input.duration+1e-8)return bad(`${track.target}: slower timing extends past the scene. Shorten the motion segment or keep speed at 1; scene/audio duration is preserved.`);
+    const keys=track.keys.map(k=>{const values=axes(k.value).map((v,i)=>rest[i]+(v-rest[i])*applied);return {...k,time:start+(k.time-start)*scale,value:Array.isArray(k.value)?values as [number,number]:values[0],...(ease?{ease:String(ease)}:{})};});
+    if(keys.at(-1)!.time<input.duration&&last===input.duration){
+      if(keys.length>=80)return bad('There is no room for the final hold key. Reduce keys before changing speed.');
+      keys.push({...keys.at(-1)!,time:input.duration});
+    }
+    if(JSON.stringify(keys)!==JSON.stringify(track.keys))changed.push(`${track.target}:${track.property}`);
+    return {...track,keys};
+  });
+  if(!changed.length)return bad('No eligible track changed. Select an unprotected numeric track or change a correction control.');
+  return {animation:checked(drawing,{...input,tracks},rig),report:{changed,skipped,sceneDuration:input.duration}};
+}
+
+export type DepthPlane='background'|'middle'|'foreground';
+export function parallaxOrder(drawing:Drawing,selection:unknown,depths:unknown):string[]{
+  const targets=targetIds(drawing,selection);
+  if(!depths||typeof depths!=='object'||Array.isArray(depths))return bad('Assign background, middle or foreground to each parallax layer.');
+  const ranks={background:0,middle:1,foreground:2};
+  const assigned=depths as Record<string,DepthPlane>;
+  if(Object.keys(assigned).some(id=>!targets.includes(id))||targets.some(id=>!['background','middle','foreground'].includes(assigned[id])))return bad('Each selected parallax layer needs an explicit depth plane.');
+  const ordered=targets.slice().sort((a,b)=>drawing.root.children.indexOf(drawing.ids.get(a)!)-drawing.root.children.indexOf(drawing.ids.get(b)!));
+  if(ordered.some(id=>drawing.ids.get(id)?.parent!==drawing.root||drawing.ids.get(id)?.tag!=='g'))return bad('Parallax requires top-level SVG groups.');
+  for(let i=1;i<ordered.length;i++)if(ranks[assigned[ordered[i]]]<ranks[assigned[ordered[i-1]]])return bad('Depth assignments conflict with SVG paint order. Set planes back to front; the artwork will not be reordered automatically.');
+  if(new Set(targets.map(id=>assigned[id])).size<2)return bad('Use at least two distinct depth planes for parallax.');
+  return ordered;
+}
+
+export function correctionCandidate(drawing:Drawing,input:Motion,rig:Rig|undefined,request:Record<string,unknown>){
+  if(request.operation==='adjust')return adjustMotion(drawing,input,rig,request);
+  if(request.operation==='amplify')return amplifyMotion(drawing,input,rig,request.targets,request.multiplier);
+  if(request.operation==='preset'){
+    const selection=request.preset==='parallax'?parallaxOrder(drawing,request.targets,request.depths):request.targets;
+    let animation=addMotionPreset(drawing,input,rig,input.duration,request.preset,selection);
+    if(request.preset==='parallax'){
+      const depths=request.depths as Record<string,DepthPlane>,ranks={background:1,middle:2,foreground:3};
+      const ids=new Set(selection as string[]);
+      animation=checked(drawing,{...animation,tracks:animation.tracks.map(t=>ids.has(t.target)&&!input.tracks.some(old=>old.target===t.target&&old.property===t.property)?{...t,keys:t.keys.map(k=>({...k,value:Array.isArray(k.value)?[k.value[0]*ranks[depths[t.target]]/3,k.value[1]]:k.value}))}:t)},rig);
+    }
+    if(request.intensity!==undefined&&request.intensity!==1)animation=adjustMotion(drawing,animation,rig,{scope:'selected',targets:selection,intensity:request.intensity}).animation;
+    return {animation,report:{changed:(selection as string[]).map(id=>`${id}:${request.preset}`),skipped:[]}};
+  }
+  return bad('Choose adjust, amplify or a local secondary-motion preset.');
+}

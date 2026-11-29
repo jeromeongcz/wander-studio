@@ -4,7 +4,7 @@ export const WORKFLOW_STAGES = {
   research:'Research', factCheck:'Fact-checking', script:'Script writing / refinement', sceneBreakdown:'Scene breakdown',
   storyboard:'Storyboard', visualDirection:'Visual direction', artwork:'Still / layered artwork', characters:'Characters',
   backgrounds:'Backgrounds', props:'Props', rigging:'Rigging', motionPlanning:'Motion planning', animation:'Animation',
-  inspection:'Visual / motion inspection', minorCorrection:'Minor corrections', complexCorrection:'Complex corrections',
+  inspection:'Visual / motion inspection', motionCorrection:'Motion Correction & Enhancement', minorCorrection:'Minor corrections', complexCorrection:'Complex corrections',
   captions:'Caption assistance', metadata:'Metadata',
 } as const;
 export type WorkflowStage=keyof typeof WORKFLOW_STAGES;
