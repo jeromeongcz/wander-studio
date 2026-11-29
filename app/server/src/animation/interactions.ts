@@ -26,6 +26,8 @@ export interface InteractionReport { contacts: number; items: { kind: string; ta
  *   splash?: { target, anchor?, seconds?, rise?, opacity? },
  *   shadow?: { target, anchor?, fall?: 0..1, opacity?: 0..1 },                        // under the body: smaller and fainter as it leaves the ground
  *   vegetation?: [{ target, pivot, x, radius?, degrees? }]                            // bends away while the body is near
+ *   reflection?: { target, source, waterline }                                        // a mirrored copy of the source's moving and turning, about the waterline
+ *   cast_shadow?: { target, source, offset?: [x,y] }                                   // a shadow that moves with the source, offset along the light
  * }
  */
 export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig | undefined, spec: unknown): { tracks: MotionTrack[]; report: InteractionReport } {
@@ -43,6 +45,7 @@ export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig |
   let body: { t: number; x: number; y: number; height: number }[] = [];
   let groundLine = drawing.size[1];
   const needsBody = s.shadow !== undefined || s.vegetation !== undefined;
+  const standalone = s.footprints === undefined && s.dust === undefined && s.splash === undefined && !needsBody; // reflections and cast shadows need no contacts
   if (Array.isArray(src.events)) {
     if (src.events.length < 1 || src.events.length > 40) bad('Give 1–40 contact events.');
     let last = -1;
@@ -54,7 +57,7 @@ export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig |
       return { t: round(t), foot: 'event', x: num(e.x, -10000, 10000, 'contact x'), y: num(e.y, -10000, 10000, 'contact y') };
     });
   }
-  if (!Array.isArray(src.events) || needsBody) {
+  if (!standalone && (!Array.isArray(src.events) || needsBody)) {
     if (!rig?.joints.length) {
       if (!Array.isArray(src.events)) bad('Contact effects need a rig with foot joints, or explicit contact events.');
       if (needsBody) bad('A shadow or vegetation response follows the body, which needs a rig joint.');
@@ -157,6 +160,37 @@ export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig |
       items.push({ kind: 'vegetation', target, tracks: 1 });
     }
   }
-  if (!items.length) bad('Choose footprints, dust, splash, shadow or vegetation.');
+  // reflections and cast shadows follow another part's own tracks, so they stay locked to it
+  const driver = (source: string, property: 'translate' | 'rotate') => motion.tracks.find((t) => t.target === source && t.property === property);
+  if (s.reflection !== undefined) {
+    const r = record(s.reflection, 'The reflection');
+    const target = text(r.target, 'The reflection group');
+    const source = text(r.source, 'The reflected part');
+    const water = num(r.waterline, -10000, 10000, 'waterline');
+    const move = driver(source, 'translate'), turn = driver(source, 'rotate');
+    if (!move && !turn) bad(`${source} has no moving or turning to reflect.`);
+    let made = 0;
+    // a mirror about a horizontal line: moving up moves the reflection down, and turning one way turns it the other
+    if (move) { claim(target, 'translate'); tracks.push({ target, property: 'translate', keys: move.keys.map((k) => ({ ...k, value: Array.isArray(k.value) ? ([k.value[0], round(-k.value[1])] as Pt) : k.value })) }); made++; }
+    if (turn) {
+      claim(target, 'rotate');
+      const pv = turn.pivot ?? [0, 0];
+      tracks.push({ target, property: 'rotate', pivot: [pv[0], round(2 * water - pv[1])] as Pt, keys: turn.keys.map((k) => ({ ...k, value: typeof k.value === 'number' ? round(-k.value) : k.value })) });
+      made++;
+    }
+    items.push({ kind: 'reflection', target, tracks: made });
+  }
+  if (s.cast_shadow !== undefined) {
+    const c = record(s.cast_shadow, 'The cast shadow');
+    const target = text(c.target, 'The shadow group');
+    const source = text(c.source, 'The casting part');
+    const off = anchorOf({ anchor: c.offset });
+    const move = driver(source, 'translate');
+    if (!move) return bad(`${source} has no moving to cast a shadow of.`);
+    claim(target, 'translate');
+    tracks.push({ target, property: 'translate', keys: move.keys.map((k) => ({ ...k, value: Array.isArray(k.value) ? ([round(k.value[0] + off[0]), round(k.value[1] + off[1])] as Pt) : k.value })) });
+    items.push({ kind: 'cast_shadow', target, tracks: 1 });
+  }
+  if (!items.length) bad('Choose footprints, dust, splash, shadow, vegetation, reflection or a cast shadow.');
   return { tracks, report: { contacts: contacts.length, items } };
 }

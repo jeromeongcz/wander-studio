@@ -129,3 +129,45 @@ test('procedural motion is added next to a clip’s own tracks and validated; it
   assert.throws(() => addProcedural(art, base, undefined, duration, {}), /Choose what to add/);
   assert.throws(() => addProcedural(art, base, undefined, duration, { environment: { effects: [{ kind: 'sway', target: 'oak', pivot: [0, 0] }] } }), /./, 'a part already turning cannot be given a second rotate track');
 });
+
+const creatureArt = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600"><g id="deer"><path d="M0 0h20v12H0z" fill="#a73"/></g><g id="birdA"><path d="M0 0h10v6H0z" fill="#333"/></g><g id="birdB"><path d="M0 0h10v6H0z" fill="#333"/></g><g id="birdC"><path d="M0 0h10v6H0z" fill="#333"/></g><g id="lamp"><circle r="12" fill="#fe9"/></g><g id="shade"><rect width="400" height="600" fill="#003"/></g></svg>`);
+const at = (m: ReturnType<typeof readMotion>, id: string, t: number) => parseArtwork(drawFrame(creatureArt, m, t, 400, 600)).ids.get(id)?.attr ?? {};
+const pos = (m: ReturnType<typeof readMotion>, id: string, t: number) => (/translate\(([-\d.]+) ([-\d.]+)\)/.exec(at(m, id, t).transform ?? '') ?? []).slice(1).map(Number);
+
+test('a creature walks its path and back, returns to where it began, and faces the way it goes', () => {
+  const spec = { effects: [{ kind: 'creature', target: 'deer', path: [[0, 0], [120, 0], [160, -10]], gait: 'walk', bob: 4, mirror: 'birdA', period: 6 }] };
+  const m = readMotion({ duration: 6, environment: spec }, creatureArt);
+  const xs = Array.from({ length: 61 }, (_, i) => pos(m, 'deer', i / 10)[0]);
+  assert.ok(Math.max(...xs) > 100 && Math.min(...xs) < 20, `it covers the path: ${Math.min(...xs)}..${Math.max(...xs)}`);
+  assert.ok(Math.abs(xs[0] - xs.at(-1)!) < 1, 'the clip loops: it ends where it began');
+  const shown = (id: string, t: number) => at(m, id, t).display !== 'none';
+  const facing = new Set(Array.from({ length: 60 }, (_, i) => `${shown('deer', i / 10 + 0.05)}/${shown('birdA', i / 10 + 0.05)}`));
+  assert.deepEqual([...facing].sort(), ['false/true', 'true/false'], 'the art faces right going out and its mirror shows coming back, never both or neither');
+  assert.deepEqual(pos(m, 'birdA', 2.2), pos(m, 'deer', 2.2), 'the mirrored copy travels with it');
+  assert.throws(() => readMotion({ duration: 6, environment: { effects: [{ kind: 'creature', target: 'deer', path: [[0, 0], [50, 0]], mirror: 'ghost' }] } }, creatureArt), /./);
+  assert.throws(() => readMotion({ duration: 6, environment: { effects: [{ kind: 'creature', target: 'deer', path: [[0, 0]] }] } }, creatureArt), /2–8 points/);
+  assert.throws(() => readMotion({ duration: 6, environment: { effects: [{ kind: 'creature', target: 'deer', path: [[0, 0], [5, 5]], gait: 'swim' }] } }, creatureArt), /walk, fly or hop/);
+});
+
+test('a crowd varies by member but is repeatable: same seed, same crowd; each bird differs', () => {
+  const crowd = (seed: number) => readMotion({ duration: 8, environment: { effects: [{ kind: 'creatures', targets: ['birdA', 'birdB', 'birdC'], path: [[0, 0], [200, -30]], gait: 'fly', seed }] } }, creatureArt);
+  const a = crowd(3), b = crowd(3), c = crowd(4);
+  assert.equal(JSON.stringify(a.tracks), JSON.stringify(b.tracks));
+  assert.notEqual(JSON.stringify(a.tracks), JSON.stringify(c.tracks));
+  assert.equal(a.tracks.length, 3);
+  const keysOf = (id: string) => JSON.stringify(a.tracks.find((t) => t.target === id)!.keys);
+  assert.ok(new Set([keysOf('birdA'), keysOf('birdB'), keysOf('birdC')]).size === 3, 'no two birds fly in lockstep');
+  assert.ok(a.tracks.every((t) => t.keys.length <= 80));
+  assert.throws(() => readMotion({ duration: 8, environment: { effects: [{ kind: 'creatures', targets: [], path: [[0, 0], [1, 1]] }] } }, creatureArt), /1–12/);
+});
+
+test('lamp glow flickers and returns to full; daylight darkens and lightens once per clip, ending where it began', () => {
+  const m = readMotion({ duration: 8, environment: { effects: [{ kind: 'glow', target: 'lamp', flicker: 0.4, seed: 2 }, { kind: 'daylight', target: 'shade', opacity: [0, 0.6] }] } }, creatureArt);
+  const glow = m.tracks.find((t) => t.target === 'lamp')!;
+  assert.equal(glow.keys[0].value, 1); assert.equal(glow.keys.at(-1)!.value, 1);
+  assert.ok(glow.keys.some((k) => (k.value as number) < 0.8), 'it dims irregularly');
+  const op = (t: number) => Number(at(m, 'shade', t).opacity);
+  assert.ok(Math.abs(op(0) - 0) < 0.01 && Math.abs(op(8) - 0) < 0.01, 'the same light at both ends');
+  assert.ok(Math.abs(op(4) - 0.6) < 0.01, `darkest at the middle: ${op(4)}`);
+  assert.throws(() => readMotion({ duration: 8, environment: { effects: [{ kind: 'daylight', target: 'shade', opacity: [0.9, 0.1] }] } }, creatureArt), /lower value first/);
+});

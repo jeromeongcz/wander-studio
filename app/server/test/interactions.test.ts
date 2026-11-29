@@ -120,3 +120,26 @@ test('contact effects are added to a saved clip without touching its tracks, and
   refuses({ shadow: { target: 'shadow', fall: 3 } }, /falloff/);
   assert.throws(() => addInteractions(art, undefined, rig, { dust: { target: 'dust' } }), /Save an animation/);
 });
+
+test('a reflection mirrors its source about the waterline, and a cast shadow follows it with an offset', () => {
+  const src = readMotion({ duration: 2.6, tracks: [
+    { target: 'walker', property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: 1, value: [30, -20], ease: 'smooth' }, { time: 2.6, value: [60, 0], ease: 'smooth' }] },
+    { target: 'pelvis', property: 'rotate', pivot: [10, 100], keys: [{ time: 0, value: 0 }, { time: 2.6, value: 15 }] },
+  ] }, art);
+  const { tracks, report } = compileInteractions(art, src, undefined, { reflection: { target: 'print1', source: 'walker', waterline: 400 }, cast_shadow: { target: 'shadow', source: 'walker', offset: [12, 6] } });
+  assert.deepEqual(report.items.map((i) => i.kind), ['reflection', 'cast_shadow']);
+  const refl = tracks.find((t) => t.target === 'print1')!;
+  assert.deepEqual(refl.keys.map((k) => k.value), [[0, -0], [30, 20], [60, -0]].map((v) => v.map((n) => (n === 0 ? 0 : n))).map((v) => (v[1] === -0 ? [v[0], 0] : v)), 'up becomes down');
+  const shadow = tracks.find((t) => t.target === 'shadow')!;
+  assert.deepEqual(shadow.keys.map((k) => k.time), src.tracks[0].keys.map((k) => k.time), 'locked to the source’s timing');
+  assert.deepEqual(shadow.keys[1].value, [42, -14]);
+  const turned = compileInteractions(art, src, undefined, { reflection: { target: 'print2', source: 'pelvis', waterline: 400 } }).tracks[0];
+  assert.equal(turned.property, 'rotate');
+  assert.deepEqual(turned.pivot, [10, 700], 'the pivot is mirrored about the waterline');
+  assert.equal(turned.keys.at(-1)!.value, -15, 'and it turns the other way');
+  const m = readMotion({ duration: 2.6, tracks: [...src.tracks, ...tracks] as never }, art);
+  assert.ok(m.tracks.length === 4);
+  assert.throws(() => compileInteractions(art, src, undefined, { reflection: { target: 'print3', source: 'print4', waterline: 1 } }), /no moving or turning/);
+  assert.throws(() => compileInteractions(art, src, undefined, { cast_shadow: { target: 'shadow', source: 'pelvis' } }), /no moving/);
+  assert.throws(() => compileInteractions(art, src, undefined, { reflection: { target: 'print1', source: 'walker', waterline: 'x' } }), /waterline/);
+});
