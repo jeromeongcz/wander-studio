@@ -54,6 +54,23 @@ test('pass: two characters swap places and arc apart; invalid or unmeasurable re
   assert.throws(() => compileCharacters(d, m, [{ kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2, gap: 5 }, { kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2 }]), /already has a translate track/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'tomas', start: 0, end: 1 }]), /shoulder pivot/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'rock', start: 0, end: 1, pivot: [110, 164], limit: 10 }]), /too far round/);
-  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach or a pass/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach, a pass, a face or a swap/);
   assert.throws(() => compileCharacters(d, m, []), /1–8/);
+});
+
+test('face and swap: a second copy of the art replaces the first at one moment, repeating its movement', () => {
+  const art = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+    <g id="mira"><rect x="40" y="150" width="30" height="80" fill="#c33"/></g><g id="mira_left"><rect x="40" y="150" width="30" height="80" fill="#e66"/></g>
+    <g id="tree_back"><rect x="200" y="100" width="20" height="130" fill="#252"/></g><g id="tree_front"><rect x="200" y="100" width="20" height="130" fill="#363"/></g></svg>`);
+  const base = readMotion({ duration: 6, tracks: [{ target: 'mira', property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: 6, value: [100, 0], ease: 'smooth' }] }] }, art);
+  const { animation, report } = addCharacters(art, base, undefined, [{ kind: 'face', actor: 'mira', mirror: 'mira_left', at: 3 }, { kind: 'swap', hide: 'tree_back', show: 'tree_front', at: 4 }]);
+  const shown = (t: number, id: string) => new RegExp(`id="${id}"[^>]*display="inline"`).test(drawFrame(art, animation, t, 400, 300));
+  assert.ok(shown(1, 'mira') && !shown(1, 'mira_left'));
+  assert.ok(!shown(3.5, 'mira') && shown(3.5, 'mira_left'));
+  assert.ok(shown(3.5, 'tree_back') && !shown(3.5, 'tree_front'));
+  assert.ok(!shown(4.5, 'tree_back') && shown(4.5, 'tree_front'));
+  const copy = animation.tracks.find((x) => x.target === 'mira_left' && x.property === 'translate');
+  assert.deepEqual(copy?.keys.map((k) => k.value), [[0, 0], [100, 0]], 'the mirrored copy follows the same path');
+  assert.match(report.items[0].detail, /replaces mira at 3.0s and repeats its movement/);
+  assert.throws(() => compileCharacters(art, base, [{ kind: 'swap', hide: 'tree_back', show: 'tree_back', at: 1 }]), /different groups/);
 });

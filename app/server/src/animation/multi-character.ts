@@ -19,6 +19,8 @@ export interface CharacterReport { items: { kind: string; actor: string; detail:
  *   { kind: 'approach', actor, target, start, end, gap? }                    // actor walks (slides) toward target and stops `gap` px short of it
  *   { kind: 'reach', actor, arm, target, start, end, hold?, pivot?, limit? }  // the arm turns about its shoulder to point at the target, holds, and returns
  *   { kind: 'pass', a, b, start, end, offset? }                              // the two swap places; one arcs up, the other down, so they do not overlap
+ *   { kind: 'face', actor, mirror, at }                                      // turn round: the mirrored copy of the art replaces the actor at `at`
+ *   { kind: 'swap', hide, show, at }                                         // pass behind or in front: a copy drawn in the other layer order replaces this one
  * ]
  */
 export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknown): { tracks: MotionTrack[]; report: CharacterReport } {
@@ -99,7 +101,21 @@ export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknow
       tracks.push({ target: a, property: 'translate', keys: hold([{ time: 0, value: [0, 0] }, { time: start, value: [0, 0] }, { time: mid, value: [round(dx / 2), round(dy / 2 - offset)], ease: 'smooth' }, { time: end, value: [dx, dy], ease: 'smooth' }, { time: duration, value: [dx, dy] }]) });
       tracks.push({ target: b, property: 'translate', keys: hold([{ time: 0, value: [0, 0] }, { time: start, value: [0, 0] }, { time: mid, value: [round(-dx / 2), round(-dy / 2 + offset)], ease: 'smooth' }, { time: end, value: [round(-dx), round(-dy)], ease: 'smooth' }, { time: duration, value: [round(-dx), round(-dy)] }]) });
       report.items.push({ kind: 'pass', actor: a, detail: `${a} and ${b} swap places, ${a} passing ${offset}px above ${b}` });
-    } else bad('A character interaction is an approach, a reach or a pass.');
+    } else if (e.kind === 'face' || e.kind === 'swap') {
+      // negative scales are not allowed and tracks cannot change drawing order, so turning round and passing behind something
+      // are both done with a second copy of the artwork: one copy is shown before `at`, the other from then on
+      const first = name(e.kind === 'face' ? e.actor : e.hide, e.kind === 'face' ? 'The actor' : 'The copy to hide');
+      const second = name(e.kind === 'face' ? e.mirror : e.show, e.kind === 'face' ? 'The mirrored copy' : 'The copy to show');
+      if (first === second) bad('The two copies must be different groups.');
+      const at = num(e.at, 0.05, duration, 'the time of the change');
+      const vis = (a: boolean) => hold([{ time: 0, value: (a ? 'visible' : 'hidden') as unknown as number, ease: 'step' }, { time: at, value: (a ? 'hidden' : 'visible') as unknown as number, ease: 'step' }, { time: duration, value: (a ? 'hidden' : 'visible') as unknown as number, ease: 'step' }]);
+      claim(first, 'visibility'); claim(second, 'visibility');
+      tracks.push({ target: first, property: 'visibility', keys: vis(true) }, { target: second, property: 'visibility', keys: vis(false) });
+      // the copy that appears must be where the first one is: repeat the first one's movement on it
+      const moving = motion.tracks.find((x) => x.target === first && x.property === 'translate');
+      if (moving) { claim(second, 'translate'); tracks.push({ target: second, property: 'translate', keys: moving.keys.map((k) => ({ ...k })) }); }
+      report.items.push({ kind: e.kind, actor: first, detail: `${second} replaces ${first} at ${at.toFixed(1)}s${moving ? ' and repeats its movement' : ''}` });
+    } else bad('A character interaction is an approach, a reach, a pass, a face or a swap.');
   }
   return { tracks, report };
 }
