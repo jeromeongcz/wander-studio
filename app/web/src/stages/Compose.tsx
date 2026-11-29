@@ -88,7 +88,7 @@ function Composition({ lang, format }: { lang: string; format: string }) {
                   <TimelinePlayer key={comp.current_version_id ?? 'none'} timeline={tl} time={t} onTime={setT} captions={captions} onEnlarge={() => setPopup(true)}
                     still={popup ? undefined : <PreviewFrame id={comp.id} version={comp.current_version_id ?? ''} t={t} captions={captions} stale={!!st?.stale} />} />
                   <label className="row gap"><input type="checkbox" checked={captions} onChange={(e) => setCaptions(e.target.checked)} />Show captions</label>
-                  <p className="muted small" style={{ margin: 0 }}>Paused, you see an exact frame from the renderer. Playing is a quick check of pictures, voice, captions and a rough approximation of the camera and style: transitions, grain, atmosphere, sound effects, music and exact styling appear in the rendered video. The scene previews below show each transition.</p>
+                  <p className="muted small" style={{ margin: 0 }}>Paused playback uses a smaller frame from the renderer. Turn on full resolution to check fine detail. The scene previews below show transitions. The finished video includes the full mix and effects.</p>
                 </div>
               </Card>
             )}
@@ -174,13 +174,15 @@ function Composition({ lang, format }: { lang: string; format: string }) {
 
 function PreviewFrame({ id, version, t, captions, stale }: { id: string; version: string; t: number; captions: boolean; stale: boolean }) {
   const [shown, setShown] = useState(t);
+  const [fullSize, setFullSize] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const [state, setState] = useState<'loading' | 'ok' | 'error'>('loading');
   useEffect(() => { clearTimeout(timer.current); timer.current = window.setTimeout(() => { setShown(t); setState('loading'); }, 250); return () => clearTimeout(timer.current); }, [t]);
-  useEffect(() => { setState('loading'); }, [captions, version]);
+  useEffect(() => { setState('loading'); }, [captions, version, fullSize]);
   return (
     <div style={{ position: 'relative' }}>
-      <img className="frame" alt="Preview frame" src={url(`/artifacts/${id}/preview-frame?t=${shown.toFixed(2)}&captions=${captions}&v=${version}`)} onLoad={() => setState('ok')} onError={() => setState('error')} style={{ width: '100%', opacity: state === 'loading' ? 0.5 : 1 }} />
+      <img className="frame" alt="Preview frame" src={url(`/artifacts/${id}/preview-frame?t=${shown.toFixed(2)}&captions=${captions}&quality=${fullSize ? 'full' : 'proxy'}&v=${version}`)} onLoad={() => setState('ok')} onError={() => setState('error')} style={{ width: '100%', opacity: state === 'loading' ? 0.5 : 1 }} />
+      <label className="row gap small"><input type="checkbox" checked={fullSize} onChange={e => setFullSize(e.target.checked)} />Full-resolution preview</label>
       {state === 'error' && <div className="notice bad" style={{ marginTop: 8 }}>Could not draw this frame. {stale ? 'The timeline is out of date; rebuild it.' : 'Check that the visuals and caption font are available (Jobs & settings → environment check).'}</div>}
     </div>
   );

@@ -1,3 +1,4 @@
+import { JobCheckpoints, classifyJobError, type CheckpointOptions, type StageCheckpoint } from './job-checkpoints.ts';
 import { redact } from './redact.ts';
 import { Engine, EngineError } from './engine.ts';
 import { ulid } from '../../shared/src/index.ts';
@@ -11,26 +12,36 @@ export interface Job {
   state: JobState;
   progress: number;
   message: string | null;
-  error: { code: string; message: string; recovery?: string; details?: unknown } | null;
+  error: { code: string; message: string; recovery?: string; classification?: string; details?: unknown } | null;
   params: Record<string, unknown>;
   result: unknown;
   log: { t: string; level: string; msg: string }[];
   attempts: number;
   retry_of: string | null;
+  superseded_by: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  checkpoints?: StageCheckpoint[];
+  waiting_for_exit?: boolean;
 }
 export interface JobCtx {
   job: Job;
   params: Record<string, any>;
   signal: AbortSignal;
   progress(pct: number, message?: string): void;
+  heartbeat(): void;
+  checkpoint<T>(stage: string, input: unknown, operation: () => Promise<T>, options?: CheckpointOptions<T>): Promise<T>;
   log(msg: string, level?: 'info' | 'warn' | 'error'): void;
 }
 export type JobHandler = (ctx: JobCtx) => Promise<unknown>;
 
 const RECOVERY: Record<string, string> = {
+  WATCHDOG: 'The job stopped reporting progress. Inspect the stage, then explicitly retry; completed checkpoints are kept.',
+  INTERRUPTED: 'The app restarted. Explicitly retry to reuse completed stage outputs.',
+  STALE_CHECKPOINT: 'Inputs changed. Restore the original inputs or start a new confirmed job.',
+  CHECKPOINT_INVALID: 'A saved output failed integrity checks. Repair that stage explicitly.',
+  RESOURCE_LIMIT: 'Free disk space or memory, then explicitly retry. Saved checkpoints are retained.',
   PREFLIGHT: 'Fix the failing environment check (see details), then retry the job.',
   TOOL_FAILED: 'An external tool failed. Run the preflight check and confirm FFmpeg is installed, then retry.',
   RENDER_INPUT: 'An asset or audio file is missing. Restore it or relink the scene, rebuild the timeline, then retry.',
@@ -47,7 +58,7 @@ function rowToJob(r: any): Job {
   return {
     id: r.id, project_id: r.project_id, artifact_id: r.artifact_id, kind: r.kind, state: r.state, progress: r.progress, message: r.message,
     error: r.error ? JSON.parse(r.error) : null, params: JSON.parse(r.params_json), result: r.result_json ? JSON.parse(r.result_json) : null, log: JSON.parse(r.log_json),
-    attempts: r.attempts, retry_of: r.retry_of, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at,
+    attempts: r.attempts, retry_of: r.retry_of, superseded_by: r.superseded_by, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at,
   };
 }
 
@@ -55,24 +66,38 @@ function rowToJob(r: any): Job {
 export class JobRunner {
   engine: Engine;
   handlers: Record<string, JobHandler>;
+  checkpoints: JobCheckpoints;
+  private stallTimeoutMs: number;
+  private beforeStart?: (job: Job) => Promise<void>;
   private controllers = new Map<string, AbortController>();
   private pumping = false;
   private sanitize: (value: unknown) => any;
   private waiters: (() => void)[] = [];
 
-  constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact) {
+  constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact, options: { stallTimeoutMs?: number; beforeStart?: (job: Job) => Promise<void> } = {}) {
     this.engine = engine;
     this.sanitize = sanitize;
     this.handlers = handlers;
-    // A restart cannot resume a half-finished render: mark it failed so it is never reported as done.
-    this.engine.db.prepare("UPDATE jobs SET state = 'failed', error = ?, finished_at = ? WHERE state = 'running'").run(JSON.stringify({ code: 'INTERRUPTED', message: 'The app stopped while this job was running', recovery: 'Retry the job.' }), now());
+    this.checkpoints = new JobCheckpoints(engine, sanitize);
+    this.beforeStart = options.beforeStart;
+    this.stallTimeoutMs = options.stallTimeoutMs ?? 15 * 60_000;
+    if (!Number.isFinite(this.stallTimeoutMs) || this.stallTimeoutMs < 10) throw new EngineError('VALIDATION', 'Watchdog deadline must be at least 10 ms');
+    // Never automatically replay a running job (it may have consumed a paid provider request).
+    this.engine.db.prepare("UPDATE job_checkpoints SET state='failed',error_json=?,updated_at=? WHERE state='running'").run(JSON.stringify({code:'INTERRUPTED',message:'Stage interrupted by app restart',classification:'interrupted'}), now());
+    this.engine.tx(() => {
+      const interrupted = this.engine.db.prepare("SELECT id FROM jobs WHERE state = 'running'").all() as { id: string }[];
+      for (const { id } of interrupted) {
+        const message = 'The app stopped while this job was running';
+        this.patch(id, { state: 'failed', message, finished_at: now(), error: JSON.stringify({ code: 'INTERRUPTED', message, recovery: RECOVERY.INTERRUPTED, classification: 'interrupted' }) });
+      }
+    });
     if ((this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued'").get() as { n: number }).n) queueMicrotask(() => void this.pump());
   }
 
   get(id: string): Job {
-    const r = this.engine.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+    const r = this.engine.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as any;
     if (!r) throw new EngineError('NOT_FOUND', `Job ${id} not found`);
-    return rowToJob(r);
+    return { ...rowToJob(r), checkpoints: this.checkpoints.list(id), waiting_for_exit: this.controllers.has(id) && !['queued', 'running'].includes(r.state) };
   }
 
   list(projectId?: string, state?: string): Job[] {
@@ -80,17 +105,45 @@ export class JobRunner {
     const args: string[] = [];
     if (projectId) (where.push('project_id = ?'), args.push(projectId));
     if (state) (where.push('state = ?'), args.push(state));
-    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map(rowToJob);
+    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map((row) => ({ ...rowToJob(row), checkpoints: this.checkpoints.list(row.id), waiting_for_exit: this.controllers.has(row.id) && !['queued', 'running'].includes(row.state) }));
   }
 
-  enqueue(kind: string, opts: { projectId: string; artifactId?: string; params?: Record<string, unknown>; retryOf?: string }): Job {
+  enqueue(kind: string, opts: { projectId: string; artifactId?: string; params?: Record<string, unknown>; retryOf?: string; fromStage?: string }): Job {
     if (!this.handlers[kind]) throw new EngineError('VALIDATION', `Unknown job kind "${kind}"`);
     this.engine.getProject(opts.projectId);
+    if (opts.artifactId && this.engine.get(opts.artifactId).project_id !== opts.projectId) throw new EngineError('VALIDATION', 'Artifact belongs to a different project');
+    const target = ({ render_composition: ['compositionId', 'composition'], align_captions: ['captionId', 'caption'], synthesize_narration: ['audioId', 'audio'], sketch_scenes: ['storyboardId', 'storyboard'], animated_svg_generate: ['id', 'storyboard'], animated_svg_render: ['id', 'storyboard'] } as Record<string, string[]>)[kind];
+    if (target) {
+      const value = opts.params?.[target[0]];
+      if (typeof value !== 'string') throw new EngineError('VALIDATION', `${target[0]} is required`);
+      const artifact = this.engine.get(value);
+      if (artifact.project_id !== opts.projectId || artifact.kind !== target[1] || opts.artifactId && artifact.id !== opts.artifactId) throw new EngineError('VALIDATION', 'Job target does not match its project, artifact or kind');
+    }
+    if (kind === 'research_topics') {
+      const batch = this.engine.db.prepare('SELECT project_id FROM topic_batches WHERE id=?').get(String(opts.params?.batchId ?? '')) as { project_id: string } | undefined;
+      if (!batch || batch.project_id !== opts.projectId) throw new EngineError('VALIDATION', 'Research batch belongs to a different project');
+    }
+    if (opts.retryOf) {
+      const source = this.get(opts.retryOf);
+      if (this.controllers.has(source.id)) throw new EngineError('BUSY', 'Wait for the previous operation to exit before retrying');
+      if (source.project_id !== opts.projectId || source.kind !== kind || source.artifact_id !== (opts.artifactId ?? null) || !['failed', 'cancelled'].includes(source.state)) throw new EngineError('VALIDATION', 'Retry source does not match this failed job');
+      if (source.superseded_by) throw new EngineError('BAD_TRANSITION', 'A later attempt already exists. Open that attempt to continue recovery.');
+      if (opts.fromStage !== undefined && !this.checkpoints.list(source.id).some((s) => s.stage === opts.fromStage)) throw new EngineError('VALIDATION', 'Choose an existing stage to repair');
+    }
     const id = ulid();
     const t = now();
-    this.engine.db
-      .prepare('INSERT INTO jobs (id, project_id, artifact_id, kind, state, params_json, retry_of, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(id, opts.projectId, opts.artifactId ?? null, kind, 'queued', JSON.stringify(opts.params ?? {}), opts.retryOf ?? null, t, t);
+    this.engine.tx(() => {
+      this.engine.db
+        .prepare('INSERT INTO jobs (id, project_id, artifact_id, kind, state, params_json, retry_of, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, opts.projectId, opts.artifactId ?? null, kind, 'queued', JSON.stringify(opts.params ?? {}), opts.retryOf ?? null, t, t);
+      if (opts.retryOf) {
+        this.checkpoints.inherit(opts.retryOf, id, opts.fromStage);
+        this.engine.db.prepare('UPDATE jobs SET superseded_by=? WHERE id=?').run(id, opts.retryOf);
+      }
+      if (kind === 'research_topics') {
+        this.engine.db.prepare("UPDATE topic_batches SET job_id=?, state='queued', message=NULL, finished_at=NULL WHERE id=?").run(id, String(opts.params?.batchId));
+      }
+    });
     queueMicrotask(() => void this.pump());
     return this.get(id);
   }
@@ -98,25 +151,26 @@ export class JobRunner {
   cancel(id: string): Job {
     const j = this.get(id);
     if (j.state === 'queued') {
-      this.engine.db.prepare("UPDATE jobs SET state = 'cancelled', finished_at = ?, updated_at = ?, message = 'Cancelled before it started' WHERE id = ?").run(now(), now(), id);
+      this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled before it started' });
     } else if (j.state === 'running') {
-      this.controllers.get(id)?.abort();
+      this.controllers.get(id)?.abort(new EngineError('CANCELLED', 'Cancelled by user'));
+      this.patch(id, { message: 'Cancellation requested; waiting for the active operation to stop' });
     } else throw new EngineError('BAD_TRANSITION', `Job is already ${j.state}`);
     return this.get(id);
   }
 
-  retry(id: string): Job {
+  retry(id: string, options: { fromStage?: string } = {}): Job {
     const j = this.get(id);
     if (j.state !== 'failed' && j.state !== 'cancelled') throw new EngineError('BAD_TRANSITION', `Only failed or cancelled jobs can be retried (this one is ${j.state})`);
     if(j.kind==='animated_svg_generate')
       throw new EngineError('VALIDATION','Start generation again from Storyboard to confirm the provider and references.');
-    return this.enqueue(j.kind, { projectId: j.project_id, artifactId: j.artifact_id ?? undefined, params: j.params, retryOf: j.id });
+    return this.enqueue(j.kind, { projectId: j.project_id, artifactId: j.artifact_id ?? undefined, params: j.params, retryOf: j.id, fromStage: options.fromStage });
   }
 
   /** Remove a job's history. Running or queued jobs must be cancelled first. */
   delete(id: string): { deleted: true } {
     const j = this.get(id);
-    if (j.state === 'queued' || j.state === 'running') throw new EngineError('BAD_TRANSITION', `Cancel the job before deleting it (it is ${j.state})`);
+    if (this.controllers.has(id) || j.state === 'queued' || j.state === 'running') throw new EngineError('BAD_TRANSITION', `Wait for the operation to exit before deleting it (it is ${j.state})`);
     this.engine.db.prepare('DELETE FROM jobs WHERE id = ?').run(id);
     return { deleted: true };
   }
@@ -129,7 +183,17 @@ export class JobRunner {
 
   private patch(id: string, p: Record<string, unknown>) {
     const keys = Object.keys(p);
-    this.engine.db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(keys.map((k) => p[k]) as never[]), now(), id);
+    const update = () => {
+      this.engine.db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(keys.map((k) => p[k]) as never[]), now(), id);
+    };
+    if (p.state === 'failed' || p.state === 'cancelled') {
+      const finish = () => {
+        update();
+        const diagnostic = typeof p.error === 'string' ? JSON.parse(p.error).message : p.message;
+        this.engine.db.prepare("UPDATE topic_batches SET state=?, message=?, finished_at=? WHERE job_id=? AND state IN ('queued','running')").run(p.state as string, String(diagnostic ?? ''), String(p.finished_at), id);
+      };
+      if (this.engine.db.isTransaction) finish(); else this.engine.tx(finish);
+    } else update();
   }
 
   private async pump() {
@@ -152,32 +216,50 @@ export class JobRunner {
     const ac = new AbortController();
     this.controllers.set(id, ac);
     const log: Job['log'] = [];
+    let timer: ReturnType<typeof setTimeout>;
+    const heartbeat = () => {
+      ac.signal.throwIfAborted();
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const error = new EngineError('WATCHDOG', 'Job stopped reporting progress');
+        ac.abort(error);
+        this.patch(id, { state: 'failed', message: 'Watchdog stopped the job; waiting for its operation to exit', finished_at: now(), error: JSON.stringify({ code: error.code, message: error.message, classification: 'interrupted', recovery: RECOVERY.WATCHDOG }) });
+      }, this.stallTimeoutMs);
+    };
+    heartbeat();
     const flush = () => this.patch(id, { log_json: JSON.stringify(log.slice(-200)) });
     this.patch(id, { state: 'running', started_at: now(), attempts: job.attempts + 1, progress: 0 });
     const ctx: JobCtx = {
       job,
       params: job.params,
       signal: ac.signal,
-      progress: (pct, message) => this.patch(id, { progress: Math.max(0, Math.min(1, pct)), ...(message ? { message } : {}) }),
+      heartbeat,
+      checkpoint: (stage, input, operation, options) => this.checkpoints.run(id, stage, input, ac.signal, heartbeat, operation, options),
+      progress: (pct, message) => { heartbeat(); this.patch(id, { progress: Number.isFinite(pct) ? Math.max(0, Math.min(1, pct)) : 0, ...(message ? { message: this.sanitize(message) } : {}) }); },
       log: (msg, level = 'info') => {
+        heartbeat();
         log.push({ t: now(), level, msg: this.sanitize(msg) });
         flush();
       },
     };
     try {
+      await this.beforeStart?.(job);
+      ac.signal.throwIfAborted();
       const result = await this.handlers[job.kind](ctx);
-      if (ac.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled');
+      ac.signal.throwIfAborted();
       this.patch(id, { state: 'succeeded', progress: 1, result_json: JSON.stringify(result ?? null), finished_at: now(), message: 'Done' });
     } catch (e) {
-      const err = e instanceof EngineError ? e : new EngineError('INTERNAL', (e as Error).message);
-      if (err.code === 'CANCELLED' || ac.signal.aborted) {
+      const reason = ac.signal.aborted ? ac.signal.reason : e;
+      const err = reason instanceof EngineError ? reason : new EngineError((reason as {code?:string})?.code ?? 'INTERNAL', (reason as Error)?.message ?? 'Job failed');
+      if (err.code === 'CANCELLED') {
         log.push({ t: now(), level: 'warn', msg: 'Cancelled by user' });
         this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled', log_json: JSON.stringify(log) });
       } else {
         log.push({ t: now(), level: 'error', msg: this.sanitize(`${err.code}: ${err.message}`) });
-        this.patch(id, { state: 'failed', finished_at: now(), message: 'Failed', log_json: JSON.stringify(log), error: JSON.stringify(this.sanitize({ code: err.code, message: err.message, recovery: RECOVERY[err.code], details: err.details })) });
+        this.patch(id, { state: 'failed', finished_at: now(), message: 'Failed', log_json: JSON.stringify(log), error: JSON.stringify(this.sanitize({ code: err.code, message: err.message, recovery: RECOVERY[err.code], classification: classifyJobError(err), details: err.details })) });
       }
     } finally {
+      clearTimeout(timer!);
       this.controllers.delete(id);
     }
   }

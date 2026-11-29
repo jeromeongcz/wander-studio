@@ -76,7 +76,9 @@ async function composeArgs(tl: Timeline) {
   const svc = new RenderService(null as never, null as never, null as never, { root: dir, maxImportBytes: 0, maxRemoteBytes: 0 });
   svc.ffmpeg = bin;
   await (svc as any).compose(tl, tl.scenes.map((_, i) => `c${i}.mp4`), 'mix.wav', 'clean', 'out.mp4');
-  return readFileSync(`${bin}.args`, 'utf8');
+  const args = readFileSync(`${bin}.args`, 'utf8');
+  // Keep the pixel/stream contract fixed while allowing runtime concurrency limits.
+  return args.replace(/-(?:filter_threads|filter_complex_threads|threads)\n[12]\n/g, '');
 }
 
 async function snapshot() {

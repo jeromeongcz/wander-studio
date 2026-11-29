@@ -65,6 +65,7 @@ export interface AnimatedSvgSettings {
   customDirection: string;
   stages?: Partial<Record<OptionalStage, boolean>>;
   maxRevisions?: number;
+  textOutputTokenLimit?: number;
   reviewFallback?: 'source-only' | 'skip';
 }
 export const DEFAULT_ANIMATED_SVG: AnimatedSvgSettings = {
@@ -102,6 +103,9 @@ export function AnimatedSvgSettingsFields({ value, change }: { value: AnimatedSv
               set('stages', next);
             }}><option value="auto">Use workflow default</option><option value="on">On</option><option value="off">Off</option></select>
           </Field>)}
+          <Field label="Output tokens per text request" hint="Optional. Supported by Ollama, OpenRouter, and compatible endpoints that honor max_tokens. Leave blank for the provider default.">
+            <input type="number" min={1} max={128000} step={1} value={value.textOutputTokenLimit ?? ''} onChange={(e) => set('textOutputTokenLimit', e.target.value ? Number(e.target.value) : undefined)} />
+          </Field>
           <Field label="Automatic correction limit"><select value={value.maxRevisions ?? 1} onChange={(e) => set('maxRevisions', Number(e.target.value))}>
             {[0,1,2,3].map(n => <option key={n} value={n}>{n}</option>)}
           </select></Field>
@@ -150,6 +154,9 @@ interface Job {
   created_at?: string;
   message?: string | null;
   error?: { message?: string; recovery?: string };
+  checkpoints?: {stage:string;state:string}[];
+  waiting_for_exit?: boolean;
+  superseded_by?: string | null;
 }
 const busyJob = (j?: Job) => j?.state === 'queued' || j?.state === 'running';
 const stringify = (v?: ObjectRecord) => v ? JSON.stringify(v, null, 2) : '';
@@ -192,10 +199,13 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const record = data.data?.[index] ?? null;
   const revision = record?.revision;
   const [jobId, setJob] = useState<string>();
+  const [resumeSaved, setResumeSaved] = useState(false);
+  const [repairStage, setRepairStage] = useState('');
   const recent = (jobs.data ?? []).filter((j) => sceneId && j.params?.sceneId === sceneId && j.kind?.startsWith('animated_svg_'))
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))[0];
   const pending = (jobId ?? record?.job?.id) ? jobs.data?.find((j) => j.id === (jobId ?? record?.job?.id)) : recent;
   const working = !!(jobId && !pending) || busyJob(pending);
+  useEffect(() => { setResumeSaved(false); setRepairStage(''); }, [pending?.id]);
   const completedJob = useRef<string | undefined>(undefined);
   const [prompt, setPrompt] = useState(brief);
   const [references, setReferences] = useState('');
@@ -205,7 +215,15 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [reviewPreview, setReviewPreview] = useState(false);
   const [artworkStrategy, setArtworkStrategy] = useState<'inherit' | AnimatedSvgSettings['strategy']>('inherit');
   const [motionBrief, setMotionBrief] = useState('');
-  const [motionVisibility, setMotionVisibility] = useState<'clear' | 'bold' | 'x4' | 'x5' | 'x6'>('clear');
+  const [motionVisibility, setMotionVisibility] = useState(1.5);
+  const [motionPreset, setMotionPreset] = useState('float');
+  const [presetTargets, setPresetTargets] = useState<string[]>([]);
+  const [motionEditBusy, setMotionEditBusy] = useState(false);
+  const [keyEdit, setKeyEdit] = useState<{revision:string; trackId:string; keyIndex:number; time:string; value:string; ease:string}>();
+  useEffect(() => {
+    setPresetTargets([]);
+    setKeyEdit(undefined);
+  }, [path]);
   const [dialogueCues, setDialogueCues] = useState('');
   const [dialogueRecognizer, setDialogueRecognizer] = useState('phonetic');
   const [timingAudio, setTimingAudio] = useState<File>();
@@ -359,7 +377,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     } catch (error) { fail(error); }
     finally { setPreparingImages(false); }
   };
-  const generateScene = async (operation: 'artwork' | 'motion' | 'refine-motion', targeted = false, visibility?: 'clear' | 'bold' | 'x4' | 'x5' | 'x6') => {
+  const generateScene = async (operation: 'artwork' | 'motion' | 'refine-motion', targeted = false) => {
     const isArt = operation === 'artwork';
     const isMotionRefinement = operation === 'refine-motion';
     // Refresh before displaying consent: Settings may have changed in another tab.
@@ -367,7 +385,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     if (!active.active) throw new Error('Select an AI provider in Settings first.');
     provider.setData(active);
     const providerName = active.active;
-    const intent = isMotionRefinement ? visibility ? `Make selected motion ${visibility === 'bold' ? 'bold and obvious' : visibility.startsWith('x') ? `${visibility.slice(1)}× stronger` : 'more visible'}?` : 'Refine motion on the selected targets?' : !isArt ? 'Generate motion for this approved artwork?' : targeted ? 'Refine the selected artwork layers only?' : 'Generate layered artwork?';
+    const intent = isMotionRefinement ? 'Refine motion on the selected targets?' : !isArt ? 'Generate motion for this approved artwork?' : targeted ? 'Refine the selected artwork layers only?' : 'Generate layered artwork?';
     if (!confirm(`${intent} The scene brief and reference notes will be sent to ${providerName}. The result will need fresh human approval.`)) return;
     const images = isArt ? referenceImages : [];
     if (images.length && !confirm(`Send ${images.length} resized reference image(s) to ${providerName} for analysis? Only include images you have permission to share.`)) return;
@@ -381,15 +399,11 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
       try { cues = JSON.parse(dialogueCues); } catch { throw new Error('Dialogue cues must be a valid JSON array.'); }
       if(!Array.isArray(cues)) throw new Error('Dialogue cues must be a JSON array.');
     }
-    const multiplier = visibility === 'clear' ? 1.5 : visibility === 'bold' ? 2 : visibility?.startsWith('x') ? Number(visibility.slice(1)) : undefined;
-    const visibilityNote = multiplier
-      ? `Increase the selected motion excursions to approximately ${multiplier} times their current amplitude, measured away from each track's resting pose (not by multiplying absolute coordinates). Make the result clearly visible at normal preview size. Preserve timing, easing and direction; maintain anatomy, pivots, and contacts. Avoid clipping, impossible poses, jitter, or changes to unselected tracks. If the requested amplitude would break anatomy or contacts, use the largest safe amplitude and report that limitation.`
-      : '';
-    const motionNotes = [visibility ? visibilityNote : '', motionBrief.trim()].filter(Boolean).join('\nAdditional direction: ');
     await start('generate', {
-      operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : isMotionRefinement ? motionNotes : motionBrief,
+      operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
       consent: true, expectedProvider: providerName,
+      ...(resumeSaved && pending && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
       ...(strategy ? { artworkStrategy: strategy } : {}),
       ...(images.length ? { references: images, referenceVisionConsent: true } : {}),
       ...(allowReview ? { reviewVisionConsent: true } : {}),
@@ -398,6 +412,22 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
       ...(targeted || isMotionRefinement ? { targetLayerIds: isArt ? targetLayers : motionTargets } : {}),
       ...(cues ? { dialogueCues: cues } : {}),
     });
+  };
+  const localMotion = async (edit: ObjectRecord) => {
+    setMotionEditBusy(true);
+    try {
+      const result = await api.post<{ revision: string; report?: { changed: { factor: number }[]; skipped: {target:string;property:string;reason:string}[] } }>(`${path}/motion/edit`, { revision, ...edit });
+      data.reload();
+      history.reload();
+      setKeyEdit(undefined);
+      setPlaying(false);
+      const changed = result.report?.changed ?? [];
+      const weakest = changed.length ? Math.min(...changed.map(track => track.factor)) : undefined;
+      const skipped = result.report?.skipped.length ?? 0;
+      const detail = weakest === undefined ? '' : ` ${changed.length} track(s) strengthened by at least ${weakest.toFixed(2)}×.${skipped ? ` ${skipped} unchanged.` : ''}`;
+      push('ok', 'Saved a motion draft for review.' + detail, result.report?.skipped.map(track => [track.target, track.property].filter(Boolean).join(' · ') + ' — ' + track.reason));
+    } catch (error) { fail(error); }
+    finally { setMotionEditBusy(false); }
   };
   const duration = record?.duration ?? (typeof record?.animation?.duration === 'number' ? record.animation.duration : targetDuration);
   const maxTime = Number.isFinite(duration) ? Math.max(0, duration - 0.001) : 0;
@@ -521,6 +551,15 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
         {pending?.state === 'cancelled' && <p role="status" className="notice warn">The last animation job was cancelled.</p>}
         {busyJob(pending) && pending && <div><Btn small onClick={async () => { await api.post(`/jobs/${pending.id}/cancel`); jobs.reload(); }}>Cancel current job</Btn></div>}
         {pending?.state === 'failed' && <div role="alert" className="notice bad">{pending.error?.message ?? 'The animation job failed.'}{pending.error?.recovery && <div>{pending.error.recovery}</div>}</div>}
+        {pending?.kind === 'animated_svg_generate' && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) && !!pending.checkpoints?.length && <div className="form">
+          <label><input type="checkbox" checked={resumeSaved} onChange={e=>setResumeSaved(e.target.checked)} disabled={working || pending.waiting_for_exit} /> Resume saved responses when I confirm generation again</label>
+          {resumeSaved && <Field label="Recovery point"><select value={repairStage} onChange={e=>setRepairStage(e.target.value)}>
+            <option value="">Keep all completed responses</option>
+            {pending.checkpoints.map(stage=><option key={stage.stage} value={stage.stage}>Repair from {stage.stage}</option>)}
+          </select></Field>}
+          <p className="hint">Keep the same scene, provider, settings and references. Repairing a stage repeats it and later work; earlier saved responses remain available. The result still needs your approval.</p>
+        </div>}
+
         <div className="animated-stage">
         <div className="animated-stage-heading"><span className="animated-stage-index">{stage.number}</span><div><h3>{stage.title}</h3><p>{stage.detail}</p></div></div>
         {tab === 'artwork' && <>
@@ -711,15 +750,37 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 data.reload();push('ok','Motion bound without changing the artwork. Review the new draft.');
               }}>Bind motion to this artwork</Btn>
             </details>
+            <details className="stack">
+              <summary>Add local secondary motion</summary>
+              <Field label="Preset" hint={motionPreset === 'parallax' ? 'Select top-level groups back to front. Leave extra artwork beyond the edges of the frame.' : 'Use layers such as leaves, fabric, or props. Sway needs a rig joint for its pivot.'}>
+                <select value={motionPreset} onChange={e => { setMotionPreset(e.target.value); setPresetTargets([]); }}>
+                  <option value="float">Gentle float</option>
+                  <option value="sway">Rigged sway</option>
+                  <option value="parallax">Sideways parallax</option>
+                </select>
+              </Field>
+              <div className="row gap wrap">
+                {(motionPreset === 'parallax' ? topLayers : layerIds).slice(0,120).map(id => {
+                  const order = presetTargets.indexOf(id);
+                  return <label key={id} className="row gap small"><input type="checkbox" checked={order >= 0}
+                    disabled={working || motionEditBusy || (order < 0 && presetTargets.length >= 6)}
+                    onChange={() => setPresetTargets(old => order >= 0 ? old.filter(item => item !== id) : [...old,id])} />
+                    <code>{id}</code>{motionPreset === 'parallax' && order >= 0 && <span>{order + 1}</span>}
+                  </label>;
+                })}
+              </div>
+              <Btn disabled={working || motionEditBusy || presetTargets.length < (motionPreset === 'parallax' ? 2 : 1)}
+                onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
+            </details>
             {record.animation && tracks.length > 0 && <fieldset className="choices">
               <legend>Refine selected motion targets only</legend>
-              <Field label="Motion visibility" hint="Creates a new motion draft. Artwork and unselected tracks stay unchanged.">
-                <select value={motionVisibility} disabled={working} onChange={e => setMotionVisibility(e.target.value as typeof motionVisibility)}>
-                  <option value="clear">Clearer · about 1.5× current movement</option>
-                  <option value="bold">Bold · about 2× current movement</option>
-                  <option value="x4">Very bold · about 4× current movement</option>
-                  <option value="x5">Extreme · about 5× current movement</option>
-                  <option value="x6">Maximum · about 6× current movement</option>
+              <Field label="Motion visibility" hint="Runs locally. Rig constraints can reduce the selected strength.">
+                <select value={motionVisibility} disabled={working} onChange={e => setMotionVisibility(Number(e.target.value))}>
+                  <option value="1.5">Clearer · about 1.5× current movement</option>
+                  <option value="2">Bold · about 2× current movement</option>
+                  <option value="4">Very bold · about 4× current movement</option>
+                  <option value="5">Extreme · about 5× current movement</option>
+                  <option value="6">Maximum · about 6× current movement</option>
                 </select>
               </Field>
               <div className="row gap wrap">
@@ -729,15 +790,11 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 </label>)}
               </div>
               <div className="row gap wrap">
-                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}>Refine motion</Btn>
-                <Btn kind="primary" disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target above' : 'Strengthen only the selected motion tracks'} onClick={() => generateScene('refine-motion', false, motionVisibility)}>Make motion more visible</Btn>
-                {canUndoMotionRefinement && <Btn disabled={working} title="Restore the motion from the previous revision; artwork remains unchanged" onClick={async () => {
+                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}>Refine with AI</Btn>
+                <Btn kind="primary" disabled={working || motionEditBusy || !motionTargets.length} onClick={() => localMotion({ operation:'amplify', targets:motionTargets, multiplier:motionVisibility })}>Make motion more visible</Btn>
+                {canUndoMotionRefinement && <Btn disabled={working || motionEditBusy} title="Restore the previous motion as a draft" onClick={async () => {
                   if (!previousMotion || !confirm('Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.')) return;
-                  try {
-                    await mutate('restore', { sourceRevision: previousMotion.revision });
-                    history.reload();
-                    push('ok', 'Previous motion restored as a new draft. The artwork is unchanged.');
-                  } catch (error) { fail(error); }
+                  await localMotion({ operation:'undo', sourceRevision:previousMotion.revision });
                 }}>Undo latest</Btn>}
               </div>
             </fieldset>}
@@ -747,10 +804,26 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           {tracks.length > 0 && <details className="stack"><summary>Track timeline</summary>
             {tracks.map((track,idx)=><div key={String(track.id ?? idx)} className="row gap wrap">
               <code>{String(track.target)} · {String(track.property)}</code>
-              {Array.isArray(track.keys) && (track.keys as {time:number}[]).map((key,i)=><button key={i} type="button" className="chip"
-                title={`Preview ${String(track.target)} at ${key.time.toFixed(2)} seconds`} onClick={() => { setPlaying(false); setPreviewError(false); setTime(key.time); }}>{key.time.toFixed(2)}s</button>)}
+              {Array.isArray(track.keys) && (track.keys as {time:number; value:unknown; ease?:string}[]).map((key,i)=><span key={i} className="row gap">
+                <button type="button" className="chip" title={`Preview at ${key.time.toFixed(2)} seconds`} onClick={() => { setPlaying(false); setPreviewError(false); setTime(key.time); }}>{key.time.toFixed(2)}s</button>
+                {record?.artworkApproved && typeof track.id === 'string' && ['translate','rotate','scale','opacity'].includes(String(track.property)) && !/^(walk|ik)-v1-/.test(track.id) &&
+                  <Btn small disabled={working || motionEditBusy} onClick={() => setKeyEdit({revision:record.revision,trackId:String(track.id),keyIndex:i,time:String(key.time),value:JSON.stringify(key.value),ease:key.ease ?? ''})}>Edit</Btn>}
+              </span>)}
             </div>)}
           </details>}
+          {keyEdit && <Modal title="Edit motion keyframe" onClose={() => setKeyEdit(undefined)}>
+            <div className="form">
+              <Field label="Time in seconds"><input type="number" min={0} max={duration} step="any" value={keyEdit.time} onChange={e => setKeyEdit({ ...keyEdit,time:e.target.value })}/></Field>
+              <Field label="Value" hint="Use a number or [x, y], matching the current keyframe."><input value={keyEdit.value} onChange={e => setKeyEdit({ ...keyEdit,value:e.target.value })}/></Field>
+              <Field label="Easing"><select value={keyEdit.ease} onChange={e => setKeyEdit({ ...keyEdit,ease:e.target.value })}>
+                {['','linear','smooth','easeIn','easeOut','step'].map(ease => <option key={ease} value={ease}>{ease || 'Default'}</option>)}
+              </select></Field>
+            </div>
+            <Btn kind="primary" disabled={working || motionEditBusy || !keyEdit.time.trim() || !keyEdit.value.trim()} onClick={async () => {
+              try { await localMotion({operation:'keyframe',revision:keyEdit.revision,trackId:keyEdit.trackId,keyIndex:keyEdit.keyIndex,time:Number(keyEdit.time),value:JSON.parse(keyEdit.value),ease:keyEdit.ease || null}); }
+              catch (error) { fail(error); }
+            }}>Save motion draft</Btn>
+          </Modal>}
           {tracks.length > 0 && <p className="muted small">{tracks.length} motion track{tracks.length === 1 ? '' : 's'} over {duration.toFixed(2)} seconds.</p>}
           {record?.state === 'draft' && record.animation && <Btn kind="primary" disabled={working || previewError || previewedRevision !== revision} onClick={() => mutate('approve')}>Approve previewed animation</Btn>}
           {record && <Btn disabled={working} onClick={beginEdit}>Edit animation JSON…</Btn>}

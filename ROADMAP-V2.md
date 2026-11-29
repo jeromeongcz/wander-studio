@@ -1,6 +1,6 @@
 # Wander Studio — roadmap v2
 
-Status: Phase 1A implemented and locally verified; integration review pending. Other phases remain planned. Keep main unchanged. Integrate reviewed and tested phase branches into develop/roadmap-v2 in dependency order.
+Status: Phase 1A implemented and locally verified; integration review pending. Phase 1B project-job recovery is implemented and locally verified; its remaining scope is listed below. Phase 2 has a partial implementation. Phase 3 is implemented and locally verified. Phase 4 is implemented and locally verified. Phases 5–7 remain planned. Keep main unchanged. Integrate reviewed and tested phase branches into develop/roadmap-v2 in dependency order.
 
 ## Phase 1A — feature/security-hardening
 
@@ -12,17 +12,27 @@ Verification (2026-11-29): server/web typechecks and production web build pass; 
 
 - [ ] Persistent checkpoints, stage resume, error classification, bounded retries, cancellation, restart recovery, watchdog, resource checks, targeted repair, job manager and render recovery.
 
+Verification (2026-11-29, Linux / Node 24.22.3): server/web typechecks and production build pass; full suite **275 passed, 0 failed, 3 capability skips** (278 total).
+
+Verified Phase 1B implementation: durable response checkpoints, explicit resume/repair, integrity checks, ownership/provider pinning, bounded safe retries, cancellation/watchdog handling, resource admission and recovery controls. See `docs/roadmap-v2/phase-1b.md` for tests and limitations. **The full Phase 1B checkbox remains open** because standalone Research Studio batches still lack durable per-response resume. Integration approval is also pending.
+
 ## Phase 2 — feature/ai-token-optimization
 
 - [ ] Usage metadata and budgets, quality profiles, adaptive multi-pass, prompt/reference caching, explicit model routing.
 
+Phase 2 currently covers provider-scoped model overrides, optional Animated SVG text output caps, and provider-reported usage for supported text requests. Adaptive passes, prompt/reference caching, aggregate budgets and broader usage reporting remain open. See `docs/roadmap-v2/phase-2.md`.
+
 ## Phase 3 — feature/animation-engine-v2
 
-- [ ] Deterministic motion amplification, motion validation, timeline, keyframes, rig constraints, presets, secondary motion, parallax.
+- [x] Deterministic motion amplification, motion validation, timeline, keyframes, rig constraints, presets, secondary motion, parallax.
+
+Phase 3 adds local motion strengthening, numeric keyframe editing and undo, rig-aware bounds, and local float, sway, and parallax presets. A six-second CPU preview fixture measured 6 pixels of subject travel before amplification and 24 pixels at 4×. Server and web typechecks and production build passed. Full suite: **290 passed, 0 failed, 3 capability skips**. See `docs/roadmap-v2/phase-3.md`. Integration review is pending.
 
 ## Phase 4 — feature/render-optimization
 
-- [ ] Proxy previews, cache integrity and reuse, SVG optimization, hardware-aware encoding, resource scheduling, benchmarks.
+- [x] Proxy previews, cache integrity and reuse, SVG optimization, hardware-aware encoding, resource scheduling, benchmarks.
+
+Phase 4 uses smaller composition proxies, verified render caches, shared render scheduling, static SVG serialization reuse and optional hardware encoding for composition masters. A CPU fixture measured 859 ms for the cold full-size frame, 277 ms for the cold proxy, and 2 ms for a repeat proxy. Typechecks and the production build passed. Full suite: **295 passed, 0 failed, 3 capability skips**. See `docs/roadmap-v2/phase-4.md`. Integration review is pending.
 
 ## Phase 5 — feature/production-workflow
 

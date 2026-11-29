@@ -22,3 +22,9 @@ The roadmap is an acceptance checklist, not evidence that branch scaffolding is 
 ## Dependency policy
 
 Open phase PRs against `develop/roadmap-v2`. Dependent work may include tested prerequisite commits on its own feature branch while integration approval is pending. Refresh branches after approved integration merges. Never mark downstream phases complete merely because a foundation API or existing partial feature exists. Never merge main without user approval.
+
+## Delivered branch status
+
+- Phase 1A is implemented and locally verified on `feature/security-hardening`, PR #7, targeting integration. No integration or main merge has occurred.
+- Phase 1B project-job recovery is implemented on `feature/job-reliability-recovery`, including Phase 1A prerequisites. Its implementation notes identify the remaining standalone Research Studio checkpoint gap, and the master checkbox stays open.
+- Phases 2–7 have not been implemented by this execution. Existing features listed above do not constitute completion of those phases. Full provider usage/token budgeting and deterministic motion amplification remain outstanding priorities after Phase 1B.

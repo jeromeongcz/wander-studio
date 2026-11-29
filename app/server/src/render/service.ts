@@ -1,6 +1,10 @@
+import { availableParallelism } from 'node:os';
+import { RenderCache } from './render-cache.ts';
+import { RenderScheduler } from './scheduler.ts';
+import { probeEncoder, requestedEncoder } from './encoder.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, stat, symlink, unlink, writeFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { filterPath, fontFullName, systemFontDirs } from '../platform.ts';
 import { basename, dirname, extname, join } from 'node:path';
 import { Engine, EngineError, canonical } from '../engine.ts';
@@ -46,6 +50,7 @@ export interface RenderRow {
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const cpuThreads = Math.min(2, availableParallelism());
 const q = filterPath; // quote a path inside an ffmpeg filter option
 
 export class RenderService {
@@ -55,6 +60,11 @@ export class RenderService {
   config: AppConfig;
   ffmpeg: string;
   ffprobe: string;
+
+  readonly scheduler = new RenderScheduler();
+  private verifiedCache = new RenderCache();
+  private hardwareAvailable: boolean | undefined;
+  private previewFrames = new Map<string, Buffer>();
 
   constructor(engine: Engine, assets: AssetService, audio: AudioService, config: AppConfig) {
     this.engine = engine;
@@ -296,18 +306,14 @@ export class RenderService {
     return style && isStyle(style) ? { style } : undefined;
   }
 
-  private previews: Promise<unknown> = Promise.resolve();
-
-  /** A short, small video of the change into one scene and the start of its movement. Silent; not a finished render. */
+  /** A short, small video showing the scene transition and the start of its motion. */
   previewScene(compId: string, sceneId: string, withCaptions = true): Promise<Buffer> {
-    // one at a time: the screen asks for many, and each one uses every processor core
-    const next = this.previews.then(() => this.drawPreview(compId, sceneId, withCaptions));
-    this.previews = next.catch(() => {});
-    return next;
+    return this.scheduler.run('preview', () => this.drawPreview(compId, sceneId, withCaptions));
   }
 
   private async drawPreview(compId: string, sceneId: string, withCaptions: boolean): Promise<Buffer> {
-    const tl = validateTimelineShape(this.engine.getContent(compId));
+    const original = validateTimelineShape(this.engine.getContent(compId));
+    const tl = proxyTimeline(original);
     const k = tl.scenes.findIndex((s) => s.scene_id === sceneId);
     if (k < 0) throw new EngineError('NOT_FOUND', `Scene ${sceneId} is not in this timeline`);
     const cur = tl.scenes[k];
@@ -315,16 +321,20 @@ export class RenderService {
     const lead = prev ? Math.min(1.2, prev.duration) : 0;
     const seconds = lead + Math.min(2.5, cur.duration);
     const inputs: string[] = [];
+    const hashes: string[] = [];
     if (prev) {
       const clip = await this.ensureSceneClip(tl, prev);
+      hashes.push(clip.hash);
       const length = prev.duration + this.preroll(tl, prev);
       inputs.push('-ss', Math.max(0, length - lead).toFixed(3), '-i', clip.path);
     }
-    inputs.push('-i', (await this.ensureSceneClip(tl, cur)).path);
+    const clip = await this.ensureSceneClip(tl, cur);
+    hashes.push(clip.hash);
+    inputs.push('-i', clip.path);
     // clip paths are content hashes, so the same pictures, settings and transition give the same preview
     const pair: Timeline = prev ? { ...tl, scenes: [{ ...prev, start: 0 }, { ...cur, start: lead }] } : { ...tl, scenes: [{ ...cur, start: 0 }] };
     const graph = videoGraph(pair);
-    // captions are drawn at full size, as in the final render; the preview starts `lead` seconds before this scene.
+    // Captions are laid out in proxy coordinates. The preview starts `lead` seconds before this scene.
     // Only this scene's own captions are shown, so moving another scene's captions leaves this preview as it is.
     const picture: string[] = [];
     if (withCaptions && tl.captions.enabled) {
@@ -333,19 +343,10 @@ export class RenderService {
       const ass = await this.assFile({ ...tl, captions: { ...tl.captions, words, placement } }, cur.start - lead);
       picture.push(`ass=filename=${q(ass.path)}:fontsdir=${q(ass.fontsDir)}`);
     }
-    picture.push('scale=360:-2', 'format=yuv420p');
+    picture.push('format=yuv420p');
     const args = [...inputs, '-filter_complex', [...graph.filters, `[${graph.out}]${picture.join(',')}[v]`].join(';'), '-map', '[v]', '-t', seconds.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-movflags', '+faststart'];
-    const out = this.cache('preview', `scene_${createHash('sha256').update(JSON.stringify(args)).digest('hex').slice(0, 32)}.mp4`);
-    if (existsSync(out)) return readFile(out);
-    await mkdir(dirname(out), { recursive: true });
-    const tmp = `${out}.${ulid()}.tmp.mp4`;
-    try {
-      await run(this.ffmpeg, ['-hide_banner', '-nostats', '-y', ...args, tmp], { timeout: 180_000 });
-      await rename(tmp, out);
-    } catch (e) {
-      await unlink(tmp).catch(() => {});
-      throw e;
-    }
+    const out = this.cache('preview', `scene_${createHash('sha256').update(JSON.stringify({args,hashes})).digest('hex').slice(0, 32)}.mp4`);
+    await this.verifiedCache.ensure(out, tmp => this.runVideo([...args, tmp], 180_000));
     return readFile(out);
   }
 
@@ -355,10 +356,12 @@ export class RenderService {
   }
 
   // ---- rendering ----
-  private async ensureSceneClip(tl: Timeline, s: TimelineScene, signal?: AbortSignal): Promise<{ path: string; cached: boolean }> {
+  private async ensureSceneClip(tl: Timeline, s: TimelineScene, signal?: AbortSignal): Promise<{ path: string; cached: boolean; hash: string }> {
     if (!s.asset) throw new EngineError('RENDER_INPUT', `Scene "${s.title}" has no asset`);
     const src = join(this.config.root, s.asset.rel_path);
     if (!existsSync(src)) throw new EngineError('RENDER_INPUT', `Asset file for scene "${s.title}" is missing`);
+    const source = await this.verifiedCache.fingerprint(src).catch(() => null);
+    if (!source || source.hash !== s.asset.sha256) throw new EngineError('RENDER_INPUT', `Asset file for scene "${s.title}" differs from its approved source. Restore or reimport it.`);
     const tIn = this.preroll(tl, s);
     const spec: SceneClipSpec = {
       asset: { path: src, kind: s.asset.kind, width: s.asset.width, height: s.asset.height, sha256: s.asset.sha256, ...(s.asset.animated ? {animated:s.asset.animated} : {}) },
@@ -375,17 +378,7 @@ export class RenderService {
       ...(s.look ? { look: s.look } : {}),
     };
     const out = this.cache('scene_clips', `${sceneClipKey(spec)}.mp4`);
-    if (existsSync(out) && (await stat(out)).size > 0) return { path: out, cached: true };
-    await mkdir(dirname(out), { recursive: true });
-    const tmp = `${out}.${ulid()}.tmp.mp4`;
-    try {
-      await run(this.ffmpeg, ['-hide_banner', '-nostats', '-y', ...sceneClipArgs(spec, tmp)], { timeout: 300_000, signal });
-      await rename(tmp, out);
-    } catch (e) {
-      await unlink(tmp).catch(() => {});
-      throw e;
-    }
-    return { path: out, cached: false };
+    return this.verifiedCache.ensure(out, tmp => this.runVideo(sceneClipArgs(spec, tmp, cpuThreads), 300_000, signal), signal);
   }
 
   private async ensureMix(tl: Timeline, signal?: AbortSignal): Promise<string> {
@@ -401,18 +394,11 @@ export class RenderService {
       duration: tl.duration,
     });
     for (const p of graph.inputs) if (!existsSync(p)) throw new EngineError('RENDER_INPUT', 'An audio file used by this composition is missing');
-    const key = createHash('sha256').update(graph.filter + graph.inputs.join('|')).digest('hex').slice(0, 32);
+    const inputs: string[] = [];
+    for (const path of graph.inputs) inputs.push((await this.verifiedCache.fingerprint(path)).hash);
+    const key = createHash('sha256').update(JSON.stringify({ filter: graph.filter, inputs })).digest('hex').slice(0, 32);
     const out = this.cache('mix', `${key}.wav`);
-    if (existsSync(out)) return out;
-    await mkdir(dirname(out), { recursive: true });
-    const tmp = `${out}.${ulid()}.tmp.wav`;
-    try {
-      await run(this.ffmpeg, ['-hide_banner', '-nostats', '-y', ...graph.inputs.flatMap((p) => ['-i', p]), '-filter_complex', graph.filter, '-map', graph.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', tmp], { timeout: 300_000, signal });
-      await rename(tmp, out);
-    } catch (e) {
-      await unlink(tmp).catch(() => {});
-      throw e;
-    }
+    await this.verifiedCache.ensure(out, tmp => this.runVideo([...graph.inputs.flatMap(p => ['-i', p]), '-filter_complex', graph.filter, '-map', graph.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', tmp], 300_000, signal), signal);
     return out;
   }
 
@@ -420,16 +406,7 @@ export class RenderService {
   private async effectSounds(tl: Timeline, signal?: AbortSignal) {
     const make = async (name: string, args: string[]) => {
       const out = this.cache('effects', name);
-      if (existsSync(out)) return out;
-      await mkdir(dirname(out), { recursive: true });
-      const tmp = `${out}.${ulid()}.tmp.wav`;
-      try {
-        await run(this.ffmpeg, ['-hide_banner', '-nostats', '-y', ...args, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', tmp], { timeout: 120_000, signal });
-        await rename(tmp, out);
-      } catch (e) {
-        await unlink(tmp).catch(() => {});
-        throw e;
-      }
+      await this.verifiedCache.ensure(out, temp => this.runVideo([...args, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', temp], 120_000, signal), signal);
       return out;
     };
     const hit = await make('hit_v1.wav', ['-f', 'lavfi', '-i', 'sine=frequency=52:duration=0.6', '-f', 'lavfi', '-i', 'anoisesrc=color=brown:amplitude=0.9:duration=0.18:seed=7', '-filter_complex', '[0:a]volume=3,afade=t=out:st=0.03:d=0.57:curve=exp[a];[1:a]afade=t=out:st=0.01:d=0.17[b];[a][b]amix=inputs=2:normalize=0:duration=longest']);
@@ -460,12 +437,16 @@ export class RenderService {
   }
 
   private async assFile(tl: Timeline, offset = 0): Promise<{ path: string; fontsDir: string }> {
-    const fmt = parseFormat(tl.format.id, { fps: tl.format.fps, bitrate: tl.format.bitrate });
+    const fmt = { ...parseFormat(tl.format.id, { fps: tl.format.fps, bitrate: tl.format.bitrate }), width: tl.format.width, height: tl.format.height };
     const text = buildAss({ words: tl.captions.words, style: tl.captions.style, format: fmt, zone: safeZoneFor(fmt), placement: tl.captions.placement, offset, mode: tl.captions.mode });
     const path = this.cache('ass', `${createHash('sha256').update(text).digest('hex').slice(0, 24)}.ass`);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, text, 'utf8');
     return { path, fontsDir: await this.prepareFonts(tl.captions.style.font_family) };
+  }
+
+  private async runVideo(args: string[], timeout: number, signal?: AbortSignal) {
+    await run(this.ffmpeg, ['-hide_banner', '-nostats', '-y', '-filter_threads', String(cpuThreads), '-filter_complex_threads', String(cpuThreads), ...args], { timeout, signal });
   }
 
   private async compose(tl: Timeline, clips: string[], mix: string, variant: 'captioned' | 'clean', out: string, signal?: AbortSignal) {
@@ -481,18 +462,29 @@ export class RenderService {
     filters.push(`[${last}]format=yuv420p[vout]`);
     // film grain costs a lot of bits: cap the rate so an effects render stays a normal upload size
     const rate = tl.format.bitrate ? ['-b:v', tl.format.bitrate] : tl.effects ? ['-crf', '23', '-maxrate', '12M', '-bufsize', '24M'] : ['-crf', '20'];
-    await run(
-      this.ffmpeg,
-      ['-hide_banner', '-nostats', '-y', ...clips.flatMap((c) => ['-i', c]), '-i', mix, '-filter_complex', filters.join(';'), '-map', '[vout]', '-map', `${clips.length}:a`, '-t', tl.duration.toFixed(3), '-c:v', 'libx264', '-preset', 'medium', ...rate, '-pix_fmt', 'yuv420p', '-r', String(fps), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out],
-      { timeout: 900_000, signal },
-    );
+    const candidate = requestedEncoder();
+    if (candidate && this.hardwareAvailable === undefined) this.hardwareAvailable = await probeEncoder(this.ffmpeg, candidate, signal);
+    const inputs = [...clips.flatMap(c => ['-i', c]), '-i', mix, '-filter_complex', filters.join(';'), '-map', '[vout]', '-map', `${clips.length}:a`, '-t', tl.duration.toFixed(3)];
+    const output = ['-pix_fmt', 'yuv420p', '-r', String(fps), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out];
+    if (candidate && this.hardwareAvailable) {
+      try {
+        await this.runVideo([...inputs, '-c:v', candidate, '-b:v', tl.format.bitrate ?? '8M', ...output], 900_000, signal);
+        await this.verify(out, tl, signal);
+        return;
+      } catch {
+        signal?.throwIfAborted();
+        this.hardwareAvailable = false;
+      }
+    }
+    await this.runVideo([...inputs, '-c:v', 'libx264', '-threads', String(cpuThreads), '-preset', 'medium', ...rate, ...output], 900_000, signal);
+
   }
 
   /** Never report success unless the output is real: ffprobe must see the expected streams, size and duration. */
-  private async verify(file: string, tl: Timeline) {
+  private async verify(file: string, tl: Timeline, signal?: AbortSignal) {
     const bytes = (await stat(file).catch(() => null))?.size ?? 0;
     if (bytes <= 0) throw new EngineError('RENDER_VERIFY', 'Render produced an empty file');
-    const { stdout } = await run(this.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 60_000 });
+    const { stdout } = await run(this.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 60_000, signal });
     const j = JSON.parse(stdout) as { streams: { codec_type: string; codec_name: string; width?: number; height?: number }[]; format: { duration: string } };
     const v = j.streams.find((s) => s.codec_type === 'video');
     const a = j.streams.find((s) => s.codec_type === 'audio');
@@ -507,7 +499,16 @@ export class RenderService {
   }
 
   /** Render a composition's stored timeline to verified MP4 masters. Scene clips are cached, so unchanged scenes are not re-rendered. */
-  async render(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void } = {}): Promise<{ renders: RenderRow[]; scenes: { scene_id: string; cached: boolean }[] }> {
+  async render(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void; beforeStart?: () => void } = {}): Promise<{ renders: RenderRow[]; scenes: { scene_id: string; cached: boolean }[] }> {
+    const version = this.engine.get(compId).current_version_id;
+    return this.scheduler.run('export', () => {
+      if (this.engine.get(compId).current_version_id !== version) throw new EngineError('STALE', 'The timeline changed while this export was waiting. Start the render again.');
+      opts.beforeStart?.();
+      return this.renderTimeline(compId, variants, opts);
+    }, opts.signal);
+  }
+
+  private async renderTimeline(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void }) {
     const comp = this.engine.get(compId);
     const tl = validateTimelineShape(this.engine.getContent(compId));
     if (!variants.length || !variants.every((v) => v === 'captioned' || v === 'clean')) throw new EngineError('VALIDATION', 'variants must be captioned and/or clean');
@@ -535,7 +536,8 @@ export class RenderService {
       await mkdir(dirname(out), { recursive: true });
       try {
         await this.compose(tl, clips, mix, variant, out, signal);
-        const v = await this.verify(out, tl);
+        const v = await this.verify(out, tl, signal);
+        signal?.throwIfAborted();
         const row: RenderRow = { id, project_id: comp.project_id, lang_code: tl.lang, format: tl.format.id, variant, rel_path: rel, width: v.width, height: v.height, fps: tl.format.fps, duration_seconds: v.duration, bytes: v.bytes, sha256: await sha256File(out), has_audio: 1, timeline_hash: hash, created_at: new Date().toISOString() };
         this.engine.db
           .prepare('INSERT INTO renders (id, project_id, lang_code, format, variant, rel_path, width, height, fps, duration_seconds, bytes, sha256, has_audio, timeline_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -565,25 +567,51 @@ export class RenderService {
   }
 
   /** One frame at global time t with the live caption overlay, for previewing styling and safe zones. */
-  async previewFrame(compId: string, t: number, withCaptions = true): Promise<Buffer> {
-    const tl = validateTimelineShape(this.engine.getContent(compId));
+  previewFrame(compId: string, t: number, withCaptions = true, proxy = false): Promise<Buffer> {
+    return this.scheduler.run('preview', () => this.drawPreviewFrame(compId, t, withCaptions, proxy));
+  }
+
+  private async drawPreviewFrame(compId: string, t: number, withCaptions: boolean, proxy: boolean): Promise<Buffer> {
+    const original = validateTimelineShape(this.engine.getContent(compId));
+    const tl = proxy ? proxyTimeline(original) : original;
     if (!(t >= 0 && t <= tl.duration)) throw new EngineError('VALIDATION', `t must be between 0 and ${tl.duration}`);
     const s = [...tl.scenes].reverse().find((x) => x.start <= t) ?? tl.scenes[0];
     const clip = await this.ensureSceneClip(tl, s);
     const local = Math.max(0, t - s.start + this.preroll(tl, s));
-    const out = this.cache('preview', `${ulid()}.png`);
-    await mkdir(dirname(out), { recursive: true });
     const vf: string[] = [];
     if (withCaptions && tl.captions.enabled) {
       // with input seeking the frame's timestamp restarts at 0, so shift caption times by t
       const ass = await this.assFile(tl, t);
       vf.push(`ass=filename=${q(ass.path)}:fontsdir=${q(ass.fontsDir)}`);
     }
+    const frameTime = Math.min(local, (Math.max(2, Math.round((s.duration + this.preroll(tl, s)) * tl.format.fps)) - 1) / tl.format.fps);
+    const args = ['-ss', (Math.floor(frameTime * 1_000_000) / 1_000_000).toFixed(6), '-i', clip.path, ...(vf.length ? ['-vf', vf.join(',')] : []), '-frames:v', '1', '-threads', '1'];
+    const key = createHash('sha256').update(JSON.stringify({args,clip:clip.hash})).digest('hex');
+    const cached = this.previewFrames.get(key);
+    if (cached) {
+      this.previewFrames.delete(key);
+      this.previewFrames.set(key, cached);
+      return cached;
+    }
+    const out = this.cache('preview', `${ulid()}.tmp.png`);
+    await mkdir(dirname(out), { recursive: true });
     try {
-      await run(this.ffmpeg, ['-hide_banner', '-nostats', '-y', '-ss', local.toFixed(3), '-i', clip.path, ...(vf.length ? ['-vf', vf.join(',')] : []), '-frames:v', '1', out], { timeout: 60_000 });
-      return await readFile(out);
+      await this.runVideo([...args, out], 60_000);
+      const frame = await readFile(out);
+      if (frame.length <= 1_000_000) {
+        if (this.previewFrames.size >= 12) this.previewFrames.delete(this.previewFrames.keys().next().value!);
+        this.previewFrames.set(key, frame);
+      }
+      return frame;
     } finally {
-      await unlink(out).catch(() => {});
+      await rm(out, { force: true });
     }
   }
+}
+
+export function proxyTimeline(timeline: Timeline): Timeline {
+  const { width, height } = timeline.format;
+  const scale = Math.min(1, 640 / Math.max(width, height));
+  const even = (pixels: number) => Math.max(2, Math.round(pixels * scale / 2) * 2);
+  return { ...timeline, format: { ...timeline.format, width: even(width), height: even(height) } };
 }

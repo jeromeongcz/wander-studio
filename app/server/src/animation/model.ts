@@ -151,7 +151,10 @@ function compileIK(value:unknown,d:Drawing):unknown[] {
       const k=record(key);
       return {time:k.time,target:k.target,ease:k.ease};
     });
-    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake).tracks;
+    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake).tracks.map(track => ({
+      ...track,
+      id: 'ik-v1-' + createHash('sha256').update(track.target + ' ' + track.property).digest('hex').slice(0,22),
+    }));
   });
 }
 
@@ -251,7 +254,8 @@ export function readMotion(input:unknown,d:Drawing):Motion {
   });
   return {duration,tracks};
 }
-export function readRig(input:unknown,d:Drawing,m:Motion):unknown {
+export type Rig = { joints: { id:string; target:string; parent?:string; pivot:[number,number]; min?:number; max?:number }[] };
+export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
   if(input===undefined||input===null)return undefined;
   const {joints}=record(input);
   if(!Array.isArray(joints)||!joints.length||joints.length>64)return bad('Use 1–64 rig joints.');
@@ -291,7 +295,29 @@ function value(t:MotionTrack,sec:number):MotionValue {
   return Array.isArray(a.value)&&Array.isArray(b.value)?[lerp(a.value[0],b.value[0]),lerp(a.value[1],b.value[1])]:lerp(a.value as number,b.value as number);
 }
 const fmt=(x:number)=>Number(x.toFixed(4));
-export function drawFrame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:{hiddenTargets?:readonly string[]}):string {
+type FrameOptions = {hiddenTargets?:readonly string[]};
+
+/** Serialize static subtrees once for an export while retaining byte-identical frame output. */
+export function prepareFrameRenderer(d:Drawing, m:Motion, w:number, h:number, options?:FrameOptions) {
+  const dynamic = new Set<El>([d.root]);
+  for (const id of [...m.tracks.map(track => track.target), ...(options?.hiddenTargets ?? [])]) {
+    for (let node = d.ids.get(id); node && !dynamic.has(node); node = node.parent) dynamic.add(node);
+  }
+  const staticXml = new Map<El,string>();
+  const empty = new Map<string,Record<string,string>>();
+  const collect = (node:El) => {
+    if (!dynamic.has(node)) staticXml.set(node, serial(node, {}, empty));
+    else for (const child of node.children) if (typeof child !== 'string') collect(child);
+  };
+  collect(d.root);
+  return (seconds:number) => frame(d,m,seconds,w,h,options,staticXml);
+}
+
+export function drawFrame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:FrameOptions):string {
+  return frame(d,m,sec,w,h,options);
+}
+
+function frame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:FrameOptions,staticXml?:Map<El,string>):string {
   const changed=new Map<string,Record<string,string>>();const motions=new Map<string,Partial<Record<MotionTrack['property'],string>>>();
   const at=Math.min(m.duration,Math.max(0,Number.isFinite(sec)?sec:0));
   for(const t of m.tracks){
@@ -308,10 +334,12 @@ export function drawFrame(d:Drawing,m:Motion,sec:number,w:number,h:number,option
   for(const id of options?.hiddenTargets??[]){
     if(d.ids.has(id))changed.set(id,{...changed.get(id),display:'none',visibility:'hidden'});
   }
-  return serial(d.root,{width:String(w),height:String(h),xmlns:NS},changed);
+  return serial(d.root,{width:String(w),height:String(h),xmlns:NS},changed,staticXml);
 }
-function serial(el:El,extra:Record<string,string>,changed:Map<string,Record<string,string>>):string{
+function serial(el:El,extra:Record<string,string>,changed:Map<string,Record<string,string>>,staticXml?:Map<El,string>):string{
+  const cached = staticXml?.get(el);
+  if (cached !== undefined) return cached;
   const props={...el.attr,...changed.get(el.attr.id),...extra};
-  return `<${el.tag}${Object.entries(props).map(([k,v])=>` ${k}="${escape(v)}"`).join('')}>${el.children.map(v=>typeof v==='string'?escape(v):serial(v,{},changed)).join('')}</${el.tag}>`;
+  return `<${el.tag}${Object.entries(props).map(([k,v])=>` ${k}="${escape(v)}"`).join('')}>${el.children.map(v=>typeof v==='string'?escape(v):serial(v,{},changed,staticXml)).join('')}</${el.tag}>`;
 }
 export function canonicalArtwork(d:Drawing):string{return serial(d.root,{xmlns:NS},new Map());}

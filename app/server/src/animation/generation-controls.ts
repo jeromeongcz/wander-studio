@@ -13,6 +13,7 @@ export interface AnimatedGenerationControls {
   maxRevisions?: number;
   /** If pixels cannot be reviewed, use text-only critique or stop the optional review. */
   reviewFallback?: AnimatedReviewFallback;
+  textOutputTokenLimit?: number;
   stageBudgets?: Partial<Record<AnimatedBudgetStage, AnimatedStageBudget>>;
 }
 
@@ -42,6 +43,7 @@ export function readAnimatedGenerationControls(input: unknown = {}): AnimatedGen
     if (src.reviewFallback !== 'source-only' && src.reviewFallback !== 'skip') throw new EngineError('VALIDATION', 'Choose source-only or skip for the animation review fallback.');
     out.reviewFallback = src.reviewFallback;
   }
+  if (src.textOutputTokenLimit !== undefined) out.textOutputTokenLimit = integer(src.textOutputTokenLimit, 1, 128_000, 'Text output token limit');
   if (src.stageBudgets !== undefined) {
     const budgets: NonNullable<AnimatedGenerationControls['stageBudgets']> = {};
     for (const [key, value] of Object.entries(controlsRecord(src.stageBudgets, 'stage budgets'))) {
