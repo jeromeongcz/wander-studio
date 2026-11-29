@@ -869,8 +869,13 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const b = body(req);
     if (typeof b.project_id !== 'string' || typeof b.kind !== 'string') throw new EngineError('VALIDATION', 'project_id and kind are required');
     if (b.kind === 'animated_svg_generate' || b.kind === 'animated_svg_render') throw new EngineError('VALIDATION','Use the scene animation action.');
-    return reply.status(202).send(studio.jobs.enqueue(b.kind, { projectId: b.project_id, artifactId: b.artifact_id, params: b.params }));
+    return reply.status(202).send(studio.jobs.enqueue(b.kind, { projectId: b.project_id, artifactId: b.artifact_id, params: b.params, priority:b.priority }));
   });
+  app.get('/render/queue/settings', async()=>studio.jobs.queue.policy());
+  app.put('/render/queue/settings', async(req)=>studio.jobs.configureQueue(body(req)));
+  app.post('/jobs/:id/priority',async(req)=>studio.jobs.prioritize((req.params as {id:string}).id,body(req).priority));
+  app.post('/jobs/:id/pause',async(req)=>studio.jobs.pause((req.params as {id:string}).id));
+  app.post('/jobs/:id/resume',async(req)=>studio.jobs.resume((req.params as {id:string}).id));
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
   app.get('/jobs/:id/checkpoints', async (req) => studio.jobs.get((req.params as { id: string }).id).checkpoints);

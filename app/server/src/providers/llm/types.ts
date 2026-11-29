@@ -72,10 +72,12 @@ export type LLMProvider = BaseLLMProvider | TextLLMProvider;
 /** Thrown when the active LLM provider cannot perform a text generation. */
 export class LLMProviderError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  details?: unknown;
+  constructor(code: string, message: string, details?:unknown) {
     super(message);
     this.name = 'LLMProviderError';
     this.code = code;
+    this.details=details;
   }
 }
 

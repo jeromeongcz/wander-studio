@@ -1,4 +1,5 @@
 import { JobCheckpoints, classifyJobError, type CheckpointOptions, type StageCheckpoint } from './job-checkpoints.ts';
+import { RenderQueueStore, renderJob, type RenderQueuePolicy } from './render/queue-policy.ts';
 import { redact } from './redact.ts';
 import { Engine, EngineError } from './engine.ts';
 import { ulid } from '../../shared/src/index.ts';
@@ -24,6 +25,7 @@ export interface Job {
   finished_at: string | null;
   checkpoints?: StageCheckpoint[];
   waiting_for_exit?: boolean;
+  queue?: {priority:number;paused:boolean;pause_requested:boolean;next_at:number;provider_id:string|null};
 }
 export interface JobCtx {
   job: Job;
@@ -31,6 +33,7 @@ export interface JobCtx {
   signal: AbortSignal;
   progress(pct: number, message?: string): void;
   heartbeat(): void;
+  pausePoint(): void;
   checkpoint<T>(stage: string, input: unknown, operation: () => Promise<T>, options?: CheckpointOptions<T>): Promise<T>;
   log(msg: string, level?: 'info' | 'warn' | 'error'): void;
 }
@@ -71,11 +74,16 @@ export class JobRunner {
   private beforeStart?: (job: Job) => Promise<void>;
   private controllers = new Map<string, AbortController>();
   private pumping = false;
+  readonly queue: RenderQueueStore;
+  private wakeTimer?: ReturnType<typeof setTimeout>;
+  onPolicy?: (policy:RenderQueuePolicy)=>void;
+  onSettled?:()=>Promise<void>;
   private sanitize: (value: unknown) => any;
   private waiters: (() => void)[] = [];
 
   constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact, options: { stallTimeoutMs?: number; beforeStart?: (job: Job) => Promise<void> } = {}) {
     this.engine = engine;
+    this.queue = new RenderQueueStore(engine);
     this.sanitize = sanitize;
     this.handlers = handlers;
     this.checkpoints = new JobCheckpoints(engine, sanitize);
@@ -91,13 +99,14 @@ export class JobRunner {
         this.patch(id, { state: 'failed', message, finished_at: now(), error: JSON.stringify({ code: 'INTERRUPTED', message, recovery: RECOVERY.INTERRUPTED, classification: 'interrupted' }) });
       }
     });
+    this.engine.db.prepare("UPDATE job_queue SET active_key=NULL WHERE job_id IN (SELECT id FROM jobs WHERE state NOT IN ('queued','running'))").run();
     if ((this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued'").get() as { n: number }).n) queueMicrotask(() => void this.pump());
   }
 
   get(id: string): Job {
     const r = this.engine.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as any;
     if (!r) throw new EngineError('NOT_FOUND', `Job ${id} not found`);
-    return { ...rowToJob(r, this.sanitize), checkpoints: this.checkpoints.list(id), waiting_for_exit: this.controllers.has(id) && !['queued', 'running'].includes(r.state) };
+    return { ...rowToJob(r, this.sanitize), queue: this.queueInfo(id), checkpoints: this.checkpoints.list(id), waiting_for_exit: this.controllers.has(id) && !['queued', 'running'].includes(r.state) };
   }
 
   list(projectId?: string, state?: string): Job[] {
@@ -105,10 +114,10 @@ export class JobRunner {
     const args: string[] = [];
     if (projectId) (where.push('project_id = ?'), args.push(projectId));
     if (state) (where.push('state = ?'), args.push(state));
-    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map((row) => ({ ...rowToJob(row, this.sanitize), checkpoints: this.checkpoints.list(row.id), waiting_for_exit: this.controllers.has(row.id) && !['queued', 'running'].includes(row.state) }));
+    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map((row) => ({ ...rowToJob(row, this.sanitize), queue: this.queueInfo(row.id), checkpoints: this.checkpoints.list(row.id), waiting_for_exit: this.controllers.has(row.id) && !['queued', 'running'].includes(row.state) }));
   }
 
-  enqueue(kind: string, opts: { projectId: string; artifactId?: string; params?: Record<string, unknown>; retryOf?: string; fromStage?: string }): Job {
+  enqueue(kind: string, opts: { projectId: string; artifactId?: string; params?: Record<string, unknown>; retryOf?: string; fromStage?: string; priority?:number }): Job {
     if (!this.handlers[kind]) throw new EngineError('VALIDATION', `Unknown job kind "${kind}"`);
     this.engine.getProject(opts.projectId);
     if (opts.artifactId && this.engine.get(opts.artifactId).project_id !== opts.projectId) throw new EngineError('VALIDATION', 'Artifact belongs to a different project');
@@ -130,12 +139,19 @@ export class JobRunner {
       if (source.superseded_by) throw new EngineError('BAD_TRANSITION', 'A later attempt already exists. Open that attempt to continue recovery.');
       if (opts.fromStage !== undefined && !this.checkpoints.list(source.id).some((s) => s.stage === opts.fromStage)) throw new EngineError('VALIDATION', 'Choose an existing stage to repair');
     }
+    const priority = opts.priority ?? (opts.retryOf ? this.queue.get(opts.retryOf).priority : 0);
+    this.validatePriority(priority);
+    const targets = opts.retryOf ? JSON.parse(this.queue.get(opts.retryOf).targets_json) : this.queue.targets(kind,opts.projectId,opts.params??{});
+    const key = this.queue.key(kind,opts.projectId,opts.params??{},targets);
+    if(key){const duplicate=this.engine.db.prepare('SELECT job_id FROM job_queue WHERE active_key=?').get(key) as {job_id:string}|undefined;if(duplicate)return this.get(duplicate.job_id);}
     const id = ulid();
     const t = now();
     this.engine.tx(() => {
       this.engine.db
         .prepare('INSERT INTO jobs (id, project_id, artifact_id, kind, state, params_json, retry_of, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, opts.projectId, opts.artifactId ?? null, kind, 'queued', JSON.stringify(opts.params ?? {}), opts.retryOf ?? null, t, t);
+      const provider = (opts.params?.ai as any)?.provider ?? opts.params?.provider;
+      this.engine.db.prepare('INSERT INTO job_queue(job_id,priority,provider_id,active_key,targets_json) VALUES(?,?,?,?,?)').run(id,priority,typeof provider==='string'?provider:null,key,JSON.stringify(targets));
       if (opts.retryOf) {
         this.checkpoints.inherit(opts.retryOf, id, opts.fromStage);
         this.engine.db.prepare('UPDATE jobs SET superseded_by=? WHERE id=?').run(id, opts.retryOf);
@@ -152,6 +168,8 @@ export class JobRunner {
     const j = this.get(id);
     if (j.state === 'queued') {
       this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled before it started' });
+      this.engine.db.prepare('UPDATE job_queue SET active_key=NULL WHERE job_id=?').run(id);
+      queueMicrotask(()=>void this.pump());
     } else if (j.state === 'running') {
       this.controllers.get(id)?.abort(new EngineError('CANCELLED', 'Cancelled by user'));
       this.patch(id, { message: 'Cancellation requested; waiting for the active operation to stop' });
@@ -175,11 +193,17 @@ export class JobRunner {
     return { deleted: true };
   }
 
-  /** Resolves when nothing is queued or running (used by tests and graceful shutdown). */
+  private queueInfo(id:string) { const q=this.queue.get(id);return {priority:q.priority,paused:!!q.paused,pause_requested:!!q.pause_requested,next_at:q.next_at,provider_id:q.provider_id}; }
+  private validatePriority(priority:number){if(!Number.isInteger(priority)||priority < -100||priority>100)throw new EngineError('VALIDATION','Priority must be an integer from -100 to 100');}
+  prioritize(id:string,priority:number){this.validatePriority(priority);const j=this.get(id);if(j.state!=='queued')throw new EngineError('BAD_TRANSITION','Only queued jobs can be prioritized');this.engine.db.prepare('UPDATE job_queue SET priority=? WHERE job_id=?').run(priority,id);queueMicrotask(()=>void this.pump());return this.get(id);}
+  pause(id:string){const j=this.get(id);if(!renderJob(j.kind))throw new EngineError('VALIDATION','Pause is supported only for composition renders, at completed render stages');if(!['queued','running'].includes(j.state))throw new EngineError('BAD_TRANSITION','Job is already finished');this.engine.db.prepare('UPDATE job_queue SET paused=?,pause_requested=1 WHERE job_id=?').run(j.state==='queued'?1:0,id);queueMicrotask(()=>void this.pump());return this.get(id);}
+  resume(id:string){const j=this.get(id);if(j.state!=='queued'||!j.queue?.paused)throw new EngineError('BAD_TRANSITION','Wait for the pending pause to reach a checkpoint');this.engine.db.prepare('UPDATE job_queue SET paused=0,pause_requested=0,next_at=0 WHERE job_id=?').run(id);queueMicrotask(()=>void this.pump());return this.get(id);}
+  configureQueue(patch:Partial<RenderQueuePolicy>){const policy=this.queue.configure(patch);this.onPolicy?.(policy);queueMicrotask(()=>void this.pump());return policy;}
+  /** Paused jobs do not prevent a graceful drain. Deferred runnable jobs do. */
   idle(): Promise<void> {
-    const busy = this.pumping || (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued'").get() as { n: number }).n > 0;
-    return busy ? new Promise((res) => this.waiters.push(res)) : Promise.resolve();
+    return this.controllers.size || this.pumping || this.pending().length ? new Promise(res=>this.waiters.push(res)) : Promise.resolve();
   }
+  private pending(){return this.engine.db.prepare("SELECT j.id FROM jobs j JOIN job_queue q ON q.job_id=j.id WHERE j.state='queued' AND q.paused=0 ORDER BY q.priority DESC,j.id").all() as {id:string}[];}
 
   private patch(id: string, p: Record<string, unknown>) {
     const keys = Object.keys(p);
@@ -197,17 +221,29 @@ export class JobRunner {
   }
 
   private async pump() {
-    if (this.pumping) return;
-    this.pumping = true;
+    if(this.pumping)return;
+    this.pumping=true;clearTimeout(this.wakeTimer);
+    let wakeAt=Infinity;
     try {
-      for (;;) {
-        const next = this.engine.db.prepare("SELECT id FROM jobs WHERE state = 'queued' ORDER BY id LIMIT 1").get() as { id: string } | undefined;
-        if (!next) break;
-        await this.execute(next.id);
+      const policy=this.queue.policy();
+      for(const row of this.pending()){
+        const job=this.get(row.id), q=this.queue.get(row.id);
+        const cooldown=q.provider_id ? this.engine.db.prepare('SELECT not_before FROM provider_cooldowns WHERE provider_id=?').get(q.provider_id) as {not_before:number}|undefined : undefined;
+        const ready=Math.max(q.next_at,cooldown?.not_before??0);
+        if(ready>Date.now()){wakeAt=Math.min(wakeAt,ready);continue;}
+        const active=[...this.controllers.keys()].map(id=>this.get(id));
+        if(active.some(j=>!renderJob(j.kind)))break;
+        if(!renderJob(job.kind)&&active.length)break; // drain before exclusive AI/other work
+        if(renderJob(job.kind)&&active.length>=policy.concurrency)break;
+        const targets=JSON.parse(q.targets_json) as {id:string}[];
+        if(active.some(j=>(JSON.parse(this.queue.get(j.id).targets_json) as {id:string}[]).some(t=>targets.some(x=>x.id===t.id))))continue;
+        void this.execute(row.id).finally(()=>void this.pump());
+        if(!renderJob(job.kind))break;
       }
     } finally {
-      this.pumping = false;
-      this.waiters.splice(0).forEach((w) => w());
+      this.pumping=false;
+      if(Number.isFinite(wakeAt))this.wakeTimer=setTimeout(()=>void this.pump(),Math.max(1,wakeAt-Date.now()));
+      if(!this.controllers.size&&!this.pending().length)this.waiters.splice(0).forEach(w=>w());
     }
   }
 
@@ -215,7 +251,8 @@ export class JobRunner {
     const job = this.get(id);
     const ac = new AbortController();
     this.controllers.set(id, ac);
-    const log: Job['log'] = [];
+    const log: Job['log'] = [...job.log];
+    let admitted=false;
     let timer: ReturnType<typeof setTimeout>;
     const heartbeat = () => {
       ac.signal.throwIfAborted();
@@ -228,12 +265,13 @@ export class JobRunner {
     };
     heartbeat();
     const flush = () => this.patch(id, { log_json: JSON.stringify(log.slice(-200)) });
-    this.patch(id, { state: 'running', started_at: now(), attempts: job.attempts + 1, progress: 0 });
+    this.patch(id, { state: 'running', started_at: now(), attempts: job.attempts + 1, error: null, finished_at:null });
     const ctx: JobCtx = {
       job,
       params: job.params,
       signal: ac.signal,
       heartbeat,
+      pausePoint: () => {ac.signal.throwIfAborted();if(this.queue.get(id).pause_requested)throw new EngineError('PAUSED','Paused at a completed render checkpoint');},
       checkpoint: (stage, input, operation, options) => this.checkpoints.run(id, stage, input, ac.signal, heartbeat, operation, options),
       progress: (pct, message) => { heartbeat(); this.patch(id, { progress: Number.isFinite(pct) ? Math.max(0, Math.min(1, pct)) : 0, ...(message !== undefined ? { message: this.sanitize(message) } : {}) }); },
       log: (msg, level = 'info') => {
@@ -243,24 +281,41 @@ export class JobRunner {
       },
     };
     try {
+      const targets=JSON.parse(this.queue.get(id).targets_json) as {id:string;version:string|null}[];
+      for(const target of targets)if(this.engine.get(target.id).current_version_id!==target.version)throw new EngineError('STALE_CHECKPOINT','Composition changed since this render was queued; start a new confirmed render');
+      ctx.pausePoint();
       await this.beforeStart?.(job);
+      admitted=true;
       ac.signal.throwIfAborted();
       const result = await this.handlers[job.kind](ctx);
       ac.signal.throwIfAborted();
       this.patch(id, { state: 'succeeded', progress: 1, result_json: JSON.stringify(result ?? null), finished_at: now(), message: 'Done' });
     } catch (e) {
       const reason = ac.signal.aborted ? ac.signal.reason : e;
-      const err = reason instanceof EngineError ? reason : new EngineError((reason as {code?:string})?.code ?? 'INTERNAL', (reason as Error)?.message ?? 'Job failed');
-      if (err.code === 'CANCELLED') {
+      const err = reason instanceof EngineError ? reason : new EngineError((reason as {code?:string})?.code ?? 'INTERNAL', (reason as Error)?.message ?? 'Job failed',(reason as {details?:unknown})?.details);
+      if(err.code==='PAUSED'){
+        this.engine.db.prepare('UPDATE job_queue SET paused=1 WHERE job_id=?').run(id);
+        this.patch(id,{state:'queued',message:'Paused at a completed render checkpoint'});
+      } else if(err.code==='RESOURCE_LIMIT' && renderJob(job.kind) && !admitted){
+        this.engine.db.prepare('UPDATE job_queue SET next_at=? WHERE job_id=?').run(Date.now()+this.queue.policy().resourceRetryMs,id);
+        this.patch(id,{state:'queued',message:'Waiting for render resources'});
+      } else if (err.code === 'CANCELLED') {
         log.push({ t: now(), level: 'warn', msg: 'Cancelled by user' });
         this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled', log_json: JSON.stringify(log) });
       } else {
-        log.push({ t: now(), level: 'error', msg: this.sanitize(`${err.code}: ${err.message}`) });
+        if(err.code==='RATE_LIMITED'){
+          const provider=this.queue.get(id).provider_id;
+          const retry=Number((err.details as any)?.retryAfterMs);
+          if(provider)this.engine.db.prepare('INSERT INTO provider_cooldowns VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET not_before=MAX(not_before,excluded.not_before)').run(provider,Date.now()+(Number.isFinite(retry)&&retry>0?Math.min(retry,3600_000):this.queue.policy().providerCooldownMs));
+        }
+        log.push({ t: now(), level: 'error' , msg: this.sanitize(`${err.code}: ${err.message}`) });
         this.patch(id, { state: 'failed', finished_at: now(), message: 'Failed', log_json: JSON.stringify(log), error: JSON.stringify(this.sanitize({ code: err.code, message: err.message, recovery: RECOVERY[err.code], classification: classifyJobError(err), details: err.details })) });
       }
     } finally {
       clearTimeout(timer!);
+      await this.onSettled?.().catch(()=>{});
       this.controllers.delete(id);
+      if(!['queued','running'].includes(this.get(id).state))this.engine.db.prepare('UPDATE job_queue SET active_key=NULL WHERE job_id=?').run(id);
     }
   }
 }

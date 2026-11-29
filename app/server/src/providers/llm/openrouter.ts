@@ -170,7 +170,9 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
         if (!res.ok) {
           let detail = `OpenRouter returned HTTP ${res.status}`;
           try { const j = await res.json() as { error?: { message?: string } }; if (j.error?.message) detail = j.error.message; } catch { /* ignore */ }
-          throw new LLMProviderError('PROVIDER_ERROR', detail);
+          const retryAfter=res.headers.get('retry-after'),seconds=retryAfter===null?NaN:Number(retryAfter);
+          const retryAfterMs=Number.isFinite(seconds)?seconds*1000:retryAfter?Date.parse(retryAfter)-Date.now():undefined;
+          throw new LLMProviderError(res.status===429?'RATE_LIMITED':'PROVIDER_ERROR',detail,{retryAfterMs});
         }
         const text = await sseStreamText(res, res.headers.get('content-type')?.includes('text/event-stream') ? onChunk : undefined);
         if (onChunk && res.headers.get('content-type')?.includes('text/event-stream')) return text;

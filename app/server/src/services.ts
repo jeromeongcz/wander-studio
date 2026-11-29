@@ -1,3 +1,4 @@
+import type { RenderOptions } from './render/service.ts';
 import { requireJobResources } from './job-resources.ts';
 import { createHash } from 'node:crypto';
 import { redact } from './redact.ts';
@@ -110,10 +111,14 @@ export class Studio {
     this.render = new RenderService(engine, this.assets, this.audio, this.config);
     this.archive = new ArchiveService(engine, this.config);
     this.publish = new PublishService(this);
-    this.cache = new CacheService(this.config);
+    this.cache = new CacheService(this.config,engine);
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
+    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:(job)=>requireJobResources(this.config.root, ['render_composition','batch_render'].includes(job.kind)?{...this.config.jobResources,...this.jobs.queue.policy()}:this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
+    this.cache.limits=()=>this.jobs.queue.policy();
+    this.jobs.onSettled=()=>this.cache.prune().then(()=>{});
+    this.jobs.onPolicy=policy=>{this.render.scheduler.configure(policy.concurrency);void this.cache.prune().catch(()=>{});};
+    this.render.scheduler.configure(this.jobs.queue.policy().concurrency);
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
@@ -167,22 +172,23 @@ export class Studio {
       render_composition: async (ctx) => {
         await requireHealthy(this.config, { fontsOk: undefined });
         ctx.log(`Rendering ${ctx.params.compositionId}`);
-        return this.renderComposition(ctx.params.compositionId, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
+        try{return await this.renderComposition(ctx.params.compositionId,ctx.params.variants??['captioned','clean'],{reopen:ctx.params.reopen===true,signal:ctx.signal,onProgress:ctx.progress,checkpoint:ctx.checkpoint,pausePoint:ctx.pausePoint});}finally{await this.cache.prune().catch(e=>ctx.log(`Cache cleanup deferred: ${e.message}`,'warn'));}
       },
       batch_render: async (ctx) => {
         await requireHealthy(this.config);
-        const { langs, formats } = ctx.params as { langs?: string[]; formats?: string[] };
-        const comps = this.engine.list(ctx.job.project_id, { kind: 'composition', state: 'approved' }).filter((c) => (!langs || langs.includes(c.lang_code!)) && (!formats || formats.includes(c.format!)));
+        const targets=JSON.parse(this.jobs.queue.get(ctx.job.id).targets_json) as {id:string}[];
+        const comps=targets.map(t=>this.engine.get(t.id));
         const items: { id: string; label: string; ok: boolean; error?: { code: string; message: string } }[] = [];
         for (const [i, c] of comps.entries()) {
           guard(ctx);
           ctx.progress(i / Math.max(1, comps.length), `Rendering ${c.label}`);
           try {
-            await this.renderComposition(c.id, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal });
+            await this.renderComposition(c.id,ctx.params.variants??['captioned','clean'],{reopen:ctx.params.reopen===true,signal:ctx.signal,checkpoint:ctx.checkpoint,pausePoint:ctx.pausePoint});
+            await this.cache.prune().catch(e=>ctx.log(`Cache cleanup deferred: ${e.message}`,'warn'));
             items.push({ id: c.id, label: c.label, ok: true });
             ctx.log(`${c.label}: rendered`);
           } catch (e) {
-            if ((e as EngineError).code === 'CANCELLED') throw e;
+            if (['CANCELLED','PAUSED','STALE_CHECKPOINT','CHECKPOINT_INVALID'].includes((e as EngineError).code)) throw e;
             const err = e as EngineError;
             items.push({ id: c.id, label: c.label, ok: false, error: { code: err.code ?? 'INTERNAL', message: err.message } });
             ctx.log(`${c.label}: ${err.message}`, 'error');
@@ -897,7 +903,7 @@ export class Studio {
     return this.save(compId, this.render.build(compId, undefined, { overrides_all: all }), { actor: 'user', reopen: opts.reopen });
   }
 
-  async renderComposition(compId: string, variants: ('captioned' | 'clean')[], opts: { reopen?: boolean; signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void } = {}) {
+  async renderComposition(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions & {reopen?:boolean} = {}) {
     const comp = this.engine.get(compId);
     if (comp.kind !== 'composition') throw new EngineError('VALIDATION', 'Not a composition artifact');
     const finalArt = this.engine.list(comp.project_id, { kind: 'final_render', lang_code: comp.lang_code ?? undefined, format: comp.format ?? undefined })[0];
@@ -911,7 +917,7 @@ export class Studio {
         throw new EngineError('PROTECTED', 'The final render is approved; pass reopen to render again');
       }
     };
-    const result = await this.render.render(compId, variants, { signal: opts.signal, onProgress: opts.onProgress, beforeStart: requireCurrent });
+    const result = await this.render.render(compId, variants, {...opts,beforeStart:requireCurrent});
     requireCurrent();
     if (finalArt) {
       const prev = (this.engine.getContent(finalArt.id) as { renders?: Record<string, unknown>[] } | null)?.renders ?? [];

@@ -1,3 +1,4 @@
+import type { JobCtx } from '../jobs.ts';
 import { availableParallelism } from 'node:os';
 import { RenderCache } from './render-cache.ts';
 import { RenderScheduler } from './scheduler.ts';
@@ -30,6 +31,8 @@ import { isStyle } from './styles.ts';
 import type { LookChoice } from './styles.ts';
 import { buildTimeline, direct, timelineHash, validateTimelineShape } from './timeline.ts';
 import type { AnimatedClip, BuildInput, Timeline, TimelineScene } from './timeline.ts';
+
+export type RenderOptions = { signal?: AbortSignal; onProgress?: (pct:number,msg:string)=>void; beforeStart?:()=>void; checkpoint?:JobCtx['checkpoint']; pausePoint?:()=>void };
 
 export interface RenderRow {
   id: string;
@@ -500,7 +503,7 @@ export class RenderService {
   }
 
   /** Render a composition's stored timeline to verified MP4 masters. Scene clips are cached, so unchanged scenes are not re-rendered. */
-  async render(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void; beforeStart?: () => void } = {}): Promise<{ renders: RenderRow[]; scenes: { scene_id: string; cached: boolean }[] }> {
+  async render(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions = {}): Promise<{ renders: RenderRow[]; scenes: { scene_id: string; cached: boolean }[] }> {
     const version = this.engine.get(compId).current_version_id;
     return this.scheduler.run('export', () => {
       if (this.engine.get(compId).current_version_id !== version) throw new EngineError('STALE', 'The timeline changed while this export was waiting. Start the render again.');
@@ -509,47 +512,54 @@ export class RenderService {
     }, opts.signal);
   }
 
-  private async renderTimeline(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void }) {
+  private async renderTimeline(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions) {
     const comp = this.engine.get(compId);
     const tl = validateTimelineShape(this.engine.getContent(compId));
     if (!variants.length || !variants.every((v) => v === 'captioned' || v === 'clean')) throw new EngineError('VALIDATION', 'variants must be captioned and/or clean');
     const { signal, onProgress } = opts;
+    const hash=timelineHash(tl);
+    const stage=async<T>(name:string,operation:()=>Promise<T>):Promise<T>=>{
+      signal?.throwIfAborted(); opts.pausePoint?.(); opts.beforeStart?.();
+      const result=opts.checkpoint ? await opts.checkpoint(`render:${compId}:${name}`,{timeline:hash},operation) : await operation();
+      return result;
+    };
+    const requireFile=async(path:string,hash:string)=>{try{if((await this.verifiedCache.fingerprint(path)).hash===hash)return;}catch{}throw new EngineError('CHECKPOINT_INVALID','A retained render output is missing or corrupt. Explicitly repair its checkpoint.');};
     const total = tl.scenes.length + 1 + variants.length;
     let done = 0;
     const tick = (msg: string) => onProgress?.(++done / total, msg);
-    const mix = await this.ensureMix(tl, signal);
+    const mixed=await stage('mix',async()=>{const path=await this.ensureMix(tl,signal);return {path,hash:(await this.verifiedCache.fingerprint(path)).hash,cacheFiles:[path]};});
+    await requireFile(mixed.path,mixed.hash);
+    const mix=mixed.path;
     tick('Mixed audio');
     const sceneInfo: { scene_id: string; cached: boolean }[] = [];
     const clips: string[] = [];
     for (const s of tl.scenes) {
-      const r = await this.ensureSceneClip(tl, s, signal);
+      const r = await stage(`scene:${s.index}`,async()=>{const clip=await this.ensureSceneClip(tl,s,signal);return {...clip,cacheFiles:[clip.path]};});
+      await requireFile(r.path,r.hash);
       tick(`Scene ${s.index + 1}/${tl.scenes.length}${r.cached ? ' (cached)' : ''}`);
       clips.push(r.path);
       sceneInfo.push({ scene_id: s.scene_id, cached: r.cached });
     }
-    const hash = timelineHash(tl);
     const rows: RenderRow[] = [];
-    for (const variant of variants) {
-      const id = ulid();
-      const dirName = tl.format.id.replace(/[^\w-]/g, '_');
-      const rel = join('projects', `proj_${comp.project_id}`, 'renders', dirName, `${tl.lang}_${variant}_${id}.mp4`);
-      const out = join(this.config.root, rel);
-      await mkdir(dirname(out), { recursive: true });
-      try {
-        await this.compose(tl, clips, mix, variant, out, signal);
-        const v = await this.verify(out, tl, signal);
-        signal?.throwIfAborted();
-        const row: RenderRow = { id, project_id: comp.project_id, lang_code: tl.lang, format: tl.format.id, variant, rel_path: rel, width: v.width, height: v.height, fps: tl.format.fps, duration_seconds: v.duration, bytes: v.bytes, sha256: await sha256File(out), has_audio: 1, timeline_hash: hash, created_at: new Date().toISOString() };
-        this.engine.db
-          .prepare('INSERT INTO renders (id, project_id, lang_code, format, variant, rel_path, width, height, fps, duration_seconds, bytes, sha256, has_audio, timeline_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(row.id, row.project_id, row.lang_code, row.format, row.variant, row.rel_path, row.width, row.height, row.fps, row.duration_seconds, row.bytes, row.sha256, row.has_audio, row.timeline_hash, row.created_at);
-        rows.push(row);
-        tick(`${variant} master verified`);
-      } catch (e) {
-        await rm(out, { force: true });
-        throw e;
-      }
+    for (const variant of [...new Set(variants)]) {
+      const row=await stage(`master:${variant}`,async()=>{
+        const id=ulid(),dirName=tl.format.id.replace(/[^\w-]/g,'_');
+        const rel=join('projects',`proj_${comp.project_id}`,'renders',dirName,`${tl.lang}_${variant}_${id}.mp4`);
+        const out=join(this.config.root,rel);await mkdir(dirname(out),{recursive:true});
+        try {
+          await this.compose(tl,clips,mix,variant,out,signal);
+          const v=await this.verify(out,tl,signal);signal?.throwIfAborted();opts.beforeStart?.();
+          const row:RenderRow={id,project_id:comp.project_id,lang_code:tl.lang,format:tl.format.id,variant,rel_path:rel,width:v.width,height:v.height,fps:tl.format.fps,duration_seconds:v.duration,bytes:v.bytes,sha256:await sha256File(out),has_audio:1,timeline_hash:hash,created_at:new Date().toISOString()};
+          this.engine.db.prepare('INSERT INTO renders (id, project_id, lang_code, format, variant, rel_path, width, height, fps, duration_seconds, bytes, sha256, has_audio, timeline_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.project_id,row.lang_code,row.format,row.variant,row.rel_path,row.width,row.height,row.fps,row.duration_seconds,row.bytes,row.sha256,row.has_audio,row.timeline_hash,row.created_at);
+          return row;
+        }catch(e){await rm(out,{force:true});throw e;}
+      });
+      const saved=this.getRender(row.id);
+      if(canonical(saved)!==canonical(row)||row.project_id!==comp.project_id||row.timeline_hash!==hash||row.variant!==variant)throw new EngineError('CHECKPOINT_INVALID','Saved master does not match this render');
+      await requireFile(join(this.config.root,row.rel_path),row.sha256);
+      rows.push(row);tick(`${variant} master verified`);
     }
+    opts.pausePoint?.();
     return { renders: rows, scenes: sceneInfo };
   }
 
