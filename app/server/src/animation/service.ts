@@ -18,6 +18,8 @@ import { inspectMotion, poseAt } from './pose.ts';
 import { inspectFraming, suggestTracking } from '../render/camera-framing.ts';
 import type { Camera } from '../render/motion.ts';
 import { buildMotionTimeline } from './motion-timeline.ts';
+import { rigCoverage } from './rig-coverage.ts';
+import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { correctMotion, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
 import { suggestDialogueCues } from './dialogue-timing.ts';
@@ -70,6 +72,16 @@ export class AnimatedSvgStudio {
   private get(k:Key):Stored|null {
     const row=this.s.engine.db.prepare('SELECT package_json FROM animated_svg_scenes WHERE storyboard_id=? AND scene_id=?').get(k.a.id,k.sceneId) as {package_json:string}|undefined;
     return row?JSON.parse(row.package_json) as Stored:null;
+  }
+  /** Compare the scene's saved rig with the joints its Animation Direction planned. Read-only. */
+  rigCoverage(id:string,index:number){
+    const k=this.locate(id,index),e=this.get(k);
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const plan=dir?.scenes?.find(s=>s.scene_id===k.sceneId);
+    let rig:Rig|undefined;
+    if(e?.rig){const d=parseArtwork(e.svg);rig=readRig(e.rig,d,e.animation?readMotion(e.animation,d):{duration:e.duration,tracks:[]});}
+    return rigCoverage(plan?.joints,rig);
   }
   /** Fingerprints of a scene's saved rig and motion (null when it has no animation), for dependency tracking. Read-only. */
   fingerprints(storyboardId:string,sceneId:string):{rig:string;motion:string}|null{

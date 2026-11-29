@@ -225,6 +225,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
   const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
   const [framingBusy, setFramingBusy] = useState(false);
+  const [coverage, setCoverage] = useState<{ planned: number; matched: number; passed: boolean; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[] } | null>(null);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
   const [keyEdit, setKeyEdit] = useState<{revision:string; trackId:string; keyIndex:number; time:string; value:string; ease:string}>();
   useEffect(() => {
@@ -783,6 +784,14 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             </details>
             {record.artworkApproved && <ProceduralMotion layerIds={layerIds} joints={((record.rig as { joints?: { id: string; target: string; pivot: [number, number] }[] } | undefined)?.joints) ?? []} busy={working || motionEditBusy} onApply={edit => localMotion(edit)} />}
             {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} />}
+            {record.artworkApproved && <div className="stack" aria-label="Rig coverage">
+              <div className="row gap wrap">
+                <Btn small onClick={async () => { try { setCoverage(await api.get(`${path}/rig-coverage`)); } catch (e) { fail(e); } }}>Check rig against the plan</Btn>
+                {coverage && <Pill tone={coverage.planned === 0 ? 'neutral' : coverage.passed ? (coverage.findings.some(f => f.severity === 'warn') ? 'warn' : 'good') : 'bad'}>{coverage.planned === 0 ? 'No joints planned' : `${coverage.matched} of ${coverage.planned} planned joints in the rig`}</Pill>}
+                <span className="muted small">Compares the rig's joints, parents, pivots and angle limits with the joints Animation Direction planned for this scene.</span>
+              </div>
+              {coverage && <ul className="te-findings">{coverage.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>}
+            </div>}
             {record.animation && <div className="stack" aria-label="Camera framing">
               <div className="row gap wrap">
                 <Btn small disabled={framingBusy || working} onClick={async () => { setFramingBusy(true); try { setFraming(await api.get(`${path}/camera-framing`)); } catch (e) { fail(e); } finally { setFramingBusy(false); } }}>{framingBusy ? 'Checking…' : 'Check camera framing'}</Btn>
