@@ -26,7 +26,7 @@ else{
   const engine=new Engine(db),project=engine.createProject('Isolated complex render fixture',['en']),comp=engine.createArtifact({projectId:project,kind:'composition',label:'Benchmark'});engine.saveVersion(comp,timeline);
   const service=new RenderService(engine,null,null,{root,maxImportBytes:0,maxRemoteBytes:0});
   for(const name of spec.passes){let peak=process.memoryUsage().rss;timer=setInterval(()=>{peak=Math.max(peak,process.memoryUsage().rss);},100);const started=performance.now(),cpu=process.cpuUsage();
-   const result=await service.render(comp,['clean','captioned']);clearInterval(timer);timer=undefined;const used=process.cpuUsage(cpu),masters=[];
+   const result=await service.render(comp,['clean','captioned']);clearInterval(timer);timer=undefined;const renderDurationMs=performance.now()-started,used=process.cpuUsage(cpu),masters=[];
    for(const master of result.renders){const path=join(root,master.rel_path),probe=await run(ffprobe,['-v','error','-show_streams','-show_format','-of','json',path]);const decoded=await run(ffmpeg,['-v','error','-i',path,'-map','0:v:0','-f','framemd5','-'],{timeout:300000});const {createHash}=await import('node:crypto');masters.push({variant:master.variant,path,bytes:master.bytes,sha256:master.sha256,probe:JSON.parse(probe.stdout),decodedFrameHash:createHash('sha256').update(decoded.stdout).digest('hex')});}
    report.results.push({pass:name,renderDurationMs,nodeCpuMicroseconds:used.user+used.system,nodePeakRssBytes:peak,cachedScenes:result.scenes.filter(s=>s.cached).length,totalScenes:result.scenes.length,encoderChoices:service.encoderDecisions.slice(-2),masters});
   }report.status='complete';
