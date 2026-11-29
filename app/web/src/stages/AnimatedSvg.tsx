@@ -1,3 +1,4 @@
+import { MotionLanes } from './MotionLanes';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
 import { withReopen } from '../actions';
@@ -776,6 +777,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <Btn disabled={working || motionEditBusy || presetTargets.length < (motionPreset === 'parallax' ? 2 : 1)}
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
+            {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} />}
             {record.animation && <div className="stack" aria-label="Motion inspection">
               <div className="row gap wrap">
                 <Btn small disabled={inspecting || working} onClick={async () => { setInspecting(true); try { setInspection(await api.get(`${path}/inspect-motion`)); } catch (e) { fail(e); } finally { setInspecting(false); } }}>{inspecting ? 'Inspecting…' : 'Inspect motion'}</Btn>

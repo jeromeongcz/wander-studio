@@ -15,7 +15,9 @@ import { buildAnimatedSketchPrompt } from './prompts.ts';
 import { combineCharacterRigs, extractCharacter, placeCharacter, selectCharacterRig } from './character-rig.ts';
 import { bindMotionClip, exportMotionClip } from './motion-clip.ts';
 import { inspectMotion } from './pose.ts';
-import { addMotionPreset, amplifyMotion, editMotionKey } from './motion-editor.ts';
+import { buildMotionTimeline } from './motion-timeline.ts';
+import type { SceneDirection } from '../studios/animation-direction.ts';
+import { addMotionPreset, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
 import { suggestDialogueCues } from './dialogue-timing.ts';
 import { ANIMATED_OPTIONAL_STAGES, readAnimatedGenerationControls, readTimedMouthCues } from './generation-controls.ts';
 
@@ -182,6 +184,33 @@ export class AnimatedSvgStudio {
     return this.savePackage(k,{svg:e.svg,animation,rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
       artworkSource:e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash??createHash('sha256').update(e.svg).digest('hex')}});
   }
+  /**
+   * Estimated length (storyboard) against the measured narration of each language and the saved motion's own length, with the
+   * retime that would reconcile them. A small difference is left alone. Read-only; retiming is an explicit, undoable edit.
+   */
+  motionTiming(id:string,index:number){
+    const k=this.locate(id,index),e=this.get(k);
+    const scene=k.scene as {target_duration?:number};
+    const motion=e?.animation?(e.animation as {duration:number}).duration:null;
+    const rows=this.s.engine.db.prepare('SELECT lang_code, audio_seconds FROM scene_timing WHERE scene_id = ? ORDER BY lang_code').all(k.sceneId) as {lang_code:string;audio_seconds:number}[];
+    const tolerance=0.25;
+    return {estimate_seconds:scene.target_duration??null,motion_seconds:motion,tolerance,narration:rows.map(r=>{
+      const delta=motion===null?null:Number((r.audio_seconds-motion).toFixed(3));
+      const factor=motion?r.audio_seconds/motion:null;
+      return {lang:r.lang_code,seconds:r.audio_seconds,delta,needs_retime:delta!==null&&Math.abs(delta)>tolerance,can_retime:factor!==null&&factor>=0.25&&factor<=4};
+    })};
+  }
+  /** The scene's motion laid out on shared lanes with its plan, camera and narration. Read-only. */
+  motionTimeline(id:string,index:number){
+    const k=this.locate(id,index),e=this.get(k);
+    if(!e?.animation)return bad('This scene has no saved animation yet.');
+    const drawing=parseArtwork(e.svg),motion=readMotion(e.animation,drawing),rig=readRig(e.rig,drawing,motion);
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const narration=(this.s.engine.db.prepare('SELECT lang_code, audio_seconds FROM scene_timing WHERE scene_id = ?').all(k.sceneId) as {lang_code:string;audio_seconds:number}[]).map(r=>({lang:r.lang_code,seconds:r.audio_seconds}));
+    const scene=k.scene as {target_duration?:number;camera?:{movement?:string;direction?:string;intensity?:string};sfx_cues?:string[]};
+    return buildMotionTimeline({motion,rig,plan:dir?.scenes?.find(s=>s.scene_id===k.sceneId),sceneSeconds:scene.target_duration,camera:scene.camera,narration,sfxCues:scene.sfx_cues});
+  }
   /** Measure the saved motion of a scene (foot sliding, balance, leaving the picture). Read-only; nothing is stored or generated. */
   inspectMotion(id:string,index:number,options:{fps?:number;feet?:string[];hip?:string}={}) {
     const k=this.locate(id,index),e=this.get(k);
@@ -223,6 +252,10 @@ export class AnimatedSvgStudio {
         readRig(rig,drawing,animation);
         break;
       }
+      case 'retime':
+        if (!current) return bad('Save an animation before retiming it.');
+        animation = retimeMotion(drawing,current,rig,request.duration);
+        break;
       case 'keyframe':
         if (!current) return bad('Save an animation before editing its keyframes.');
         animation = editMotionKey(drawing,current,rig,request);

@@ -306,6 +306,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     if (!/^\d+$/.test(index)) throw new EngineError('VALIDATION','Unknown scene index.');
     return {id,i:Number(index)};
   };
+  app.get('/artifacts/:id/animated-svg/:index/motion-timing', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.motionTiming(id,i);});
+  app.get('/artifacts/:id/animated-svg/:index/motion-timeline', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.motionTimeline(id,i);});
   app.get('/artifacts/:id/animated-svg/:index/inspect-motion', async (req) => {
     const {id,i}=sceneAnimation(req);
     const q=req.query as {fps?:string;feet?:string;hip?:string};

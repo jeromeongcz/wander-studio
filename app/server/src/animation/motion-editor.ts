@@ -165,3 +165,20 @@ export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig
   });
   return checked(drawing, { ...base, tracks: [...base.tracks, ...tracks] }, rig);
 }
+
+/**
+ * Stretch or shrink a clip to a new length (for example when real narration turns out longer than the estimate). Every
+ * key keeps its value and easing; only its time moves, in proportion. The artwork and rig are untouched, so nothing has
+ * to be drawn again. Large changes are refused because they change the performance rather than its timing.
+ */
+export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefined, duration: unknown): Motion {
+  if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0.1 || duration > 60) return bad('Choose a length between 0.1 and 60 seconds.');
+  const factor = duration / input.duration;
+  if (Math.abs(factor - 1) < 1e-6) return bad('The motion already has this length.');
+  if (factor < 0.25 || factor > 4) return bad('Retiming more than four times faster or slower changes the performance. Regenerate the motion for that length instead.');
+  const r = (x: number) => Number(x.toFixed(6));
+  const tracks = input.tracks.map(t => ({ ...t, keys: t.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) }));
+  const animation = readMotion({ duration, tracks }, drawing);
+  readRig(rig, drawing, animation);
+  return animation;
+}
