@@ -12,16 +12,59 @@ const DEFAULTS: LLMSettings = {
   defaultToFreeFirst: false,
 };
 
+type Fields = Record<string, unknown>;
+
+function fields(value: unknown, allowed: string[]): Fields {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some((key) => !allowed.includes(key))) throw new Error('Invalid AI settings fields');
+  return value as Fields;
+}
+
+function strings(record: Fields, keys: string[]) {
+  for (const key of keys) {
+    if (record[key] !== undefined && typeof record[key] !== 'string') throw new Error('Invalid AI settings field type');
+  }
+}
+
+export function isProviderEndpoint(value: unknown): value is string {
+  if (typeof value !== 'string' || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+}
+
+function parseSettings(value: unknown): LLMSettings {
+  const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
+    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider']);
+  for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel', 'videoModelsProvider']) {
+    if (record[key] !== null) strings(record, [key]);
+  }
+  if (record.defaultToFreeFirst !== undefined && typeof record.defaultToFreeFirst !== 'boolean') throw new Error('Invalid provider preference');
+  if (record.ollamaHost !== undefined && !isProviderEndpoint(record.ollamaHost)) throw new Error('Invalid Ollama endpoint');
+  if (record.openaiCompatible !== undefined) {
+    const config = fields(record.openaiCompatible, ['baseUrl', 'model', 'apiKey']);
+    if (!isProviderEndpoint(config.baseUrl) || typeof config.model !== 'string') throw new Error('Invalid compatible provider settings');
+    strings(config, ['apiKey']);
+  }
+  if (record.openrouter !== undefined) {
+    const config = fields(record.openrouter, ['apiKey', 'model', 'imageModel']);
+    if (typeof config.model !== 'string') throw new Error('Invalid OpenRouter model');
+    strings(config, ['apiKey', 'imageModel']);
+  }
+  if (record.videoModels !== undefined) {
+    const stages = ['research', 'script', 'storyboard'];
+    strings(fields(record.videoModels, stages), stages);
+  }
+  return { ...DEFAULTS, ...record };
+}
+
 /** Read persisted LLM settings, returning defaults only when the file is missing; corrupt files fail closed. */
 export async function readLLMSettings(): Promise<LLMSettings> {
   try {
     const raw = await readFile(SETTINGS_FILE, 'utf8');
-    const j = JSON.parse(raw) as Partial<LLMSettings>;
-    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('Invalid settings object');
-    return { ...DEFAULTS, ...j };
+    return parseSettings(JSON.parse(raw));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULTS };
-    throw new Error('Could not read AI settings; restore or repair the settings file before continuing', { cause: error });
+    throw new Error('Could not read AI settings; restore or repair the settings file before continuing');
   }
 }
 
@@ -47,7 +90,7 @@ async function persist(settings: Partial<LLMSettings>): Promise<void> {
   await mkdir(dirname(SETTINGS_FILE), { recursive: true, mode: 0o700 });
   const existing = await readLLMSettings();
   const clean = Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined)) as Partial<LLMSettings>;
-  const merged: LLMSettings = { ...existing, ...clean };
+  const merged = parseSettings({ ...existing, ...clean });
   const temp = `${SETTINGS_FILE}.${randomUUID()}.tmp`;
   try {
     const file = await open(temp, 'wx', 0o600);

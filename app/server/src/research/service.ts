@@ -1,12 +1,16 @@
+import { requireJobResources } from '../job-resources.ts';
 import type { Studio } from '../services.ts';
 import { EngineError } from '../engine.ts';
 import { ulid } from '../../../shared/src/index.ts';
+import { JobCheckpoints } from '../job-checkpoints.ts';
 import type { JobCtx } from '../jobs.ts';
 import { createProject } from '../pipeline.ts';
 import { checkLinks } from './links.ts';
 import type { LinkResult } from './links.ts';
 import { MAX_TOPICS_PER_REQUEST, TOPICS_PER_RUN, buildResearchPrompt, parseModelJson, validateTopics } from './topics.ts';
 import type { Topic, TopicFact } from './topics.ts';
+
+type ResearchContext = Pick<JobCtx, 'params' | 'signal' | 'progress' | 'log' | 'checkpoint'>;
 
 const now = () => new Date().toISOString();
 const bad = (m: string) => new EngineError('VALIDATION', m);
@@ -47,8 +51,11 @@ export class ResearchService {
   s: Studio;
   /** Research Studio runs have no project, so they are not rows in the project-scoped job queue: they run here and report through the batch row. */
   private running = new Map<string, { ctl: AbortController; done: Promise<void> }>();
+  private readonly checkpoints: JobCheckpoints;
   constructor(studio: Studio) {
     this.s = studio;
+    this.checkpoints = new JobCheckpoints(studio.engine, (value) => studio.diagnostic(value), 'studio');
+    this.db.prepare("UPDATE studio_checkpoints SET state='failed', updated_at=? WHERE state='running'").run(now());
     // a run cannot survive a restart: say so instead of leaving it "running" forever
     this.db.prepare("UPDATE topic_batches SET state = 'failed', message = 'Interrupted: the app was restarted. Run it again.', finished_at = ? WHERE project_id IS NULL AND state IN ('queued','running')").run(now());
   }
@@ -112,7 +119,7 @@ export class ResearchService {
   }
 
   private finish(batchId: string, state: string, message: string, rejected: unknown[] = []) {
-    this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, message, JSON.stringify(rejected), now(), batchId);
+    this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, this.s.diagnostic(message), JSON.stringify(this.s.diagnostic(rejected)), now(), batchId);
   }
 
   /** Queue an automatic research run (a background job). */
@@ -129,15 +136,53 @@ export class ResearchService {
     const count = checkCount(o.count);
     if (this.running.size >= 1) throw new EngineError('BUSY', 'A research run is already going. Wait for it to finish or cancel it.');
     const ai = this.s.pinAI('research');
-    const batchId = this.insertBatch(null, { ...o, count, source: 'claude-code', state: 'queued' });
+    const batchId = this.s.engine.tx(() => {
+      const id = this.insertBatch(null, { ...o, count, source: 'claude-code', state: 'queued' });
+      this.db.prepare('UPDATE topic_batches SET provider_pin=? WHERE id=?').run(JSON.stringify(ai), id);
+      return id;
+    });
+    return this.launchStudioBatch(batchId, ai);
+  }
+
+  resumeStudioBatch(batchId: string) {
+    if (this.running.size) throw new EngineError('BUSY', 'Wait for the current research run to finish.');
+    const row = this.db.prepare('SELECT provider_pin FROM topic_batches WHERE id=? AND project_id IS NULL').get(batchId);
+    const batch = this.batch(batchId);
+    if (!batch.can_resume || typeof row?.provider_pin !== 'string') throw new EngineError('BAD_TRANSITION', 'This research batch has no recoverable attempt.');
+    const ai = JSON.parse(row.provider_pin);
+    this.s.resolvePinnedAI(ai, 'research');
+    this.s.engine.tx(() => {
+      this.db.prepare(`INSERT INTO studio_batch_attempts(batch_id,attempt,state,message,rejected_json,finished_at)
+        SELECT id,(SELECT COUNT(*)+1 FROM studio_batch_attempts WHERE batch_id=?),state,message,rejected_json,finished_at
+        FROM topic_batches WHERE id=?`).run(batchId, batchId);
+      this.db.prepare("UPDATE topic_batches SET state='queued', finished_at=NULL WHERE id=?").run(batchId);
+    });
+    return this.launchStudioBatch(batchId, ai);
+  }
+
+  private launchStudioBatch(batchId: string, ai: ReturnType<Studio['pinAI']>) {
     const ctl = new AbortController();
-    const ctx: JobCtx = {
+    const timer = setTimeout(() => {
+      if (ctl.signal.aborted) return;
+      ctl.abort(new EngineError('WATCHDOG', 'Research stopped reporting progress. Resume the saved batch to continue.'));
+      this.finish(batchId, 'failed', ctl.signal.reason.message);
+    }, this.s.config.jobResources?.stallTimeoutMs ?? 15 * 60_000);
+    timer.unref();
+    const heartbeat = () => { ctl.signal.throwIfAborted(); timer.refresh(); };
+    const ctx: ResearchContext = {
       signal: ctl.signal,
-      progress: (_p: number, message?: string) => { if (message) this.db.prepare('UPDATE topic_batches SET message = ? WHERE id = ?').run(message, batchId); },
+      checkpoint: (stage, input, operation, options) => this.checkpoints.run(batchId, stage, input, ctl.signal, heartbeat, operation, options),
+      progress: (_p, message) => {
+        heartbeat();
+        if (message) this.db.prepare('UPDATE topic_batches SET message=? WHERE id=?').run(this.s.diagnostic(message), batchId);
+      },
       log: () => {},
       params: { batchId, ai },
-    } as unknown as JobCtx;
-    const done = this.run(batchId, ctx).then(() => {}, () => {}).finally(() => this.running.delete(batchId));
+    };
+    const done = this.run(batchId, ctx).then(() => {}, () => {}).finally(() => {
+      clearTimeout(timer);
+      this.running.delete(batchId);
+    });
     this.running.set(batchId, { ctl, done });
     return this.batch(batchId);
   }
@@ -155,12 +200,17 @@ export class ResearchService {
   }
 
   /** The job body. Researches in small chunks, then checks every cited link. Cancelling keeps whatever was found. */
-  async run(batchId: string, ctx: JobCtx) {
+  async run(batchId: string, ctx: ResearchContext) {
     const b = this.batch(batchId);
     try {
-    this.db.prepare("UPDATE topic_batches SET state = 'running' WHERE id = ?").run(batchId);
+    this.db.prepare("UPDATE topic_batches SET state = 'running', finished_at=NULL WHERE id = ?").run(batchId);
     const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
+    if (b.project_id === null) {
+      await requireJobResources(this.s.config.root, this.s.config.jobResources);
+      ctx.signal.throwIfAborted();
+    }
     const st = await active.healthCheck();
+    ctx.signal.throwIfAborted();
     if (!st.ok) {
       let msg = st.detail;
       if (active.id === 'claude' && /not signed in/.test(st.detail)) msg += '. Run: claude auth login';
@@ -196,7 +246,8 @@ export class ResearchService {
     } catch (e) {
       // keep what was already found (unchecked) so a cancel or a failure part-way does not waste the research
       this.insertIdeas(batchId, b.project_id, found);
-      const cancelled = (e as EngineError).code === 'CANCELLED';
+      if (ctx.signal.aborted && ctx.signal.reason?.code === 'WATCHDOG') throw ctx.signal.reason;
+      const cancelled = ctx.signal.aborted || (e as EngineError).code === 'CANCELLED';
       this.finish(batchId, cancelled ? 'cancelled' : found.length ? 'partial' : 'failed', cancelled ? `Cancelled. Kept ${found.length} topic(s); their links were not checked.` : `${(e as Error).message}${found.length ? ` Kept ${found.length} topic(s); their links were not checked.` : ''}`, rejected);
       throw e;
     }
@@ -207,9 +258,12 @@ export class ResearchService {
     ctx.progress(0.9, 'Checking that each source link exists…');
     const links = await checkLinks(found.flatMap((t) => t.facts.map((f) => f.source_url)), this.s.config.fetchFn);
     ctx.signal.throwIfAborted();
-    this.insertIdeas(batchId, b.project_id, found, links);
-    const state = found.length >= b.requested_count ? 'done' : 'partial';
-    this.finish(batchId, state, state === 'done' ? `Found ${found.length} topics.` : `Found ${found.length} of ${b.requested_count} topics.`, rejected);
+    this.s.engine.tx(() => {
+      this.insertIdeas(batchId, b.project_id, found, links);
+      const state = found.length >= b.requested_count ? 'done' : 'partial';
+      this.finish(batchId, state, state === 'done' ? `Found ${found.length} topics.` : `Found ${found.length} of ${b.requested_count} topics.`, rejected);
+      if (b.project_id === null) this.db.prepare('UPDATE topic_batches SET provider_pin=NULL WHERE id=?').run(batchId);
+    });
     return { found: found.length, requested: b.requested_count, rejected: rejected.length };
     } catch (error) {
       if (['queued','running'].includes(this.batch(batchId).state)) this.finish(batchId, ctx.signal.aborted ? 'cancelled' : 'failed', (error as Error).message);
@@ -237,7 +291,10 @@ export class ResearchService {
   batch(id: string) {
     const r = this.db.prepare('SELECT * FROM topic_batches WHERE id = ?').get(id) as any;
     if (!r) throw new EngineError('NOT_FOUND', `Research batch ${id} not found`);
-    return { ...r, rejected: JSON.parse(r.rejected_json) as { title: string; reason: string }[] };
+    const rejected = this.s.diagnostic(JSON.parse(r.rejected_json)) as { title: string; reason: string }[];
+    const { provider_pin, ...fields } = r;
+    const can_resume = Boolean(provider_pin) && !this.running.has(id) && ['partial', 'failed', 'cancelled'].includes(r.state);
+    return { ...fields, can_resume, message: this.s.diagnostic(r.message), rejected_json: JSON.stringify(rejected), rejected };
   }
 
   list(scope: string | null) {

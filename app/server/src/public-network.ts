@@ -1,24 +1,32 @@
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import { EngineError } from './engine.ts';
 
+// Untrusted media and citation hosts use ordinary unicast destinations only. Exclude
+// all IANA special-purpose services (including anycast exceptions), multicast and reserved space.
+const special = new BlockList();
+for (const [address, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+  ['192.31.196.0', 24], ['192.52.193.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['192.175.48.0', 24], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
+  ['224.0.0.0', 4], ['240.0.0.0', 4],
+] as const) special.addSubnet(address, prefix, 'ipv4');
+const globalV6 = new BlockList();
+globalV6.addSubnet('2000::', 3, 'ipv6');
+for (const [address, prefix] of [
+  ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['2620:4f:8000::', 48], ['3fff::', 20],
+] as const) special.addSubnet(address, prefix, 'ipv6');
+
 /** Only public unicast addresses are valid for untrusted links and stock downloads. */
 export function isPrivateHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
-  if (isIP(h) === 6) {
-    // Global unicast only. This also rejects mapped IPv4, ULA, link-local and multicast.
-    const first = parseInt(h.split(':')[0], 16);
-    return !(first >= 0x2000 && first <= 0x3fff) || h.startsWith('2001:db8:');
-  }
-  if (isIP(h) !== 4) return false;
-  const [a, b] = h.split('.').map(Number);
-  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && (b === 168 || b === 0)) || (a === 198 && (b === 18 || b === 19));
+  if (isIP(h) === 6) return !globalV6.check(h, 'ipv6') || special.check(h, 'ipv6');
+  return isIP(h) === 4 && special.check(h, 'ipv4');
 }
 
 export function publicURL(input: string): URL {
@@ -32,7 +40,7 @@ export function publicURL(input: string): URL {
 export type AddressResolver = (host: string) => Promise<Array<{ address: string; family: number }>>;
 export async function resolvePublicAddress(host: string, resolver: AddressResolver = (h) => lookup(h, { all: true })) {
   const addresses = await resolver(host.replace(/^\[|\]$/g, ''));
-  if (!addresses.length || addresses.some((a) => isPrivateHost(a.address))) {
+  if (!addresses.length || addresses.some((a) => !isIP(a.address) || isIP(a.address) !== a.family || isPrivateHost(a.address))) {
     throw new EngineError('PROVIDER_ERROR', 'Refusing a hostname resolving to a local or private address');
   }
   return addresses[0];

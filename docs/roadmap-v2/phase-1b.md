@@ -1,6 +1,6 @@
 # Phase 1B — job reliability and recovery
 
-Status: implemented for project-scoped jobs and locally verified; integration review pending. Depends on Phase 1A / PR #7. Standalone Research Studio batches remain a separate subsystem with the limitations below.
+Status: implemented for project-scoped jobs and locally verified; integration review pending. Depends on Phase 1A / PR #7. Standalone Research Studio batches use their own SQLite checkpoint owner and the same integrity checks as project jobs.
 
 ## Changes
 
@@ -34,7 +34,8 @@ Status: implemented for project-scoped jobs and locally verified; integration re
 
 ## Limits and remaining work
 
-- Standalone Research Studio batches (which have no project job row) retain their existing interrupted/partial batch behavior; they do not yet have durable per-response resume. Do not represent this subsystem as fully covered by project job checkpoints.
+- For an interrupted standalone batch, use **Resume from saved responses** in Research Studio. The same provider and configuration must still be selected. The action replays committed responses, requests missing responses, and retains topic IDs and human decisions. Original failed attempt diagnostics remain in SQLite. Legacy batches without a provider fingerprint can be inspected and a new batch started. A batch with unusable but completed responses may require a new run.
+- Verification on Linux x64, Node 24.22.3: 42 focused tests passed. Both typechecks and production build passed. Full suite had 286 passes, 0 failures and 3 capability skips (macOS speech, Chromium, platform font).
 - A provider response lost before its SQLite commit cannot be recovered or proved complete. Retrying that unknown stage requires explicit user action; exactly-once provider billing is not promised.
 - A checkpoint records a received response; the pipeline still checks semantic validity. An unusable saved response may require explicit stage repair. Repair may issue new provider calls, and the UI says so.
 - Generic asynchronous code that ignores AbortSignal cannot be safely force-stopped inside the server process. The watchdog reports the failure and holds the queue until the operation exits (or the app restarts), rather than overlapping heavy work.

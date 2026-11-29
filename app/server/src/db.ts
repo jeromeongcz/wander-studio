@@ -376,6 +376,27 @@ const MIGRATIONS: string[] = [
   UPDATE jobs SET superseded_by = (
     SELECT retry.id FROM jobs AS retry WHERE retry.retry_of = jobs.id ORDER BY retry.id DESC LIMIT 1
   ) WHERE EXISTS (SELECT 1 FROM jobs AS retry WHERE retry.retry_of = jobs.id);`,
+  // v16: opt-in replay for standalone research. Older batches have no provider pin.
+  `ALTER TABLE topic_batches ADD COLUMN provider_pin TEXT;
+  CREATE TABLE studio_batch_attempts (
+    batch_id TEXT NOT NULL REFERENCES topic_batches(id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL, state TEXT NOT NULL, message TEXT, rejected_json TEXT, finished_at TEXT,
+    PRIMARY KEY(batch_id, attempt)
+  );
+  CREATE TABLE studio_checkpoints (
+    batch_id TEXT NOT NULL REFERENCES topic_batches(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    input_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('running','complete','failed')),
+    output_json TEXT,
+    output_hash TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_json TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(batch_id, stage)
+  );
+  CREATE INDEX idx_studio_checkpoint_order ON studio_checkpoints(batch_id, ordinal);`,
 
 ];
 
