@@ -9,6 +9,7 @@ import { renderAsync } from '@resvg/resvg-js';
 import { SaxesParser } from 'saxes';
 import { join } from 'node:path';
 import { EngineError } from '../engine.ts';
+import { fingerprint } from '../dependencies.ts';
 import { ffmpegBinary, run, sha256File } from '../media.ts';
 import { rasterCommands } from '../platform.ts';
 import type { Studio } from '../services.ts';
@@ -207,11 +208,11 @@ export class SketchArtist {
       picked = [...new Set(o.indexes as number[])];
     }
     if (!picked.length) throw new EngineError('VALIDATION', 'Every scene already has a picture. Redraw a single scene if you want a new one.');
-    const protectedOnes = picked.filter((i) => rows[i].state === 'approved');
+    const protectedOnes = picked.filter((i) => rows[i].state === 'approved' || rows[i].asset_id && this.s.assets.get(rows[i].asset_id!).approval_status === 'approved');
     if (protectedOnes.length && !o.reopen) throw new EngineError('PROTECTED', `Scene ${protectedOnes[0] + 1} is approved; pass reopen to replace its picture`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'sketch_scenes' AND state IN ('queued','running')").get(a.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'Scenes are already being drawn. Wait for that to finish or cancel it.');
-    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard'), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
+    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard'), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, targets: Object.fromEntries(picked.map(i => [rows[i].scene_id, {version: rows[i].artifact_id ? this.s.engine.get(rows[i].artifact_id!).current_version_id : null, prompt: fingerprint(this.promptFor(storyboardId,i))}])), captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
     return { job, scenes: picked.length };
   }
 
@@ -233,17 +234,21 @@ export class SketchArtist {
       try {
         const existing = this.list(storyboardId)[index];
         const attached = this.s.jobs.checkpoints.list(ctx.job.id).some((cp) => cp.stage === `sketch:${sceneId}:attached` && cp.state === 'complete');
-        if (attached && existing?.asset_id) {
+        if (attached) {
+          const saved = await ctx.checkpoint(`sketch:${sceneId}:attached`, {sceneId}, async () => { throw new EngineError('CHECKPOINT_INVALID','Missing attachment receipt'); });
+          if (!existing?.asset_id || existing.asset_id !== (saved as any).assetId || (saved as any).prompt && (saved as any).prompt !== fingerprint(this.promptFor(storyboardId,index))) throw new EngineError('STALE_CHECKPOINT','Scene or linked picture changed after its checkpoint. Restore it or start a new selective generation.');
           const asset = this.s.assets.get(existing.asset_id);
           const intact = await sha256File(this.s.assets.absPath(asset)).then(hash => hash === asset.sha256, () => false);
           if (!intact) throw new EngineError('CHECKPOINT_INVALID', 'A completed scene picture is missing or corrupt. Restore the saved asset before resuming.');
           drawn++; ctx.log(`Scene ${index + 1}: retained completed picture`); continue;
         }
+        const target = ctx.params.targets?.[sceneId];
+        if (target && (target.version !== (existing.artifact_id ? this.s.engine.get(existing.artifact_id).current_version_id : null) || target.prompt !== fingerprint(this.promptFor(storyboardId,index)))) throw new EngineError('STALE_CHECKPOINT','Scene changed since generation was requested. Refresh and select it again.');
         await this.draw(a.project_id, content!, index, { reopen, captionSpace, signal: ctx.signal }, active, model, ctx);
-        await ctx.checkpoint(`sketch:${sceneId}:attached`, { sceneId }, async () => ({ assetId: this.list(storyboardId)[index]?.asset_id }));
+        await ctx.checkpoint(`sketch:${sceneId}:attached`, { sceneId }, async () => ({ assetId: this.list(storyboardId)[index]?.asset_id, prompt: fingerprint(this.promptFor(storyboardId,index)) }));
         drawn++;
       } catch (e) {
-        if (['CANCELLED','CHECKPOINT_INVALID','STALE_CHECKPOINT'].includes((e as EngineError).code)) throw e;
+        if (['CANCELLED','CHECKPOINT_INVALID','STALE_CHECKPOINT','STALE'].includes((e as EngineError).code)) throw e;
         failed.push(`Scene ${index + 1}: ${(e as Error).message}`);
         ctx.log(failed[failed.length - 1], 'warn');
       }
@@ -297,6 +302,8 @@ export class SketchArtist {
     const format = (project.settings.formats as string[] | undefined)?.[0] ?? 'vertical_9x16';
     const size = FRAME[format] ?? FRAME.vertical_9x16;
     const scene = sb.scenes[index];
+    const initialArt = this.s.engine.list(projectId,{kind:'scene_asset'}).find(a=>a.scene_id===scene.scene_id);
+    const initialBoard = this.s.engine.list(projectId,{kind:'storyboard'})[0];
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const dir = join(this.s.config.root, 'cache', `sketch_${ulid()}`);
     await mkdir(dir, { recursive: true });
@@ -306,6 +313,10 @@ export class SketchArtist {
       await writeFile(src, svg);
       await rasterize(src, png, ffmpegBinary(this.s.config.ffprobePath), { signal: o.signal });
       o.signal?.throwIfAborted();
+      const storyboard = this.s.engine.list(projectId,{kind:'storyboard'})[0];
+      const current = this.storyboard(storyboard.id).content;
+      const currentIndex = current?.scenes.findIndex(s=>s.scene_id===scene.scene_id) ?? -1;
+      if (currentIndex !== index || fingerprint(current?.scenes[index]) !== fingerprint(scene)) throw new EngineError('STALE','Scene changed while artwork was generated; completed provider output is retained for recovery.');
       const asset = await this.s.assets.importLocal(projectId, png, {
         type: 'illustration',
         name: `Sketch: scene ${index + 1}`,
@@ -316,6 +327,10 @@ export class SketchArtist {
         params: { scene_id: scene.scene_id, prompt_version: 2, caption_space: captionSpace },
       });
       if (o.signal?.aborted) { await this.s.assets.remove(asset.id); o.signal.throwIfAborted(); }
+      if (this.s.engine.get(initialBoard.id).current_version_id !== initialBoard.current_version_id || initialArt && this.s.engine.get(initialArt.id).current_version_id !== initialArt.current_version_id) {
+        await this.s.assets.remove(asset.id);
+        throw new EngineError('STALE','Scene changed before attachment. The newer content was retained.');
+      }
       // Retain the already checked source. The input prompt, validation, PNG render and linkage are unchanged.
       this.s.engine.db.prepare('INSERT INTO storyboard_svg_sources(asset_id,svg,source_hash) VALUES (?,?,?)')
         .run(asset.id, svg, createHash('sha256').update(svg).digest('hex'));
@@ -344,6 +359,13 @@ export class SketchArtist {
       svg = checkSvg(await generate(`${prompt}\n\nThe previous drawing had invalid SVG XML. Redraw it from scratch. Quote every attribute value, close every element, and use valid XML entities. Return only the complete SVG.`), size);
     }
     ctx.signal.throwIfAborted();
+    svg = await ctx.checkpoint(`sketch:${scene.scene_id}:validated`, {svg: fingerprint(svg)}, async()=>checkSvg(svg,size), {validate:value=>{
+      if (typeof value !== 'string') throw new EngineError('CHECKPOINT_INVALID','Saved artwork is invalid');
+      return checkSvg(value,size);
+    }});
+    const art = this.s.engine.list(projectId,{kind:'scene_asset'}).find(a=>a.scene_id===scene.scene_id)!;
+    const expected = ctx.params.targets?.[scene.scene_id!];
+    if (expected && this.s.engine.get(art.id).current_version_id !== expected.version) throw new EngineError('STALE','The scene picture was edited during generation; it was retained.');
     await this.attach(projectId, sb, index, svg, o, `${active.id}-sketch`);
   }
 }

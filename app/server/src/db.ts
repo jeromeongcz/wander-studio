@@ -398,6 +398,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_studio_checkpoint_order ON studio_checkpoints(batch_id, ordinal);`,
 
+  // v17: content fingerprints consumed by each immutable artifact version.
+  `CREATE TABLE dependency_receipts (
+    version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+    inputs_json TEXT NOT NULL
+  );`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

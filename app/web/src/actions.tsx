@@ -1,3 +1,4 @@
+import { DependencyReview } from './DependencyReview';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, ApiError } from './api';
@@ -9,12 +10,15 @@ import type { Artifact, State } from './types';
  * reopen so the person knowingly accepts that downstream work will be marked for revision.
  */
 export async function saveArtifact(id: string, content: unknown): Promise<{ changed: boolean; invalidated: string[] }> {
+  const preview=await api.post<any>(`/artifacts/${id}/dependencies/preview`,{content});
+  const affected=preview.nodes.filter((a:any)=>preview.affected.includes(a.id)&&a.current_version_id);
+  if(affected.length&&!confirm(`This change makes ${affected.length} saved dependent asset(s) stale:\n${affected.map((a:any)=>a.label).join('\n')}\n\nExisting content stays in history. Regenerate or explicitly revalidate selected assets afterward. Continue?`))throw new ApiError(0,'CANCELLED','Edit cancelled');
   try {
-    return await api.put(`/artifacts/${id}/content`, { content });
+    return await api.put(`/artifacts/${id}/content`, { content, snapshot:preview.snapshot });
   } catch (e) {
     if (e instanceof ApiError && e.code === 'PROTECTED') {
       if (!confirm('This is approved. Edit it anyway?\n\nThe approved version stays in history, but anything that depends on it will be marked "needs revision".')) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
-      return api.put(`/artifacts/${id}/content`, { content, reopen: true });
+      return api.put(`/artifacts/${id}/content`, { content, reopen: true, snapshot:preview.snapshot });
     }
     throw e;
   }
@@ -47,6 +51,7 @@ const LOOK: Record<State | 'empty', { icon: string; title: string; hint: string;
 /** Review actions for one artifact: submit, approve, request revision, reject, history. Approval is always a deliberate click. */
 export function ArtifactBar({ artifact, onChanged, children, actions }: { artifact: Artifact; onChanged: () => void; children?: ReactNode; actions?: ReactNode }) {
   const { push, fail } = useToast();
+  const [dependencies,setDependencies]=useState(false);
   const [hist, setHist] = useState<any>(null);
   const [burst, setBurst] = useState(false);
   const a = artifact;
@@ -104,12 +109,14 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
             <Btn kind="primary" onClick={submit} disabled={!a.current_version_id} title={a.current_version_id ? 'Run readiness checks and ask for approval' : 'There is nothing to review yet'}>Submit for review <Icon name="arrow" small /></Btn>
           )}
           <div className="rv-more">
+            <Btn small onClick={()=>setDependencies(true)}>Dependencies &amp; recovery</Btn>
             {(a.state === 'awaiting_review' || a.state === 'approved') && <Btn small onClick={simple('request-revision', 'Marked as needing revision')}>Request changes</Btn>}
             {a.state === 'awaiting_review' && <Btn small kind="danger" onClick={simple('reject', 'Rejected')}>Reject</Btn>}
             {a.current_version_id && <Btn small kind="ghost" onClick={openHistory}><Icon name="clock" small /> History</Btn>}
           </div>
         </div>
       </section>
+      {dependencies && <DependencyReview projectId={a.project_id} onChanged={onChanged} onClose={()=>setDependencies(false)}/>}
       {hist && (
         <Modal title={`History: ${a.label}`} wide onClose={() => setHist(null)}>
           <div className="grid g2">

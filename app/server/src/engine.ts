@@ -1,3 +1,4 @@
+import { Dependencies } from './dependencies.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { ulid, TRANSITIONS, USER_ONLY_TARGETS } from '../../shared/src/index.ts';
@@ -65,9 +66,11 @@ export function canonical(v: unknown): string {
 export class Engine {
   db: DatabaseSync;
   private depth = 0;
+  readonly dependencies: Dependencies;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.dependencies = new Dependencies(this);
   }
 
   tx<T>(fn: () => T): T {
@@ -230,9 +233,9 @@ export class Engine {
   }
 
   /** Mark approved/awaiting-review downstream artifacts as needs_revision. Never touches other states. */
-  private invalidateDownstream(sourceId: string): string[] {
+  private invalidateDownstream(sourceId: string, targets = this.downstream(sourceId)): string[] {
     const hit: string[] = [];
-    for (const d of this.downstream(sourceId)) {
+    for (const d of targets) {
       if (d.state === 'approved' || d.state === 'awaiting_review') {
         this.transition(d, 'needs_revision', 'system', { note: 'Upstream changed', cause: sourceId });
         hit.push(d.id);
@@ -268,6 +271,8 @@ export class Engine {
       if (a.state === 'approved' && !opts.reopen) {
         throw new EngineError('PROTECTED', `${a.label} is approved; pass reopen to edit it (the approved version stays in history)`);
       }
+      this.dependencies.baseline(a.project_id);
+      const previousContent = this.getContent(id);
       const json = canonical(content);
       const hash = createHash('sha256').update(json).digest('hex');
       if (a.current_version_id) {
@@ -286,7 +291,8 @@ export class Engine {
       this.db.prepare('UPDATE artifacts SET current_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, now(), id);
       const fresh = this.get(id);
       if (fresh.state !== 'in_progress') this.transition(fresh, 'in_progress', actor, { versionId, note: `Saved version ${seq}` });
-      const invalidated = this.invalidateDownstream(id);
+      this.dependencies.capture(id, versionId);
+      const invalidated = this.invalidateDownstream(id, this.dependencies.changed(id, previousContent, content));
       return { versionId, changed: true, invalidated };
     });
   }
@@ -313,6 +319,7 @@ export class Engine {
       if (unmet.length) {
         throw new EngineError('UNMET_DEPENDENCY', `${a.label} cannot be approved until approved: ${unmet.map((u) => u.label).join(', ')}`);
       }
+      if(a.current_version_id)this.dependencies.capture(id,a.current_version_id);
       this.transition(a, 'approved', opts.actor, { note: opts.note });
       this.db.prepare('UPDATE versions SET approved_at = ? WHERE id = ?').run(now(), a.current_version_id);
     });
@@ -349,6 +356,10 @@ export class Engine {
   restoreVersion(id: string, versionId: string, opts: { actor?: Actor } = {}) {
     const v = this.db.prepare('SELECT content_json FROM versions WHERE id = ? AND artifact_id = ?').get(versionId, id) as { content_json: string } | undefined;
     if (!v) throw new EngineError('NOT_FOUND', `Version ${versionId} not found for artifact ${id}`);
-    return this.saveVersion(id, JSON.parse(v.content_json), { actor: opts.actor ?? 'user', reopen: true });
+    return this.tx(()=>{
+      const result=this.saveVersion(id, JSON.parse(v.content_json), { actor: opts.actor ?? 'user', reopen: true });
+      if(result.changed)this.db.prepare('UPDATE dependency_receipts SET inputs_json=(SELECT inputs_json FROM dependency_receipts WHERE version_id=?) WHERE version_id=? AND EXISTS(SELECT 1 FROM dependency_receipts WHERE version_id=?)').run(versionId,result.versionId,versionId);
+      return result;
+    });
   }
 }
