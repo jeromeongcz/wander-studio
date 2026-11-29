@@ -48,7 +48,7 @@ export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCa
     if (!audio) return;
     try {
       const before = audio.current_version_id;
-      await withReopen((reopen) => api.put(`/artifacts/${audio.id}/mix`, { mix: next, reopen }));
+      await withReopen((reopen) => api.put(`/artifacts/${audio.id}/mix`, { mix: next, reopen, base_version_id: audio.current_version_id ?? '' }));
       setUndo((u) => [...u, { artifactId: audio.id, versionId: before, label }]);
       push('ok', `${label}. Narration changed, so it needs your approval again in Voice & captions; then rebuild the timeline.`);
       onChanged();

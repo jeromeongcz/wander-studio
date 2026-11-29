@@ -669,11 +669,11 @@ export class Studio {
   }
 
   /** Link assets to a scene. Saving the scene's asset artifact invalidates its compositions; an approved scene needs reopen. */
-  setSceneAssets(sceneId: string, links: { asset_id: string; role?: string }[], primary: string, opts: { reopen?: boolean } = {}) {
+  setSceneAssets(sceneId: string, links: { asset_id: string; role?: string }[], primary: string, opts: { reopen?: boolean; baseVersionId?: string } = {}) {
     const art = this.sceneArtifact(sceneId);
     this.assets.checkSceneLinks(art.project_id, links, primary);
     const content = { assets: links.map((l) => ({ asset_id: l.asset_id, role: l.role ?? (l.asset_id === primary ? 'primary' : 'overlay') })), primary_asset_id: primary };
-    return this.save(art.id, content, { actor: 'user', reopen: opts.reopen });
+    return this.save(art.id, content, { actor: 'user', reopen: opts.reopen, baseVersionId: opts.baseVersionId });
   }
 
   sceneImagePrompt(sceneId: string, providerId = 'manual-prompt') {
@@ -817,10 +817,10 @@ export class Studio {
     return { clip, ...this.save(audioId, { ...prev, chunks }, { actor: 'user', reopen: opts.reopen }) };
   }
 
-  setMix(audioId: string, mix: unknown, opts: { reopen?: boolean } = {}) {
+  setMix(audioId: string, mix: unknown, opts: { reopen?: boolean; baseVersionId?: string } = {}) {
     const prev = this.engine.getContent(audioId) as NarrationContent | null;
     if (!prev) throw new EngineError('NO_VERSION', 'Add narration before configuring the mix');
-    return this.save(audioId, { ...prev, mix: validateMixShape(mix) as MixSpec }, { actor: 'user', reopen: opts.reopen });
+    return this.save(audioId, { ...prev, mix: validateMixShape(mix) as MixSpec }, { actor: 'user', reopen: opts.reopen, baseVersionId: opts.baseVersionId });
   }
 
   whisperStatus() {

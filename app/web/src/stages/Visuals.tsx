@@ -61,7 +61,7 @@ function SceneRow({ index, scene, art, assets, onChanged, onPrompt, push }: any)
   const asset = assets.find((a: any) => a.id === primary);
   const usable = assets.filter((a: any) => a.approval_status !== 'rejected' && a.scope === 'project');
   const link = async (assetId: string) => {
-    const call = (reopen: boolean) => api.put(`/scenes/${scene.scene_id}/assets`, { assets: [{ asset_id: assetId }], primary_asset_id: assetId, reopen });
+    const call = (reopen: boolean) => api.put(`/scenes/${scene.scene_id}/assets`, { assets: [{ asset_id: assetId }], primary_asset_id: assetId, reopen, base_version_id: doc.data?.current_version_id ?? '' });
     try { await call(false); } catch (e: any) {
       if (e.code === 'PROTECTED' && confirm('This scene visual is approved. Change it anyway?\n\nCompositions and renders using it will need revision.')) await call(true); else throw e;
     }

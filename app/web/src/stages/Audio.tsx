@@ -123,7 +123,7 @@ function LangAudio({ lang }: { lang: string }) {
   };
   const saveMix = async (m: any) => {
     setMix(m);
-    const call = (reopen: boolean) => api.put(`/artifacts/${art.id}/mix`, { mix: m, reopen });
+    const call = (reopen: boolean) => api.put(`/artifacts/${art.id}/mix`, { mix: m, reopen, base_version_id: doc.data?.current_version_id ?? '' });
     try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('Narration is approved. Change the mix anyway?')) await call(true); else throw e; }
     done();
   };

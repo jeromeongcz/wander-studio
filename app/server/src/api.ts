@@ -747,7 +747,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.put('/scenes/:sceneId/assets', async (req) => {
     const b = body(req);
-    return studio.setSceneAssets((req.params as { sceneId: string }).sceneId, b.assets, String(b.primary_asset_id ?? ''), { reopen: b.reopen === true });
+    return studio.setSceneAssets((req.params as { sceneId: string }).sceneId, b.assets, String(b.primary_asset_id ?? ''), { reopen: b.reopen === true, baseVersionId: typeof b.base_version_id === 'string' ? b.base_version_id : undefined });
   });
   app.get('/scenes/:sceneId/image-prompt', async (req) => studio.sceneImagePrompt((req.params as { sceneId: string }).sceneId, (req.query as { provider?: string }).provider));
 
@@ -765,7 +765,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     if (typeof b.path !== 'string') throw new EngineError('VALIDATION', 'path is required');
     return withUpload(b.path, () => studio.importNarration((req.params as { id: string }).id, { path: b.path, sectionIds: b.section_ids, name: b.name, license: b.license, reopen: b.reopen === true }));
   });
-  app.put('/artifacts/:id/mix', async (req) => studio.setMix((req.params as { id: string }).id, body(req).mix, { reopen: body(req).reopen === true }));
+  app.put('/artifacts/:id/mix', async (req) => studio.setMix((req.params as { id: string }).id, body(req).mix, { reopen: body(req).reopen === true, baseVersionId: typeof body(req).base_version_id === 'string' ? body(req).base_version_id : undefined }));
   app.post('/projects/:id/audio/import', async (req, reply) => {
     const b = body(req);
     if (typeof b.path !== 'string') throw new EngineError('VALIDATION', 'path is required');
