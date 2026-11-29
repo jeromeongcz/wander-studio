@@ -1,3 +1,4 @@
+import { MotionCorrectionPanel } from './MotionCorrection';
 import { GenerationOverride } from '../WorkflowControls';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
@@ -215,9 +216,9 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [preparingImages, setPreparingImages] = useState(false);
   const [reviewPreview, setReviewPreview] = useState(false);
   const [artworkStrategy, setArtworkStrategy] = useState<'inherit' | AnimatedSvgSettings['strategy']>('inherit');
+  const [correctionMode,setCorrectionMode]=useState<'engine'|'ai'>('engine');
   const [workflowOverride,setWorkflowOverride]=useState<{model?:string;reasoning?:string}|undefined>();
   const [motionBrief, setMotionBrief] = useState('');
-  const [motionVisibility, setMotionVisibility] = useState(1.5);
   const [motionPreset, setMotionPreset] = useState('float');
   const [presetTargets, setPresetTargets] = useState<string[]>([]);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
@@ -306,7 +307,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     setPlaying(false); setTime(0); setPreviewTime(0); setPreviewFrame(undefined); setPreviewError(false); setMotionLightbox(false);
     history.reload();
     setTargetLayers([]);
-    setMotionTargets([]);
+    setMotionTargets([]);setCorrectionMode('engine');
     setArtworkPreviewError(false);
     setArtworkPreviewed(undefined);
     setArtworkPreviewFallback(undefined);
@@ -380,6 +381,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     finally { setPreparingImages(false); }
   };
   const generateScene = async (operation: 'artwork' | 'motion' | 'refine-motion', targeted = false) => {
+    if(operation==='refine-motion'&&correctionMode!=='ai')throw new Error('Choose AI Assisted explicitly to send a semantic motion correction.');
     const isArt = operation === 'artwork';
     const isMotionRefinement = operation === 'refine-motion';
     // Refresh before displaying consent: Settings may have changed in another tab.
@@ -404,7 +406,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     await start('generate', {
       operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
-      consent: true, expectedProvider: providerName,workflowOverride,
+      consent: true, expectedProvider: providerName,workflowOverride,...(operation==='refine-motion'?{correctionMode:'ai'}:{}),
       ...(resumeSaved && pending && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
       ...(strategy ? { artworkStrategy: strategy } : {}),
       ...(images.length ? { references: images, referenceVisionConsent: true } : {}),
@@ -776,30 +778,11 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
             {record.animation && tracks.length > 0 && <fieldset className="choices">
-              <legend>Refine selected motion targets only</legend>
-              <Field label="Motion visibility" hint="Runs locally. Rig constraints can reduce the selected strength.">
-                <select value={motionVisibility} disabled={working} onChange={e => setMotionVisibility(Number(e.target.value))}>
-                  <option value="1.5">Clearer · about 1.5× current movement</option>
-                  <option value="2">Bold · about 2× current movement</option>
-                  <option value="4">Very bold · about 4× current movement</option>
-                  <option value="5">Extreme · about 5× current movement</option>
-                  <option value="6">Maximum · about 6× current movement</option>
-                </select>
-              </Field>
-              <div className="row gap wrap">
-                {[...new Set(tracks.map(t => String(t.target)))].map(id => <label className="row gap small" key={id}>
-                  <input type="checkbox" checked={motionTargets.includes(id)} disabled={working || (!motionTargets.includes(id) && motionTargets.length >= 6)}
-                    onChange={e => setMotionTargets(old => e.target.checked ? [...old,id] : old.filter(x => x !== id))}/><code>{id}</code>
-                </label>)}
-              </div>
-              <div className="row gap wrap">
-                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}>Refine with AI</Btn>
-                <Btn kind="primary" disabled={working || motionEditBusy || !motionTargets.length} onClick={() => localMotion({ operation:'amplify', targets:motionTargets, multiplier:motionVisibility })}>Make motion more visible</Btn>
-                {canUndoMotionRefinement && <Btn disabled={working || motionEditBusy} title="Restore the previous motion as a draft" onClick={async () => {
-                  if (!previousMotion || !confirm('Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.')) return;
-                  await localMotion({ operation:'undo', sourceRevision:previousMotion.revision });
-                }}>Undo latest</Btn>}
-              </div>
+              <legend>Motion Correction &amp; Enhancement</legend>
+              <MotionCorrectionPanel key={revision} path={path} revision={String(revision)} duration={duration} layers={layerIds} topLayers={topLayers}
+                targets={motionTargets} setTargets={setMotionTargets} mode={correctionMode} setMode={setCorrectionMode} brief={motionBrief} setBrief={setMotionBrief}
+                working={working||motionEditBusy} aiAvailable={!!provider.data?.active} onAI={()=>generateScene('refine-motion')} onApplied={()=>{data.reload();history.reload();}}
+                onUndo={canUndoMotionRefinement?async()=>{if(previousMotion&&confirm('Restore the previous motion as a new draft?'))await localMotion({operation:'undo',sourceRevision:previousMotion.revision});}:undefined}/>
             </fieldset>}
           </> : <p className="hint">Review and approve the layered artwork before asking for motion.</p>}
           </div>

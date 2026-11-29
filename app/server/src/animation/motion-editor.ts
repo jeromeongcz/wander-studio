@@ -157,7 +157,7 @@ export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig
 export function adjustMotion(drawing:Drawing,input:Motion,rig:Rig|undefined,request:Record<string,unknown>){
   const selected=request.scope==='scene'?new Set(input.tracks.map(t=>t.target)):new Set(targetIds(drawing,request.targets));
   if(request.scope!==undefined&&!['scene','selected'].includes(String(request.scope)))return bad('Choose scene-wide or selected-layer correction.');
-  const factor=(key:string,min:number,max:number,otherwise=1)=>{const v=request[key]??otherwise;if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)return bad(`${key} must be between ${min} and ${max}.`);return v;};
+  const factor=(key:string,min:number,max:number,otherwise=1)=>{const v=request[key]===undefined?otherwise:request[key];if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)return bad(`${key} must be between ${min} and ${max}.`);return v;};
   const intensity=factor('intensity',0,6),displacement=factor('displacement',0,6),rotation=factor('rotation',0,6),speed=factor('speed',0.25,4);
   const segment=request.motionDuration===undefined?undefined:factor('motionDuration',0.1,input.duration);
   if(segment!==undefined&&speed!==1)return bad('Choose speed or motion segment duration, not both.');
@@ -213,9 +213,9 @@ export function correctionCandidate(drawing:Drawing,input:Motion,rig:Rig|undefin
     if(request.preset==='parallax'){
       const depths=request.depths as Record<string,DepthPlane>,ranks={background:1,middle:2,foreground:3};
       const ids=new Set(selection as string[]);
-      animation=checked(drawing,{...animation,tracks:animation.tracks.map(t=>ids.has(t.target)&&!input.tracks.some(old=>old.target===t.target&&old.property===t.property)?{...t,keys:t.keys.map(k=>({...k,value:Array.isArray(k.value)?[k.value[0]*ranks[depths[t.target]]/3,k.value[1]]:k.value}))}:t)},rig);
+      animation=checked(drawing,{...animation,tracks:animation.tracks.map(t=>ids.has(t.target)&&!input.tracks.some(old=>old.target===t.target&&old.property===t.property)?{...t,keys:t.keys.map(k=>({...k,value:Array.isArray(k.value)?[(k.value[0]===0?0:drawing.size[0]*0.045*ranks[depths[t.target]]/3),k.value[1]] as [number,number]:k.value}))}:t)},rig);
     }
-    if(request.intensity!==undefined&&request.intensity!==1)animation=adjustMotion(drawing,animation,rig,{scope:'selected',targets:selection,intensity:request.intensity}).animation;
+    if(request.intensity!==undefined&&request.intensity!==1){const added=animation.tracks.filter(t=>!input.tracks.some(old=>old.target===t.target&&old.property===t.property));const corrected=adjustMotion(drawing,{duration:input.duration,tracks:added},rig,{scope:'selected',targets:selection,intensity:request.intensity});animation=checked(drawing,{...input,tracks:[...input.tracks,...corrected.animation.tracks]},rig);}
     return {animation,report:{changed:(selection as string[]).map(id=>`${id}:${request.preset}`),skipped:[]}};
   }
   return bad('Choose adjust, amplify or a local secondary-motion preset.');

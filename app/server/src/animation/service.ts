@@ -197,6 +197,7 @@ export class AnimatedSvgStudio {
       if(b.confirm!==true||typeof b.previewToken!=='string')return bad('Preview the correction, then explicitly confirm Apply.');
       const staged=this.corrections.get(b.previewToken);
       if(!staged||staged.key!==owner)return bad('This preview expired or belongs to another scene. Preview again.');
+      if(staged.inspection.warnings.some(w=>w.severity==='warning')&&b.acknowledgeWarnings!==true)return bad('Review the sampled framing/overlap warnings before applying. Intentional movement can be acknowledged explicitly.');
       const source=this.check(key,staged.revision)!;
       this.current(key,source);this.assertNoAnimationWork(key.project.id);
       if(key.a.current_version_id!==staged.storyboardVersion)throw new EngineError('STALE','Storyboard changed after preview. Refresh the correction.');
@@ -217,7 +218,7 @@ export class AnimatedSvgStudio {
     const request=JSON.parse(JSON.stringify(b)) as Record<string,unknown>;
     delete request.action;delete request.mode;delete request.revision;
     const candidate=correctionCandidate(drawing,motion,rig,request);
-    const targets=b.scope==='scene'?[...new Set(motion.tracks.map(t=>t.target))]:b.targets as string[]|undefined;
+    const targets=b.scope==='scene'?source.layers.filter(id=>!!drawingTarget(drawing,id)):b.targets as string[]|undefined;
     const options={targets,intentionalOffscreen:b.intentionalOffscreen as string[]|undefined,intentionalOverlaps:b.intentionalOverlaps as [string,string][]|undefined,safeMargin:b.safeMargin as number|undefined,depths:b.depths as Stored['motionDepths']??source.motionDepths};
     return this.s.render.scheduler.run('preview',async()=>{
       const before=await inspectMotion(drawing,motion,options,signal),after=await inspectMotion(drawing,candidate.animation,options,signal);

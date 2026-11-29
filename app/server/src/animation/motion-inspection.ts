@@ -5,7 +5,7 @@ import {EngineError} from '../engine.ts';
 
 export interface MotionInspectionOptions{targets?:string[];intentionalOffscreen?:string[];intentionalOverlaps?:[string,string][];safeMargin?:number;depths?:Record<string,DepthPlane>}
 type Box={x:number;y:number;width:number;height:number};
-type Warning={code:string;severity:'warning'|'info';targets:string[];time:number;message:string};
+type Warning={opaquePixelOverlap?:number;sampleSize?:[number,number];code:string;severity:'warning'|'info';targets:string[];time:number;message:string};
 const inside=(node:DrawingElement,parent:DrawingElement)=>{for(let n:DrawingElement|undefined=node;n;n=n.parent)if(n===parent)return true;return false;};
 const definitions=new Set('defs symbol clipPath mask filter marker pattern linearGradient radialGradient'.split(' '));
 
@@ -20,7 +20,7 @@ function isolated(frame:string,id:string){
   };
   hide(drawing.root);
   const empty={duration:1,tracks:[]} as Motion;
-  return new Resvg(drawFrame(drawing,empty,0,drawing.size[0],drawing.size[1]),{font:{loadSystemFonts:false}}).getBBox();
+  return {box:new Resvg(drawFrame(drawing,empty,0,drawing.size[0],drawing.size[1]),{font:{loadSystemFonts:false}}).getBBox(),drawing};
 }
 function overlap(a:Box,b:Box){return Math.max(0,Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y));}
 
@@ -32,6 +32,7 @@ export async function inspectMotion(drawing:Drawing,motion:Motion,options:Motion
   if(!Array.isArray(requested)||requested.some(id=>typeof id!=='string'||!drawingTarget(drawing,id)))throw new EngineError('VALIDATION','Inspection targets must be drawable layers.');
   if(options.intentionalOffscreen!==undefined&&(!Array.isArray(options.intentionalOffscreen)||options.intentionalOffscreen.some(id=>!requested.includes(id))))throw new EngineError('VALIDATION','Intentional off-screen targets must be inspected layers.');
   if(options.intentionalOverlaps!==undefined&&(!Array.isArray(options.intentionalOverlaps)||options.intentionalOverlaps.length>32||options.intentionalOverlaps.some(pair=>!Array.isArray(pair)||pair.length!==2||pair.some(id=>!requested.includes(id)))))throw new EngineError('VALIDATION','Intentional overlap pairs must use inspected layers.');
+  const ratio=drawing.size[0]/drawing.size[1],width=Math.max(1,Math.round(Math.min(224,224*ratio))),height=Math.max(1,Math.round(Math.min(224,224/ratio)));
   const targets=[...new Set(requested)].slice(0,12),times=[0,0.13,0.29,0.47,0.61,0.83,1].map(f=>motion.duration*f);
   const warnings:Warning[]=[],boxes:Record<string,(Box|null)[]>={},seen=new Set<string>();
   const warn=(w:Warning)=>{const key=w.code+w.targets.join(':');if(!seen.has(key)){seen.add(key);warnings.push(w);}};
@@ -39,8 +40,9 @@ export async function inspectMotion(drawing:Drawing,motion:Motion,options:Motion
   for(const time of times){
     signal?.throwIfAborted();
     const frame=drawFrame(drawing,motion,time,drawing.size[0],drawing.size[1]);
+    const isolatedDrawings=new Map<string,Drawing>(),alpha=new Map<string,Buffer>();
     for(const id of targets){
-      const b=isolated(frame,id);boxes[id].push(b?{x:b.x,y:b.y,width:b.width,height:b.height}:null);
+      const item=isolated(frame,id),b=item?.box;if(item)isolatedDrawings.set(id,item.drawing);boxes[id].push(b?{x:b.x,y:b.y,width:b.width,height:b.height}:null);
       if(!b)continue;
       const off=b.x<0||b.y<0||b.x+b.width>drawing.size[0]||b.y+b.height>drawing.size[1];
       const edge=b.x<margin*drawing.size[0]||b.y<margin*drawing.size[1]||b.x+b.width>(1-margin)*drawing.size[0]||b.y+b.height>(1-margin)*drawing.size[1];
@@ -50,13 +52,15 @@ export async function inspectMotion(drawing:Drawing,motion:Motion,options:Motion
       const one=targets[a],two=targets[b],first=drawing.ids.get(one)!,second=drawing.ids.get(two)!;
       if(inside(first,second)||inside(second,first)||options.depths?.[one]==='background'||options.depths?.[two]==='background')continue;
       const x=boxes[one].at(-1),y=boxes[two].at(-1);
-      if(x&&y&&overlap(x,y)>Math.min(x.width*x.height,y.width*y.height)*0.02){
+      if(x&&y&&overlap(x,y)>Math.min(x.width*x.height,y.width*y.height)*0.02&&!seen.has('possible_overlap'+[one,two].join(':'))){
+        const pixels=(id:string)=>{if(!alpha.has(id)){signal?.throwIfAborted();const d=isolatedDrawings.get(id)!;alpha.set(id,new Resvg(drawFrame(d,{duration:1,tracks:[]},0,width,height),{font:{loadSystemFonts:false}}).render().pixels);}return alpha.get(id)!;};
+        const pa=pixels(one),pb=pixels(two);let count=0;for(let p=3;p<pa.length;p+=4)if(pa[p]>32&&pb[p]>32)count++;
+        if(!count)continue;
         const intended=options.intentionalOverlaps?.some(pair=>pair.includes(one)&&pair.includes(two));
-        warn({code:'possible_overlap',severity:intended?'info':'warning',targets:[one,two],time,message:intended?'Declared intentional overlap is retained.':'Sampled transformed bounding boxes intersect; inspect whether this overlap is intended. Bounds do not prove opaque-pixel collision.'});
+        warn({code:'possible_overlap',severity:intended?'info':'warning',targets:[one,two],time,opaquePixelOverlap:count,sampleSize:[width,height],message:intended?'Declared intentional overlap is retained.':'Sampled transformed layers have overlapping opaque pixels; inspect whether this intersection is intended. This is not a continuous collision/contact solver.'});
       }
     }
   }
-  const ratio=drawing.size[0]/drawing.size[1],width=Math.max(1,Math.round(Math.min(224,224*ratio))),height=Math.max(1,Math.round(Math.min(224,224/ratio)));
   const frames: {time:number;png:string}[]=[];let prior:Buffer|undefined,changed=0,absolute=0,comparisons=0;
   for(const f of [0,0.29,0.61,1]){
     signal?.throwIfAborted();
