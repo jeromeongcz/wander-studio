@@ -42,6 +42,16 @@ Implementation branch: feature/ai-token-optimization. Audit and extend existing 
 
 - [ ] Deterministic motion amplification, motion validation, timeline, keyframes, rig constraints, presets, secondary motion, parallax.
 
+### Phase 3 extension — Deterministic and AI-assisted motion correction
+
+Implementation branch: feature/animation-engine-v2. Coordinate with fix/phase-3-motion-review and Phase 2 provider defaults; audit and reuse existing motion controls.
+
+- [ ] MOT-COR-01 — Add two explicit modes to the existing Motion Correction & Enhancement interface: Animation Engine (default, zero AI calls/tokens) and AI Assisted (explicit opt-in). Never silently escalate deterministic correction to AI.
+- [ ] MOT-COR-02 — Provide deterministic controls for motion intensity, displacement, speed, duration/timing, keyframe smoothing/easing, rotation amplitude, secondary motion and parallax intensity where supported. Preserve rig constraints, intended off-screen motion, scene duration and synchronization; handle unsupported operations with actionable feedback.
+- [ ] MOT-COR-03 — Provide non-destructive preview, before/after comparison, reset/undo and explicit apply/approval; allow selected layer/character or scene-wide adjustments. Preserve original and approved assets, and validate clipping, safe areas, collisions, rig limits and motion visibility using existing validation infrastructure.
+- [ ] MOT-COR-04 — Keep AI-assisted correction available for semantic instructions, complex gesture redesign and intensity enhancement requiring AI. Route all such operations through the selected provider's Motion Correction & Enhancement process model/reasoning defaults (AI-DEF-03 through AI-DEF-05), honoring manual overrides, budgets, free-only OpenRouter and no silent fallback. No separate settings per correction subtype.
+- [ ] MOT-COR-05 — Verify deterministic operations make zero provider calls, preserve project data and approved assets, work on CPU-only hardware, and produce repeatable results. Test boundary values, keyframes, timing, rig constraints, preview/apply/reset/undo, AI opt-in and routing, cancellation and regressions. Run typecheck, production build and full tests; mark complete only after review and verified results.
+
 ### Phase 3 review follow-up (fix/phase-3-motion-review)
 
 - [ ] ANI-01 (medium): transformed bounding-box checks, safe-area constraints and clipping warnings; preserve intentional off-screen motion.
