@@ -276,6 +276,7 @@ export class AnimatedSvgStudio {
         if(saved.project_id!==k.project.id||saved.artifact_id!==id||saved.kind!==kind||saved.params.sceneId!==k.sceneId)throw new EngineError('VALIDATION','Recovery job does not match this scene');
         const savedPin=saved.params.ai as ReturnType<Studio['pinAI']>|undefined;
         if(savedPin?.workflow){
+          if(b.workflowOverride&&canonical(b.workflowOverride)!==canonical(savedPin.override))throw new EngineError('STALE_CHECKPOINT','A temporary override conflicts with this recovery snapshot. Clear it to resume, or start a new confirmed job.');
           if(b.expectedProvider!==savedPin.provider)throw new EngineError('STALE','Confirm the original recovery provider before resuming');
           selectionPin=savedPin;
           provider=this.s.resolvePinnedAI(selectionPin,'storyboard').provider;

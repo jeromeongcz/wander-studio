@@ -47,6 +47,9 @@ test('confirmed generation resumes saved artwork after restart and a failed moti
     const changed=await call('POST',path+'/generate',{...request,brief:'Changed scene',resumeJobId:first.id});
     assert.equal(changed.statusCode,409,changed.body);
     assert.deepEqual([artworkCalls,motionCalls],[1,1]);
+    await json('GET','/llm/providers/fixture/models');
+    const conflictingOverride=await call('POST',path+'/generate',{...request,resumeJobId:first.id,workflowOverride:{model:'exact-b'}});
+    assert.equal(conflictingOverride.json().error.code,'STALE_CHECKPOINT','recovery must not silently ignore a conflicting temporary override');
     const resumed=await wait((await json('POST',path+'/generate',{...request,resumeJobId:first.id})).job.id);
     assert.equal(resumed.state,'succeeded',JSON.stringify(resumed));
     assert.deepEqual([artworkCalls,motionCalls],[1,2],'artwork response was reused; only motion repeated');
