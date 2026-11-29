@@ -94,11 +94,13 @@ Phase 4 uses smaller composition proxies, verified render caches, shared render 
 - [ ] REN-03 (medium, verification): verify hardware acceleration on Apple Silicon, including CPU fallback.
 - [ ] REN-04 (medium, verification): benchmark longer complex multi-scene videos; record environment, timing, memory and output quality.
 
-Verification update: seven targeted cache/encoder-policy tests pass. REN-03 has automatic Apple Silicon selection and runtime CPU fallback; native verification remains pending. REN-04 has an opt-in `scripts/complex-render-benchmark.mjs` harness; representative runs and quality assessment remain pending. Configurable cleanup is exposed through the existing cache API; queue policy integration follows on the implementation branch. Prior Phase 2/3 verification gates remain deferred and unchanged (PRs #23/#24).
+Verification update: seven targeted cache/encoder-policy tests pass. REN-03 has automatic Apple Silicon selection and runtime CPU fallback; native verification remains pending. REN-04 has an opt-in `scripts/complex-render-benchmark.mjs` harness; representative runs and quality assessment remain pending. Configurable cleanup is exposed through the existing cache API; durable queue policy integration is implemented on the implementation branch. Prior Phase 2/3 verification gates remain deferred and unchanged (PRs #23/#24).
 
 ### Phase 4 extension — Resource-aware production queue
 
 - [ ] QUE-01 (render/scheduling portion) — Extend existing resource scheduling into a durable prioritized render queue with configurable concurrency, CPU/memory/disk limits, provider rate-limit awareness, pause/resume where supported, per-job cancellation and recovery. Coordinate production-facing queue and approval gates with Phase 5; avoid duplicate queue infrastructure. Test CPU-only operation, contention and restart recovery.
+
+Phase 4 follow-up implementation: durable priority and concurrency settings, CPU/memory/disk admission, structured provider cooldowns, request deduplication, target serialization, checkpoint pause/resume and explicit restart recovery are implemented in the existing job runner. Scene, mix and master checkpoints retain successful outputs. **33 relevant targeted tests passed** across cache safety, queue/API/provider fixtures, render recovery and affected job/scheduler regressions; one final server/web typecheck passed. QUE-01 remains unchecked until real CPU-only encoding/contention and final integration verification; REN-03/04 remain unchecked. Hardware runs, representative complex-video timing/child-process memory/visual quality, production build and full regression testing are deferred. No Phase 5 UI work was started. See `docs/roadmap-v2/phase-4.md` for controls and pending checks.
 
 ## Phase 5 — feature/production-workflow
 

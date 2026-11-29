@@ -108,3 +108,22 @@ test('cleanup preserves successful cache checkpoints for failed and paused recov
  try{f.enqueue();await f.runner.idle();const cache=new CacheService({root} as any,f.engine);await cache.prune({maxBytes:0});assert.equal(await readFile(path,'utf8'),'keep');}
  finally{await f.runner.idle();f.db.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('HTTP 429 Retry-After is preserved through the existing provider and job runner',async()=>{
+ const {openRouterProvider}=await import('../src/providers/llm/openrouter.ts');let requests=0;
+ const provider=openRouterProvider({model:'fixture',fetchFn:async()=>{requests++;return new Response(JSON.stringify({error:{message:'fixture limit'}}),{status:429,headers:{'content-type':'application/json','retry-after':'2'}});}});
+ const f=fixture(async()=>provider.generateText({prompt:'fixture'}));
+ try{const job=f.runner.enqueue('provider',{projectId:f.projectId,params:{provider:'openrouter'}});const start=Date.now();await f.runner.idle();assert.equal(requests,1);assert.equal(f.runner.get(job.id).error?.code,'RATE_LIMITED');const cooldown=f.db.prepare('SELECT not_before FROM provider_cooldowns WHERE provider_id=?').get('openrouter') as {not_before:number};assert.ok(cooldown.not_before>=start+2000);}
+ finally{await f.runner.idle();f.db.close();}
+});
+
+test('queue backend settings and pause/resume routes expose durable state without production UI',async()=>{
+ const {buildApi}=await import('../src/api.ts');const root=await mkdtemp(join(tmpdir(),'queue-api-')),db=openDb(),engine=new Engine(db),app=buildApi(engine,{root});
+ try{
+  const configured=await app.inject({method:'PUT',url:'/render/queue/settings',payload:{concurrency:2,cacheMaxBytes:4096,minFreeDiskBytes:0}});assert.equal(configured.statusCode,200,configured.body);
+  assert.equal((await app.inject({method:'GET',url:'/render/queue/settings'})).json().cacheMaxBytes,4096);
+  assert.equal((await app.inject({method:'PUT',url:'/render/queue/settings',payload:{concurrency:9}})).statusCode,422);
+  assert.equal((await app.inject({method:'PUT',url:'/render/queue/settings',payload:{unknown:1}})).statusCode,422);
+  assert.equal((await app.inject({method:'POST',url:'/jobs/missing/pause'})).statusCode,404);
+ }finally{await app.close();db.close();await rm(root,{recursive:true,force:true});}
+});
