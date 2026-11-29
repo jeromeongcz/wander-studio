@@ -510,7 +510,7 @@ export class AnimatedSvgStudio {
       };
       const dialogueCues=readTimedMouthCues(b.dialogueCues,Math.min(60,Math.max(0.1,k.scene.target_duration??5)));
       if(dialogueCues?.length&&(operation!=='motion'||!settings.dialogue))return bad('Enable dialogue and request motion before supplying timed mouth cues.');
-      const params={id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch,
+      const params={allowAiRepair:b.allowAiRepair===true,id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch,
         resumeFingerprint:createHash('sha256').update(canonical({provider:this.s.pinAI('animation'),model,settings,storyboardVersion:k.a.current_version_id,scene:k.scene,revision:e?.revision,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,images:images.map(ref=>({label:ref.label,mime:ref.mime,hash:createHash('sha256').update(ref.bytes).digest('hex')}))})).digest('hex')};
       let retryOf:string|undefined;
       if(b.resumeJobId!==undefined){
@@ -677,7 +677,7 @@ export class AnimatedSvgStudio {
     const opts:GenerateAnimatedSceneOptions={
       onTokenUsage: (stage, usage) => ctx.log(`Token usage · ${stage}: ${Object.entries(usage).map(([key, count]) => `${key}=${count}`).join(', ')}`),
       checkpoint:(stage,input,operation)=>ctx.checkpoint(stage,input,operation),
-      provider,model,reasoning,beforeRequest:()=>{requireBudget(this.s.engine,'animation',k.project.id,this.s.config.aiBudgets?.animation);},settings:{...settings,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
+      provider,model,reasoning,allowAiRepair:p.allowAiRepair===true,beforeRequest:()=>{requireBudget(this.s.engine,'animation',k.project.id,this.s.config.aiBudgets?.animation);},settings:{...settings,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
       baseArtworkPrompt:additionalArt?baseArtworkPrompt+'\nAdditional scene artwork direction: '+additionalArt:baseArtworkPrompt,
       dialogueCues:p.dialogueCues,
       scene:{id:k.sceneId,visualDescription:[k.scene.visual_description,p.brief].filter(Boolean).join('\n'),duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),width:k.size.w,height:k.size.h,context:k.scene.animation_plan?JSON.stringify(k.scene.animation_plan):undefined},

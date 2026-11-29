@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { repairSvgText } from './svg-repair.ts';
 import { SaxesParser } from 'saxes';
 import { drawingTarget, parseArtwork as parseSafeDrawing } from './model.ts';
 import { EngineError } from '../engine.ts';
@@ -83,6 +84,8 @@ export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls
   /** Scope the model to already named selected layers and merge only validated track changes. */
   refineMotion?: { svg: string; animation: unknown; rig?: unknown; scene?: unknown; notes: string; targetLayerIds: string[] };
   onTokenUsage?: (stage: string, usage: LLMTokenUsage) => void;
+  /** After deterministic repair fails, allow ONE explicit AI repair request (off unless the person asked for it). */
+  allowAiRepair?: boolean;
   /** reasoning effort for this workflow stage, sent to providers that support it */
   reasoning?: string;
   /** called before every provider request (budget checks); may throw to stop */
@@ -628,12 +631,27 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
       context: exactDirect ? undefined : context, artPlan, composition,
     });
     const drawArtwork = async (prompt: string) => {
-      const candidate = parseArtwork(await send('baseArtwork', 'Layered vector artwork', prompt));
+      const rawAnswer = await send('baseArtwork', 'Layered vector artwork', prompt);
+      // deterministic, bounded repair of mechanical damage first; everything is validated again afterwards, and no AI call is made for it
+      let candidate: string;
+      try { candidate = parseArtwork(rawAnswer); }
+      catch (parseError) {
+        const fixed = repairSvgText(rawAnswer);
+        if (!fixed.changes.length) throw parseError;
+        try { candidate = parseArtwork(fixed.svg); record('layered-art-deterministic-repair', 'complete', `Repaired the drawing without asking the AI: ${fixed.changes.join(' ')}`); }
+        catch { throw parseError; }
+      }
       try { return materialize(candidate); }
       catch (error) {
         const malformedXml = error instanceof EngineError && error.code === 'VALIDATION' && error.message === 'Invalid SVG XML.';
         const invalidIds = error instanceof EngineError && error.code === 'VALIDATION' && error.message === 'SVG layer IDs must be valid and unique.';
+        if (invalidIds || malformedXml) {
+          // repeated or invalid ids, or markup the XML parser rejected, that survived the first check: rename them deterministically, then validate again
+          const fixed = repairSvgText(candidate);
+          if (fixed.changes.length) { try { const again = materialize(parseArtwork(fixed.svg)); record('layered-art-deterministic-repair', 'complete', `Repaired the drawing without asking the AI: ${fixed.changes.join(' ')}`); return again; } catch { /* fall through */ } }
+        }
         if (svgValidationRepairUsed || (!malformedXml && !invalidIds)) throw error;
+        if (!o.allowAiRepair) throw new EngineError('VALIDATION', `${malformedXml ? 'The artwork markup is malformed' : 'The artwork has invalid or repeated layer IDs'} and could not be repaired automatically. Nothing was changed. Run the generation again and choose "Allow one AI repair" to let the AI try, which uses one more request.`, { ai_repair_available: true });
         svgValidationRepairUsed = true;
         step(0.28, invalidIds ? 'Repairing invalid SVG layer IDs' : 'Repairing malformed SVG markup');
         const idProblems = invalidIds ? svgIdProblems(candidate) : { duplicates: [], invalid: [] };

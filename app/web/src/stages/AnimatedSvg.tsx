@@ -234,6 +234,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   };
   const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
+  const [allowAiRepair, setAllowAiRepair] = useState(false);
   const [aiFixBusy, setAiFixBusy] = useState(false);
   const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; characters?: unknown[]; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
   const [coverage, setCoverage] = useState<{ planned: number; matched: number; passed: boolean; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[] } | null>(null);
@@ -421,7 +422,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     await start('generate', {
       operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
-      consent: true, expectedProvider: providerName,
+      consent: true, expectedProvider: providerName, ...(allowAiRepair ? { allowAiRepair: true } : {}),
       ...(resumeSaved && pending && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
       ...(strategy ? { artworkStrategy: strategy } : {}),
       ...(images.length ? { references: images, referenceVisionConsent: true } : {}),
@@ -686,6 +687,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           <div className="row gap wrap animated-primary-actions">
             <Btn kind="primary" disabled={!provider.data?.active || !prompt.trim() || !reuseReady || !libraryReady || working || preparingImages || !!data.error || (data.loading && !data.data)}
               onClick={() => generateScene('artwork')}>Generate layered artwork</Btn>
+            <label className="small row gap" title="Broken drawing markup is first repaired locally without asking the AI. Only if that fails, tick this to let the AI try once more (one extra request)."><input type="checkbox" checked={allowAiRepair} onChange={e => setAllowAiRepair(e.target.checked)} /> Allow one AI repair if the drawing can't be fixed locally</label>
             {hasApprovedStill && <Btn disabled={working} onClick={async () => {
               if (record && !confirm('Start a new layered draft from the approved still? The existing revision stays in history.')) return;
               await mutate('from-still');
