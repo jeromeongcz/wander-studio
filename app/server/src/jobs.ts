@@ -24,6 +24,10 @@ export interface Job {
   finished_at: string | null;
   checkpoints?: StageCheckpoint[];
   waiting_for_exit?: boolean;
+  /** a queued job the person has paused: it stays queued (so nothing else starts a duplicate) but is not picked up until resumed */
+  paused: boolean;
+  /** higher runs first among queued jobs; 0 is the normal order (oldest first) */
+  priority: number;
 }
 export interface JobCtx {
   job: Job;
@@ -58,7 +62,7 @@ function rowToJob(r: any, sanitize: (value: unknown) => any): Job {
   return {
     id: r.id, project_id: r.project_id, artifact_id: r.artifact_id, kind: r.kind, state: r.state, progress: r.progress, message: sanitize(r.message),
     error: r.error ? sanitize(JSON.parse(r.error)) : null, params: JSON.parse(r.params_json), result: r.result_json ? JSON.parse(r.result_json) : null, log: sanitize(JSON.parse(r.log_json)),
-    attempts: r.attempts, retry_of: r.retry_of, superseded_by: r.superseded_by, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at,
+    attempts: r.attempts, retry_of: r.retry_of, superseded_by: r.superseded_by, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, paused: !!r.paused, priority: r.priority ?? 0,
   };
 }
 
@@ -91,7 +95,7 @@ export class JobRunner {
         this.patch(id, { state: 'failed', message, finished_at: now(), error: JSON.stringify({ code: 'INTERRUPTED', message, recovery: RECOVERY.INTERRUPTED, classification: 'interrupted' }) });
       }
     });
-    if ((this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued'").get() as { n: number }).n) queueMicrotask(() => void this.pump());
+    if ((this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND paused = 0").get() as { n: number }).n) queueMicrotask(() => void this.pump());
   }
 
   get(id: string): Job {
@@ -148,6 +152,31 @@ export class JobRunner {
     return this.get(id);
   }
 
+  /** Pause a job that has not started. A running job cannot be paused (its provider call or render cannot be frozen): cancel it instead, finished stages are kept and Retry resumes from them. */
+  pause(id: string): Job {
+    const j = this.get(id);
+    if (j.state === 'running') throw new EngineError('BAD_TRANSITION', 'A running job cannot be paused. Cancel it to stop; stages it already finished are kept and Retry continues from them.');
+    if (j.state !== 'queued') throw new EngineError('BAD_TRANSITION', `Job is already ${j.state}`);
+    this.engine.db.prepare('UPDATE jobs SET paused = 1, updated_at = ? WHERE id = ?').run(now(), id);
+    return this.get(id);
+  }
+  resume(id: string): Job {
+    const j = this.get(id);
+    if (j.state !== 'queued' || !j.paused) throw new EngineError('BAD_TRANSITION', 'Only a paused job can be resumed');
+    this.engine.db.prepare('UPDATE jobs SET paused = 0, updated_at = ? WHERE id = ?').run(now(), id);
+    queueMicrotask(() => void this.pump());
+    return this.get(id);
+  }
+  /** Move a waiting job ahead of the other waiting jobs. It does not interrupt the job that is running now. */
+  prioritize(id: string): Job {
+    const j = this.get(id);
+    if (j.state !== 'queued') throw new EngineError('BAD_TRANSITION', j.state === 'running' ? 'This job is already running.' : `Job is already ${j.state}`);
+    const top = (this.engine.db.prepare("SELECT COALESCE(MAX(priority), 0) AS p FROM jobs WHERE state = 'queued'").get() as { p: number }).p;
+    this.engine.db.prepare('UPDATE jobs SET priority = ?, paused = 0, updated_at = ? WHERE id = ?').run((j.priority > 0 && j.priority >= top ? j.priority : top + 1), now(), id);
+    queueMicrotask(() => void this.pump());
+    return this.get(id);
+  }
+
   cancel(id: string): Job {
     const j = this.get(id);
     if (j.state === 'queued') {
@@ -177,7 +206,7 @@ export class JobRunner {
 
   /** Resolves when nothing is queued or running (used by tests and graceful shutdown). */
   idle(): Promise<void> {
-    const busy = this.pumping || (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued'").get() as { n: number }).n > 0;
+    const busy = this.pumping || (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND paused = 0").get() as { n: number }).n > 0;
     return busy ? new Promise((res) => this.waiters.push(res)) : Promise.resolve();
   }
 
@@ -201,7 +230,7 @@ export class JobRunner {
     this.pumping = true;
     try {
       for (;;) {
-        const next = this.engine.db.prepare("SELECT id FROM jobs WHERE state = 'queued' ORDER BY id LIMIT 1").get() as { id: string } | undefined;
+        const next = this.engine.db.prepare("SELECT id FROM jobs WHERE state = 'queued' AND paused = 0 ORDER BY priority DESC, id LIMIT 1").get() as { id: string } | undefined;
         if (!next) break;
         await this.execute(next.id);
       }

@@ -26,7 +26,8 @@ function storyboardFp(engine: Engine, projectId: string, sceneId: string): strin
 /** The measured narration length of the scene in every language (to a twentieth of a second, so rounding noise is not a change). */
 function audioFp(engine: Engine, sceneId: string): string | null {
   const rows = engine.db.prepare('SELECT lang_code, audio_seconds FROM scene_timing WHERE scene_id = ? ORDER BY lang_code').all(sceneId) as { lang_code: string; audio_seconds: number }[];
-  return rows.length ? hash(rows.map((r) => [r.lang_code, Math.round(r.audio_seconds * 20) / 20])) : null;
+  // 'none' is a recorded fact (no narration was measured yet), different from an unrecorded basis (null)
+  return rows.length ? hash(rows.map((r) => [r.lang_code, Math.round(r.audio_seconds * 20) / 20])) : 'none';
 }
 
 function currentBasis(engine: Engine, projectId: string, sceneId: string, animation?: AnimationSource): Basis {
@@ -56,7 +57,7 @@ export function backfillSceneBasis(engine: Engine, animation?: AnimationSource):
   const old = engine.db.prepare(`SELECT a.* FROM artifacts a JOIN scene_basis b ON b.artifact_id = a.id WHERE a.kind = 'scene_asset' AND b.anim_rig_fp IS NULL AND b.anim_motion_fp IS NULL AND b.audio_fp IS NULL`).all() as unknown as Artifact[];
   for (const a of old) {
     const now = currentBasis(engine, a.project_id, a.scene_id!, animation);
-    if (now.anim_rig_fp || now.anim_motion_fp || now.audio_fp) engine.db.prepare('UPDATE scene_basis SET anim_rig_fp = ?, anim_motion_fp = ?, audio_fp = ? WHERE artifact_id = ?').run(now.anim_rig_fp, now.anim_motion_fp, now.audio_fp, a.id);
+    if (now.anim_rig_fp || now.anim_motion_fp || now.audio_fp !== 'none') engine.db.prepare('UPDATE scene_basis SET anim_rig_fp = ?, anim_motion_fp = ?, audio_fp = ? WHERE artifact_id = ?').run(now.anim_rig_fp, now.anim_motion_fp, now.audio_fp === 'none' ? null : now.audio_fp, a.id); // an approval from before these existed has no recorded 'no narration' fact
   }
   return rows.length;
 }
@@ -95,7 +96,8 @@ export function sceneStatus(engine: Engine, projectId: string, animation?: Anima
       // only compared when it was recorded: a scene approved without these is not reported as stale for lacking them
       if (row.anim_rig_fp !== null && row.anim_rig_fp !== now.anim_rig_fp) stale.push('The rig changed since this scene was approved');
       if (row.anim_motion_fp !== null && row.anim_motion_fp !== now.anim_motion_fp) stale.push('The saved motion changed since this scene was approved');
-      if (row.audio_fp !== null && row.audio_fp !== now.audio_fp) stale.push('The narration timing changed since this scene was approved; the motion may need retiming');
+      if (row.audio_fp === 'none' && now.audio_fp !== 'none') stale.push('Narration was recorded after this scene was approved; the motion may need retiming to it');
+      else if (row.audio_fp !== null && row.audio_fp !== now.audio_fp) stale.push('The narration timing changed since this scene was approved; the motion may need retiming');
     }
     const artworkChanged = !!row && (row.storyboard_fp !== now.storyboard_fp || row.artwork_fp !== now.artwork_fp);
     return [{

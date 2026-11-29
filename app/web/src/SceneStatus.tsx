@@ -5,7 +5,7 @@ import { Btn, Icon, Modal, Pill, StateBadge, useToast } from './ui';
 import type { Project } from './types';
 
 interface SceneRow { scene_id: string; index: number; title: string; asset_artifact_id: string | null; state: string; direction: 'animated' | 'static' | 'unplanned'; basis_recorded: boolean; stale: string[]; artwork_kept: boolean }
-interface Job { id: string; kind: string; state: string; progress?: number; message?: string | null; created_at?: string; superseded_by?: string | null; error?: { message?: string } | null; params?: { sceneId?: string; sceneIds?: string[] } }
+interface Job { id: string; kind: string; state: string; progress?: number; message?: string | null; created_at?: string; superseded_by?: string | null; paused?: boolean; error?: { message?: string } | null; params?: { sceneId?: string; sceneIds?: string[] } }
 interface Impact { id: string; label: string; kind: string; state: string; would_revoke: boolean }
 interface AssetProgress { done: number; total: number; remaining: string[]; unit: string }
 
@@ -51,6 +51,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
   if (!scenes.length) return null;
   const ready = scenes.filter((s) => s.state === 'approved' && !s.stale.length).length;
   const attention = scenes.some((s) => s.stale.length || ['needs_revision', 'rejected', 'failed'].includes(s.state));
+  const control = async (job: Job, action: 'pause' | 'resume' | 'prioritize') => { try { await api.post(`/jobs/${job.id}/${action}`); refresh(); } catch (e) { fail(e); } };
   const jobFor = (id: string) => running.find((j) => j.params?.sceneId === id || j.params?.sceneIds?.includes(id));
   const cancel = async (j: Job) => { try { await api.post(`/jobs/${j.id}/cancel`); push('ok', 'Cancelling; work already saved is kept'); refresh(); } catch (e) { fail(e); } };
   const retry = async (j: Job) => { try { await api.post(`/jobs/${j.id}/retry`, {}); push('ok', 'Retrying only the pictures that are not finished'); refresh(); } catch (e) { fail(e); } };
@@ -110,15 +111,17 @@ export function SceneStatus({ projectId }: { projectId: string }) {
                   {s.stale.length > 0 && <p className="small ss-warn">Out of step with its plan: {s.stale.join('. ')}.{s.artwork_kept ? ' Artwork can be kept.' : ''}</p>}
                   {job && (
                     <div className="row gap wrap small">
-                      <span className="grow">{job.state === 'queued' ? 'Waiting' : 'Working'} · {elapsed(job.created_at)}{job.message ? ` · ${job.message}` : ''}</span>
+                      <span className="grow">{job.state === 'queued' ? (job.paused ? 'Paused' : 'Waiting') : 'Working'} · {elapsed(job.created_at)}{job.message ? ` · ${job.message}` : ''}</span>
                       <button className="btn btn-sm btn-danger" onClick={() => cancel(job)}>Cancel</button>
                     </div>
                   )}
                   <div className="row gap wrap small">
                     <a href={`#/p/${projectId}/visuals#scene${s.index + 1}`} onClick={() => setOpen(false)}>Open scene</a>
                     <button className="btn btn-sm" disabled={!!job || !sbId} title={job ? 'Work is already running on this scene' : 'Draw this scene’s picture again, after showing what it would change'} onClick={() => askRegenerate(s)}>Regenerate picture…</button>
-                    <button className="btn btn-sm" disabled title="Pausing is not supported yet: running work can be cancelled, and finished pictures are kept.">Pause</button>
-                    <button className="btn btn-sm" disabled title="Prioritizing is not supported yet: work runs in the order it was started.">Prioritize</button>
+                    {job?.state === 'queued' && job.paused
+                      ? <button className="btn btn-sm" onClick={() => control(job, 'resume')} title="Let this waiting work start again">Resume</button>
+                      : <button className="btn btn-sm" disabled={job?.state !== 'queued'} title={!job ? 'Nothing is waiting on this scene' : job.state === 'running' ? 'Running work cannot be paused: cancel it and finished pictures are kept' : 'Hold this waiting work until you resume it'} onClick={() => job && control(job, 'pause')}>Pause</button>}
+                    <button className="btn btn-sm" disabled={job?.state !== 'queued'} title={!job ? 'Nothing is waiting on this scene' : job.state === 'running' ? 'This work is already running' : 'Run this waiting work before the other waiting work (it does not interrupt what is running)'} onClick={() => job && control(job, 'prioritize')}>Prioritize</button>
                   </div>
                 </li>
               );

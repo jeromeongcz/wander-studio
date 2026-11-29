@@ -448,6 +448,10 @@ const MIGRATIONS: string[] = [
   // answers the AI already gave for identical scene words, style and AI setting; no prompts or credentials, only the repaired plan
   `CREATE TABLE direction_cache (key TEXT PRIMARY KEY, plan TEXT NOT NULL, created_at TEXT NOT NULL);`,
 
+  // pause and prioritize waiting jobs (V3-UI-05): a paused job stays 'queued', so every duplicate-work check still sees it
+  `ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

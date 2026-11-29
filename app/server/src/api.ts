@@ -971,6 +971,9 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
+  app.post('/jobs/:id/pause', async (req) => studio.jobs.pause((req.params as { id: string }).id));
+  app.post('/jobs/:id/resume', async (req) => studio.jobs.resume((req.params as { id: string }).id));
+  app.post('/jobs/:id/prioritize', async (req) => studio.jobs.prioritize((req.params as { id: string }).id));
   app.get('/jobs/:id/asset-progress', async (req) => {
     const j = studio.jobs.get((req.params as { id: string }).id);
     return { progress: assetProgress(j.kind, j.params as Record<string, unknown>, j.checkpoints ?? []) };

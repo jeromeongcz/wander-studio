@@ -174,7 +174,8 @@ test('scenes approved before these were recorded are not reported as stale for l
   const s = setup();
   s.studio.save(s.dir.id, dirOf());
   s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id = ?").run(s.a);
-  recordBasis(s.engine, s.engine.get(s.a)); // no animation source and no timing: nothing extra recorded
+  recordBasis(s.engine, s.engine.get(s.a)); // no animation source and no timing
+  s.engine.db.prepare('UPDATE scene_basis SET audio_fp = NULL WHERE artifact_id = ?').run(s.a); // an approval from before audio timing was recorded
   const row = () => s.engine.db.prepare('SELECT anim_rig_fp, anim_motion_fp, audio_fp FROM scene_basis WHERE artifact_id = ?').get(s.a) as { anim_rig_fp: string | null; anim_motion_fp: string | null; audio_fp: string | null };
   assert.deepEqual({ ...row() }, { anim_rig_fp: null, anim_motion_fp: null, audio_fp: null });
   const anim = source('rigA');
@@ -198,4 +199,16 @@ test('a scene with no animation is unaffected by the animation source', () => {
   s.engine.submitForReview(s.b);
   s.studio.approve(s.b);
   assert.deepEqual(sceneStatus(s.engine, s.p, anim)[1].stale, []);
+});
+
+test('a scene approved before any narration was measured is told when narration appears, and fresh approvals record that fact', () => {
+  const s = setup();
+  s.studio.save(s.dir.id, dirOf());
+  s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id = ?").run(s.a);
+  recordBasis(s.engine, s.engine.get(s.a));
+  const fp = () => (s.engine.db.prepare('SELECT audio_fp FROM scene_basis WHERE artifact_id = ?').get(s.a) as { audio_fp: string | null }).audio_fp;
+  assert.equal(fp(), 'none', 'no narration yet is recorded, not left blank');
+  assert.deepEqual(sceneStatus(s.engine, s.p)[0].stale, []);
+  timing(s, 4);
+  assert.deepEqual(sceneStatus(s.engine, s.p)[0].stale, ['Narration was recorded after this scene was approved; the motion may need retiming to it']);
 });
