@@ -1,0 +1,125 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Engine } from '../src/engine.ts';
+import { openDb } from '../src/db.ts';
+import { buildApi } from '../src/api.ts';
+import { createProject, addScene } from '../src/pipeline.ts';
+import { Studio } from '../src/services.ts';
+import { assetProgress } from '../src/job-progress.ts';
+
+const dirOf = (a: string, b: string) => ({ schema: 2, mode: 'animated', profile: { intensity: 'medium' }, scenes: [{ scene_id: 'A', mode: 'animated', environment: a }, { scene_id: 'B', mode: 'animated', environment: b }] });
+
+function setup() {
+  const engine = new Engine(openDb());
+  const p = createProject(engine, { name: 'T', languages: ['en'], formats: ['vertical_9x16'] });
+  const studio = new Studio(engine, {});
+  const a = addScene(engine, p, 'A', { sceneId: 'A' }).assetArtifactId;
+  const b = addScene(engine, p, 'B', { sceneId: 'B' }).assetArtifactId;
+  const dir = engine.list(p, { kind: 'animation_direction' })[0];
+  return { engine, studio, p, a, b, dir };
+}
+const approveBoth = (s: ReturnType<typeof setup>) => s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id IN (?,?)").run(s.a, s.b);
+
+test('restoring an earlier direction version revises only the scenes it changes', () => {
+  const s = setup();
+  const v1 = s.studio.save(s.dir.id, dirOf('forest', 'lake')).versionId;
+  approveBoth(s);
+  s.studio.save(s.dir.id, dirOf('forest', 'cave')); // only scene B differs from v1
+  assert.equal(s.engine.get(s.a).state, 'approved');
+  assert.equal(s.engine.get(s.b).state, 'needs_revision');
+  s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id = ?").run(s.b);
+  s.studio.restoreVersion(s.dir.id, v1);
+  assert.deepEqual(s.engine.getContent(s.dir.id), dirOf('forest', 'lake'));
+  assert.equal(s.engine.get(s.a).state, 'approved', 'scene A is unchanged by the restore');
+  assert.equal(s.engine.get(s.b).state, 'needs_revision');
+  assert.equal(s.engine.versions(s.dir.id).length, 3, 'restoring adds a version; nothing is deleted');
+  assert.throws(() => s.studio.restoreVersion(s.dir.id, 'missing'), /not found/);
+});
+
+test('restoring a non-direction artifact keeps the engine behaviour', () => {
+  const s = setup();
+  const sb = s.engine.list(s.p, { kind: 'storyboard' })[0];
+  const v1 = s.engine.saveVersion(sb.id, { scenes: [] }, { actor: 'system' }).versionId;
+  s.engine.saveVersion(sb.id, { scenes: [{ x: 1 }] }, { actor: 'system' });
+  s.studio.restoreVersion(sb.id, v1);
+  assert.deepEqual(s.engine.getContent(sb.id), { scenes: [] });
+});
+
+test('a stale edit is refused and nothing is saved; a current base succeeds; approved work stays protected', () => {
+  const s = setup();
+  const first = s.studio.save(s.dir.id, dirOf('forest', 'lake'), { baseVersionId: '' }).versionId; // first save: nothing existed
+  const second = s.studio.save(s.dir.id, dirOf('forest', 'cave'), { baseVersionId: first }).versionId;
+  assert.throws(() => s.studio.save(s.dir.id, dirOf('desert', 'lake'), { baseVersionId: first }), (e: any) => e.code === 'EDIT_CONFLICT');
+  assert.deepEqual(s.engine.getContent(s.dir.id), dirOf('forest', 'cave'), 'the newer version was not overwritten');
+  assert.equal(s.engine.versions(s.dir.id).length, 2);
+  assert.throws(() => s.studio.save(s.dir.id, dirOf('forest', 'cave'), { baseVersionId: '' }), (e: any) => e.code === 'EDIT_CONFLICT', 'saving as if new, when it already has content, is a conflict');
+  s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id = ?").run(s.dir.id);
+  assert.throws(() => s.studio.save(s.dir.id, dirOf('x', 'y'), { baseVersionId: second }), (e: any) => e.code === 'PROTECTED');
+  assert.ok(s.studio.save(s.dir.id, dirOf('x', 'y'), { baseVersionId: second, reopen: true }).versionId);
+  // saving without a base keeps working (existing clients)
+  assert.ok(s.studio.save(s.dir.id, dirOf('p', 'q'), { reopen: true }).versionId);
+});
+
+test('HTTP: a stale save is a 409 EDIT_CONFLICT; restore goes through the direction rules', async () => {
+  const s = setup();
+  const root = mkdtempSync(join(tmpdir(), 'wander-rec-'));
+  const app = buildApi(s.engine, { root });
+  try {
+    const put = (content: unknown, base?: string) => app.inject({ method: 'PUT', url: `/artifacts/${s.dir.id}/content`, payload: { content, base_version_id: base } as never });
+    const r1 = await put(dirOf('forest', 'lake'), '');
+    assert.equal(r1.statusCode, 200, r1.body);
+    const v1 = r1.json().versionId as string;
+    assert.equal((await put(dirOf('forest', 'cave'), v1)).statusCode, 200);
+    const stale = await put(dirOf('desert', 'lake'), v1);
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().error.code, 'EDIT_CONFLICT');
+    approveBoth(s);
+    const restored = await app.inject({ method: 'POST', url: `/artifacts/${s.dir.id}/restore`, payload: { versionId: v1 } });
+    assert.equal(restored.statusCode, 200, restored.body);
+    assert.equal(s.engine.get(s.a).state, 'approved');
+    assert.equal(s.engine.get(s.b).state, 'needs_revision');
+  } finally { await app.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+const cp = (stage: string, state: 'running' | 'complete' | 'failed' = 'complete') => ({ stage, ordinal: 1, state, attempts: 1, updated_at: '', error: null });
+test('asset progress counts real per-picture checkpoints and never invents progress', () => {
+  const params = { sceneIds: ['a', 'b', 'c'] };
+  assert.deepEqual(assetProgress('sketch_scenes', params, []), { done: 0, total: 3, remaining: ['a', 'b', 'c'], unit: 'pictures' });
+  const p = assetProgress('sketch_scenes', params, [cp('sketch:a:attached'), cp('sketch:b:response:1'), cp('sketch:c:attached', 'failed'), cp('sketch:zzz:attached')]);
+  assert.deepEqual(p, { done: 1, total: 3, remaining: ['b', 'c'], unit: 'pictures' });
+  assert.equal(assetProgress('animated_svg_generate', { sceneId: 'a' }, [cp('x')]), null, 'a single request has no per-asset count');
+  assert.equal(assetProgress('sketch_scenes', {}, []), null);
+});
+
+test('retrying a stopped picture job redraws only unfinished scenes, and progress counts real checkpoints', async () => {
+  const { JobRunner } = await import('../src/jobs.ts');
+  const { EngineError } = await import('../src/engine.ts');
+  const s = setup();
+  const sb = s.engine.list(s.p, { kind: 'storyboard' })[0];
+  const drawn: string[] = [];
+  let failB = true;
+  const runner = new JobRunner(s.engine, { sketch_scenes: async (ctx: any) => {
+    for (const id of ctx.params.sceneIds as string[]) {
+      await ctx.checkpoint(`sketch:${id}:attached`, { id }, async () => {
+        if (id === 'B' && failB) throw new EngineError('PROVIDER_ERROR', 'provider failed on B');
+        drawn.push(id);
+        return { assetId: `asset-${id}` };
+      });
+    }
+  } } as never);
+  const params = { storyboardId: sb.id, sceneIds: ['A', 'B', 'C'] };
+  const first = runner.enqueue('sketch_scenes', { projectId: s.p, artifactId: sb.id, params });
+  await runner.idle();
+  const failed = runner.get(first.id);
+  assert.equal(failed.state, 'failed');
+  assert.deepEqual(assetProgress('sketch_scenes', failed.params as never, failed.checkpoints ?? []), { done: 1, total: 3, remaining: ['B', 'C'], unit: 'pictures' });
+  failB = false;
+  const second = runner.retry(first.id);
+  await runner.idle();
+  assert.equal(runner.get(second.id).state, 'succeeded');
+  assert.deepEqual(drawn, ['A', 'B', 'C'], 'A was not drawn again');
+  assert.equal(assetProgress('sketch_scenes', runner.get(second.id).params as never, runner.get(second.id).checkpoints ?? [])!.done, 3);
+});

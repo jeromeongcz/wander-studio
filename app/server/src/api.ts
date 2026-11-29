@@ -20,6 +20,7 @@ import { openRouterProvider } from './providers/llm/openrouter.ts';
 import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
+import { assetProgress } from './job-progress.ts';
 import { artifactImpact, backfillSceneBasis, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
@@ -52,6 +53,7 @@ const STATUS: Record<string, number> = {
   PREFLIGHT: 503,
   RESOURCE_LIMIT: 503,
   STALE_CHECKPOINT: 409,
+  EDIT_CONFLICT: 409,
   CHECKPOINT_INVALID: 409,
   CANCELLED: 409,
   BUSY: 409,
@@ -207,7 +209,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.put('/artifacts/:id/content', async (req) => {
     const { id } = req.params as { id: string };
     const b = body(req);
-    return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true });
+    return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true, baseVersionId: typeof b.base_version_id === 'string' ? b.base_version_id : undefined });
   });
   app.post('/artifacts/:id/direction-impact', async (req) => ({ scenes: studio.directionImpact((req.params as { id: string }).id, body(req).content) }));
   app.post('/artifacts/:id/submit', async (req) => studio.submit((req.params as { id: string }).id, 'user'));
@@ -230,7 +232,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.post('/artifacts/:id/restore', async (req) => {
     const b = body(req);
     if (typeof b.versionId !== 'string') throw new EngineError('VALIDATION', 'versionId is required');
-    return engine.restoreVersion((req.params as { id: string }).id, b.versionId, { actor: 'user' });
+    return studio.restoreVersion((req.params as { id: string }).id, b.versionId);
   });
 
   // ---- scripting helpers ----
@@ -891,6 +893,10 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
+  app.get('/jobs/:id/asset-progress', async (req) => {
+    const j = studio.jobs.get((req.params as { id: string }).id);
+    return { progress: assetProgress(j.kind, j.params as Record<string, unknown>, j.checkpoints ?? []) };
+  });
   app.get('/jobs/:id/checkpoints', async (req) => studio.jobs.get((req.params as { id: string }).id).checkpoints);
   app.post('/jobs/:id/retry', async (req, reply) => {
     if (body(req).fromStage !== undefined && typeof body(req).fromStage !== 'string') throw new EngineError('VALIDATION', 'fromStage must be a saved stage name');

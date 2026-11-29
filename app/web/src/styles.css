@@ -740,3 +740,5 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .ss-warn { margin: 0; color: #9a5b00; }
 @media (max-width: 700px) { .ss-label { display: none; } .ss-panel { width: auto; } }
 .ss-list { padding: 0 12px; } .ss-panel > .btn { margin: 0 12px 12px; }
+
+.ss-batch { margin: 0 12px 8px; padding: 8px; border-radius: 10px; background: var(--panel-2, #eef4f3); display: flex; flex-direction: column; gap: 6px; }

@@ -277,9 +277,22 @@ export class Studio {
   }
 
   // ---- saving and review ----
-  save(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean } = {}) {
+  /** Restore an earlier version as a new one. A direction goes through its own save so only the scenes it changes are revised. */
+  restoreVersion(id: string, versionId: string) {
+    const a = this.engine.get(id);
+    if (a.kind !== 'animation_direction') return this.engine.restoreVersion(id, versionId, { actor: 'user' });
+    const v = this.engine.db.prepare('SELECT content_json FROM versions WHERE id = ? AND artifact_id = ?').get(versionId, id) as { content_json: string } | undefined;
+    if (!v) throw new EngineError('NOT_FOUND', `Version ${versionId} not found for artifact ${id}`);
+    return this.save(id, JSON.parse(v.content_json), { actor: 'user', reopen: true });
+  }
+
+  save(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean; baseVersionId?: string } = {}) {
     return this.engine.tx(() => {
       const a = this.engine.get(id);
+      // optimistic concurrency: a second tab or device that opened an older version must not silently overwrite a newer one
+      if (opts.baseVersionId !== undefined && (a.current_version_id ?? '') !== opts.baseVersionId) {
+        throw new EngineError('EDIT_CONFLICT', 'This was changed somewhere else after you opened it. Reload to see the latest version; your edit was not saved.');
+      }
       const actor = opts.actor ?? 'user';
       this.validateShape(a, content, actor);
       // A refused or failing save rolls back everything, including scene-artifact sync.

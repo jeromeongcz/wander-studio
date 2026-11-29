@@ -8,13 +8,22 @@ import type { Artifact, State } from './types';
  * Save artifact content. Approved work is protected by the server; when it refuses, ask once and retry with
  * reopen so the person knowingly accepts that downstream work will be marked for revision.
  */
-export async function saveArtifact(id: string, content: unknown): Promise<{ changed: boolean; invalidated: string[] }> {
+export async function saveArtifact(id: string, content: unknown, opts: { baseVersionId?: string; narrow?: boolean } = {}): Promise<{ changed: boolean; invalidated: string[] }> {
+  // base_version_id lets the server refuse a save made from an older copy (another tab or device changed it meanwhile)
+  const send = (reopen: boolean) => api.put(`/artifacts/${id}/content`, { content, ...(reopen ? { reopen: true } : {}), ...(opts.baseVersionId !== undefined ? { base_version_id: opts.baseVersionId } : {}) });
   try {
-    return await api.put(`/artifacts/${id}/content`, { content });
+    return await send(false);
   } catch (e) {
     if (e instanceof ApiError && e.code === 'PROTECTED') {
-      if (!confirm('This is approved. Edit it anyway?\n\nThe approved version stays in history, but anything that depends on it will be marked "needs revision".')) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
-      return api.put(`/artifacts/${id}/content`, { content, reopen: true });
+      // say exactly what depends on it (skipped when the artifact narrows its own impact, like Animation Direction)
+      let detail = 'anything that depends on it will be marked "needs revision"';
+      if (!opts.narrow) {
+        const impact = await api.get<{ dependents: { label: string; would_revoke: boolean }[] }>(`/artifacts/${id}/impact`).catch(() => null);
+        const hit = impact?.dependents.filter((d) => d.would_revoke) ?? [];
+        detail = hit.length ? `${hit.length} approved or in-review item${hit.length === 1 ? '' : 's'} will be marked "needs revision": ${hit.slice(0, 5).map((d) => d.label).join(', ')}${hit.length > 5 ? `, and ${hit.length - 5} more` : ''}` : 'nothing that depends on it is approved yet';
+      }
+      if (!confirm(`This is approved. Edit it anyway?\n\nThe approved version stays in history, and ${detail}.`)) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
+      return send(true);
     }
     throw e;
   }

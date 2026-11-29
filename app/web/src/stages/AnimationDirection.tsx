@@ -47,6 +47,7 @@ export function AnimationDirectionStage() {
   const doc = useAsync(() => (art ? api.get<any>(`/artifacts/${art.id}`) : Promise.resolve(null)), [art?.id, art?.current_version_id]);
   const [d, setD] = useState<Direction>({ schema: 2, mode: 'static', profile: { intensity: 'medium' }, scenes: [] });
   const [dirty, setDirty] = useState(false);
+  const [loadedVersion, setLoadedVersion] = useState<string>('');
   const [open, setOpen] = useState<string | null>(null);
   const [impact, setImpact] = useState<Impact[] | null>(null);
   const storyScenes: any[] = (sbDoc.data?.content?.scenes ?? []).filter((s: any) => s.scene_id);
@@ -54,6 +55,7 @@ export function AnimationDirectionStage() {
   useEffect(() => {
     if (dirty || doc.loading) return;
     const c = doc.data?.content;
+    setLoadedVersion(doc.data?.current_version_id ?? '');
     if (c) setD({ schema: 2, mode: c.mode, profile: c.profile ?? { intensity: 'medium' }, scenes: c.scenes });
   }, [doc.data, doc.loading, dirty]);
 
@@ -75,7 +77,7 @@ export function AnimationDirectionStage() {
   };
   const save = async () => {
     try {
-      const r = await saveArtifact(art.id, content());
+      const r = await saveArtifact(art.id, content(), { baseVersionId: loadedVersion, narrow: true });
       setDirty(false); setImpact(null);
       push('ok', r.changed ? (r.invalidated.length ? `Saved. ${r.invalidated.length} dependent item(s) marked for revision` : 'Animation direction saved') : 'No changes to save');
       reload();

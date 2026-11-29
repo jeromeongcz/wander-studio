@@ -5,7 +5,8 @@ import { Icon, Pill, StateBadge, useToast } from './ui';
 import type { Project } from './types';
 
 interface SceneRow { scene_id: string; index: number; title: string; asset_artifact_id: string | null; state: string; direction: 'animated' | 'static' | 'unplanned'; basis_recorded: boolean; stale: string[]; artwork_kept: boolean }
-interface Job { id: string; kind: string; state: string; progress?: number; message?: string | null; created_at?: string; params?: { sceneId?: string; sceneIds?: string[] }; checkpoints?: { stage: string; state: string }[] }
+interface Job { id: string; kind: string; state: string; progress?: number; message?: string | null; created_at?: string; superseded_by?: string | null; error?: { message?: string } | null; params?: { sceneId?: string; sceneIds?: string[] } }
+interface AssetProgress { done: number; total: number; remaining: string[]; unit: string }
 
 const ACTIVE = ['queued', 'running'];
 const elapsed = (iso?: string) => { const s = iso ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)) : 0; return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`; };
@@ -26,7 +27,12 @@ export function SceneStatus({ projectId }: { projectId: string }) {
   const sbId = project.data?.artifacts.find((a) => a.kind === 'storyboard')?.id;
   const sketches = useAsync(() => (open && sbId ? api.get<any[]>(`/artifacts/${sbId}/sketches`) : Promise.resolve(null)), [open, sbId]);
   const animated = useAsync(() => (open && sbId ? api.get<any[]>(`/artifacts/${sbId}/animated-svg`) : Promise.resolve(null)), [open, sbId]);
-  const refresh = () => { status.reload(); jobs.reload(); project.reload(); if (open) { sketches.reload(); animated.reload(); } };
+  // Per-picture progress comes from the job's saved checkpoints (one per finished picture), never from a guess.
+  const sketchJob = (jobs.data ?? []).find((j) => j.kind === 'sketch_scenes');
+  const stopped = sketchJob && ['failed', 'cancelled'].includes(sketchJob.state) && !sketchJob.superseded_by ? sketchJob : null;
+  const tracked = sketchJob && (ACTIVE.includes(sketchJob.state) || stopped) ? sketchJob : null;
+  const progress = useAsync(() => (tracked ? api.get<{ progress: AssetProgress | null }>(`/jobs/${tracked.id}/asset-progress`) : Promise.resolve(null)), [tracked?.id, tracked?.state]);
+  const refresh = () => { progress.reload(); status.reload(); jobs.reload(); project.reload(); if (open) { sketches.reload(); animated.reload(); } };
   const running = (jobs.data ?? []).filter((j) => ACTIVE.includes(j.state));
   useInterval(refresh, open ? 3000 : running.length ? 5000 : 20000);
   useEffect(() => { setOpen(false); }, [projectId]);
@@ -45,6 +51,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
   const attention = scenes.some((s) => s.stale.length || ['needs_revision', 'rejected', 'failed'].includes(s.state));
   const jobFor = (id: string) => running.find((j) => j.params?.sceneId === id || j.params?.sceneIds?.includes(id));
   const cancel = async (j: Job) => { try { await api.post(`/jobs/${j.id}/cancel`); push('ok', 'Cancelling; work already saved is kept'); refresh(); } catch (e) { fail(e); } };
+  const retry = async (j: Job) => { try { await api.post(`/jobs/${j.id}/retry`, {}); push('ok', 'Retrying only the pictures that are not finished'); refresh(); } catch (e) { fail(e); } };
   const mark = (ok: boolean | null | undefined) => <span className={ok ? 'ss-ok' : 'ss-no'} aria-label={ok ? 'done' : 'not yet'}>{ok ? '✓' : '–'}</span>;
 
   return (
@@ -56,12 +63,19 @@ export function SceneStatus({ projectId }: { projectId: string }) {
       {open && (
         <div className="notif-panel ss-panel" role="dialog" aria-label="Scene status">
           <div className="row gap notif-h"><strong className="grow">Scene status</strong><span className="muted small">{ready} of {scenes.length} ready</span></div>
+          {progress.data?.progress && tracked && (
+            <div className="ss-batch small" role="status">
+              <div className="row gap wrap"><b className="grow">Pictures: {progress.data.progress.done} of {progress.data.progress.total} saved</b>
+                {stopped && progress.data.progress.remaining.length > 0 && <button className="btn btn-sm btn-primary" onClick={() => retry(stopped)}>Retry the {progress.data.progress.remaining.length} unfinished</button>}</div>
+              <div className="bar-prog"><i style={{ width: `${(progress.data.progress.done / progress.data.progress.total) * 100}%` }} /></div>
+              {stopped && <span className="muted">{stopped.state === 'cancelled' ? 'Cancelled.' : 'Stopped.'} Finished pictures are kept and are not redrawn.{stopped.error?.message ? ` ${stopped.error.message}` : ''}</span>}
+            </div>
+          )}
           <ul className="ss-list">
             {scenes.map((s) => {
               const sk = sketches.data?.[s.index];
               const rec = animated.data?.[s.index];
               const job = jobFor(s.scene_id);
-              const done = job?.checkpoints?.filter((c) => c.state === 'complete' || c.state === 'done').length;
               return (
                 <li key={s.scene_id}>
                   <div className="row gap wrap"><b className="grow">{s.index + 1}. {s.title}</b>
@@ -75,7 +89,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
                   {s.stale.length > 0 && <p className="small ss-warn">Out of step with its plan: {s.stale.join('. ')}.{s.artwork_kept ? ' Artwork can be kept.' : ''}</p>}
                   {job && (
                     <div className="row gap wrap small">
-                      <span className="grow">{job.state === 'queued' ? 'Waiting' : 'Working'} · {elapsed(job.created_at)}{done !== undefined && job.checkpoints ? ` · ${done}/${job.checkpoints.length} stages saved` : ''}{job.message ? ` · ${job.message}` : ''}</span>
+                      <span className="grow">{job.state === 'queued' ? 'Waiting' : 'Working'} · {elapsed(job.created_at)}{job.message ? ` · ${job.message}` : ''}</span>
                       <button className="btn btn-sm btn-danger" onClick={() => cancel(job)}>Cancel</button>
                     </div>
                   )}
