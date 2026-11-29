@@ -1,7 +1,7 @@
 import { MotionLanes } from './MotionLanes';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
-import { withReopen } from '../actions';
+import { saveArtifact, withReopen } from '../actions';
 import { useAsync, useInterval } from '../hooks';
 import { Btn, CopyBtn, Field, Icon, Loading, Modal, Pill, Tabs, useToast } from '../ui';
 import { MAX_REFERENCE_IMAGES, prepareSceneReference, topLevelSvgGroups } from './animatedReferences';
@@ -221,6 +221,9 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [presetTargets, setPresetTargets] = useState<string[]>([]);
   const [inspection, setInspection] = useState<{ findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }[]; passed: boolean; max_slip_px: number; max_balance_ratio: number | null; feet: string[]; sampled: number } | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
+  const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
+  const [framingBusy, setFramingBusy] = useState(false);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
   const [keyEdit, setKeyEdit] = useState<{revision:string; trackId:string; keyIndex:number; time:string; value:string; ease:string}>();
   useEffect(() => {
@@ -778,6 +781,28 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
             {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} />}
+            {record.animation && <div className="stack" aria-label="Camera framing">
+              <div className="row gap wrap">
+                <Btn small disabled={framingBusy || working} onClick={async () => { setFramingBusy(true); try { setFraming(await api.get(`${path}/camera-framing`)); } catch (e) { fail(e); } finally { setFramingBusy(false); } }}>{framingBusy ? 'Checking…' : 'Check camera framing'}</Btn>
+                <span className="muted small">Follows the subject (the rig's hips) through the clip and checks the scene's camera keeps it in frame. Nothing is changed unless you apply the suggestion.</span>
+              </div>
+              {framing && <div className="stack">
+                <div className="row gap wrap"><Pill tone={framing.current.report.passed ? (framing.current.report.findings.length ? 'warn' : 'good') : 'bad'}>Current camera ({framing.current.camera.movement}): {framing.current.report.passed ? (framing.current.report.findings.length ? 'close to the edge' : 'keeps the subject framed') : 'loses the subject'}</Pill></div>
+                <ul className="te-findings">{framing.current.report.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : 'warn'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>
+                {(!framing.current.report.passed || framing.current.report.findings.length > 0) && framing.suggested.report.passed && <div className="notice row gap wrap">
+                  <span className="grow">A tracking camera that follows the subject keeps it framed (closest to an edge: {Math.round(framing.suggested.report.worst_margin * 100)}% of the window).</span>
+                  <Btn small kind="primary" onClick={async () => {
+                    try {
+                      const doc = await api.get<{ content: { scenes: { camera?: unknown }[] } }>(`/artifacts/${artifactId}`);
+                      doc.content.scenes[index].camera = framing.suggested.camera;
+                      await saveArtifact(artifactId, doc.content);
+                      push('ok', 'Tracking camera applied to this scene');
+                      setFraming(null);
+                    } catch (e) { fail(e); }
+                  }}>Use this camera</Btn>
+                </div>}
+              </div>}
+            </div>}
             {record.animation && <div className="stack" aria-label="Motion inspection">
               <div className="row gap wrap">
                 <Btn small disabled={inspecting || working} onClick={async () => { setInspecting(true); try { setInspection(await api.get(`${path}/inspect-motion`)); } catch (e) { fail(e); } finally { setInspecting(false); } }}>{inspecting ? 'Inspecting…' : 'Inspect motion'}</Btn>

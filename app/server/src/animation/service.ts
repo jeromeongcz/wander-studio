@@ -14,7 +14,9 @@ import { generateAnimatedArtwork, generateAnimatedScene, type GenerateAnimatedSc
 import { buildAnimatedSketchPrompt } from './prompts.ts';
 import { combineCharacterRigs, extractCharacter, placeCharacter, selectCharacterRig } from './character-rig.ts';
 import { bindMotionClip, exportMotionClip } from './motion-clip.ts';
-import { inspectMotion } from './pose.ts';
+import { inspectMotion, poseAt } from './pose.ts';
+import { inspectFraming, suggestTracking } from '../render/camera-framing.ts';
+import type { Camera } from '../render/motion.ts';
 import { buildMotionTimeline } from './motion-timeline.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { addMotionPreset, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
@@ -199,6 +201,28 @@ export class AnimatedSvgStudio {
       const factor=motion?r.audio_seconds/motion:null;
       return {lang:r.lang_code,seconds:r.audio_seconds,delta,needs_retime:delta!==null&&Math.abs(delta)>tolerance,can_retime:factor!==null&&factor>=0.25&&factor<=4};
     })};
+  }
+  /**
+   * Where the subject goes during the clip, how the scene's camera frames it, and a tracking camera that follows it.
+   * The subject is a rig joint (named, else the hips). Read-only: applying a camera is a separate, explicit storyboard edit.
+   */
+  cameraFraming(id:string,index:number,options:{joint?:string;zoom?:number;margin?:number}={}){
+    const k=this.locate(id,index),e=this.get(k);
+    if(!e?.animation)return bad('This scene has no saved animation to frame yet.');
+    const drawing=parseArtwork(e.svg),motion=readMotion(e.animation,drawing),rig=readRig(e.rig,drawing,motion);
+    if(!rig?.joints.length)return bad('Framing a moving subject needs a rig joint to follow.');
+    const joint=options.joint?rig.joints.find(j=>j.id===options.joint):rig.joints.find(j=>/hip|pelvis|torso|body|root/i.test(`${j.id} ${j.target}`))??rig.joints[0];
+    if(!joint)return bad(`There is no rig joint called "${options.joint}".`);
+    const [w,h]=drawing.size,fps=12,count=Math.max(1,Math.floor(motion.duration*fps));
+    const subject=Array.from({length:count+1},(_,i)=>{const t=Math.min(motion.duration,i/fps);const p=poseAt(drawing,motion,rig,t).find(q=>q.id===joint.id)!;return {t:Number(t.toFixed(4)),x:p.x/w,y:p.y/h};});
+    const scene=k.scene as {camera?:Camera};
+    const camera=scene.camera??{movement:'static' as const};
+    const focal={x:subject[0].x,y:subject[0].y};
+    const suggested=suggestTracking(subject,motion.duration,options.zoom);
+    const margin=options.margin??0.1;
+    return {joint:joint.id,duration:motion.duration,subject:{start:subject[0],end:subject.at(-1)!},
+      current:{camera,report:inspectFraming(camera,camera.focal??focal,subject,motion.duration,margin)},
+      suggested:{camera:suggested,report:inspectFraming(suggested,suggested.focal??focal,subject,motion.duration,margin)}};
   }
   /** The scene's motion laid out on shared lanes with its plan, camera and narration. Read-only. */
   motionTimeline(id:string,index:number){
