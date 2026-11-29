@@ -50,6 +50,7 @@ export interface LLMTokenUsage {
 
 export interface TextLLMProvider extends BaseLLMProvider {
   workflowPolicy?:WorkflowPolicy;
+  reportFeedback?:(id:string,event:string)=>void;
   supportsTextTokenLimit?: boolean;
   generateText(args: {
     prompt: string;

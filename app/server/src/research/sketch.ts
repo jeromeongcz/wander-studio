@@ -335,18 +335,22 @@ export class SketchArtist {
     const scene = sb.scenes[index];
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
+    let requestId:string|undefined;
     let call = 0;
-    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => active.generateText({ prompt: instructions, workflowStage:'artwork',model, signal: o.signal }));
+    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => active.generateText({ prompt: instructions, workflowStage:'artwork',onRequest:id=>{requestId=id;if(this.s.ai.requestsForJob(ctx.job.id,`sketch:${scene.scene_id}:`).length)this.s.ai.feedback(id,'retry');this.s.ai.recordJobRequest(ctx.job.id,id,`sketch:${scene.scene_id}:response`);},model, signal: o.signal }));
     let svg: string;
     try {
       const repaired=repairGenerated(await generate(prompt),'svg',text=>checkSvg(text,size));
       svg=repaired.value;if(repaired.repaired)ctx.log('Local artwork repair: '+repaired.changes.join('; '));
     } catch (error) {
+      if(requestId)this.s.ai.feedback(requestId,'validation_failure');
       if ((error as Error).message !== 'The drawing is not well-formed SVG XML') throw error;
       if(!active.workflowPolicy?.allowAIRepair)throw new EngineError('AI_REPAIR_REQUIRED','Local SVG repair could not validate the output. Explicitly enable AI repair or edit/import the SVG locally.');
       svg = checkSvg(await generate(`${prompt}\n\nThe previous drawing had invalid SVG XML. Redraw it from scratch. Quote every attribute value, close every element, and use valid XML entities. Return only the complete SVG.`), size);
     }
     ctx.signal.throwIfAborted();
-    await this.attach(projectId, sb, index, svg, o, `${active.id}-sketch`);
+    if(requestId)this.s.ai.feedback(requestId,'validated');
+    const asset=await this.attach(projectId, sb, index, svg, o, `${active.id}-sketch`);
+    this.s.ai.linkOutput(`asset:${asset.id}`,this.s.ai.requestsForJob(ctx.job.id,`sketch:${scene.scene_id}:`));
   }
 }

@@ -69,7 +69,7 @@ export interface AnimatedCandidate { svg: string; animation: unknown; rig?: unkn
 export interface GenerationPass { name: string; status: 'complete' | 'skipped' | 'preserved' | 'failed'; note?: string }
 export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls {
   /** The caller resolves (and pins) this provider from the existing registry. Never re-resolve or fall back mid-job. */
-  provider: Pick<TextLLMProvider, 'id' | 'generateText' | 'supportsTextTokenLimit'>;
+  provider: Pick<TextLLMProvider, 'id' | 'generateText' | 'supportsTextTokenLimit' | 'reportFeedback'>;
   model?: string;
   scene: { id?: string; visualDescription: string; duration: number; width: number; height: number; context?: string };
   /** Only use host-provided, verified, scene-local timing, never AI-estimated speech alignment. */
@@ -87,6 +87,7 @@ export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls
   /** Scope the model to already named selected layers and merge only validated track changes. */
   refineMotion?: { svg: string; animation: unknown; rig?: unknown; scene?: unknown; notes: string; targetLayerIds: string[] };
   onTokenUsage?: (stage: string, usage: LLMTokenUsage) => void;
+  onRequest?:(stage:string,id:string)=>void;
   checkpoint?: (stage: string, input: unknown, operation: () => Promise<string>) => Promise<string>;
   signal?: AbortSignal;
   onProgress?: (value: number, message: string) => void;
@@ -451,7 +452,8 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   const dialogueCues = readTimedMouthCues(o.dialogueCues, scene.duration);
   if (dialogueCues?.length && !has('dialogue')) throw new EngineError('VALIDATION', 'Enable dialogue motion before supplying timed mouth cues.');
   const passes: GenerationPass[] = [];
-  const record = (name: string, status: GenerationPass['status'], note?: string) => passes.push({ name, status, ...(note ? { note } : {}) });
+  let lastRequestId:string|undefined;const sentStages=new Set<string>();
+  const record = (name: string, status: GenerationPass['status'], note?: string) => {if(lastRequestId&&status==='failed')provider.reportFeedback?.(lastRequestId,'validation_failure');if(lastRequestId&&status==='complete')provider.reportFeedback?.(lastRequestId,'validated');if(lastRequestId&&status==='complete'&&name==='targeted-refinement')provider.reportFeedback?.(lastRequestId,'correction');passes.push({ name, status, ...(note ? { note } : {}) });};
   const checkCancel = () => {
     if (signal?.aborted) throw new EngineError('CANCELLED', 'Animated SVG generation was cancelled.');
   };
@@ -471,6 +473,7 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
     const operation = async () => {
       const output = await provider.generateText({
         model, prompt: request, signal: opSignal, tools: '',
+        onRequest:id=>{lastRequestId=id;o.onRequest?.(stage??'sourceReview',id);if(stage&&['baseArtwork','motion'].includes(stage)&&sentStages.has(stage))provider.reportFeedback?.(id,'retry');if(stage)sentStages.add(stage);},
         workflowStage:({baseArtwork:'artwork',motion:'animation',artDirection:'visualDirection',composition:'visualDirection',anatomy:'minorCorrection',lighting:'minorCorrection',texture:'minorCorrection',environmentMaterials:'minorCorrection',targetedCorrections:'complexCorrection',animationPreparation:'motionPlanning'} as Record<string,WorkflowStage>)[stage??'']??'inspection',
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(o.onTokenUsage ? { onUsage: (usage: LLMTokenUsage) => o.onTokenUsage?.(label, usage) } : {}),

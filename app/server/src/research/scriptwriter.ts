@@ -212,8 +212,9 @@ export class ScriptWriter {
     try {
       const active = this.s.llm.active();
       if (!active) throw new EngineError('PROVIDER_ERROR', 'No AI provider selected. Choose one in Settings → AI Provider before writing a script.');
-      const answer = await active.generateText({ workflowStage:'script',prompt: buildScriptPrompt(b), model: this.s.modelForStage('script') });
-      return this.store(scriptId, b, answer, o.reopen);
+      let requestId:string|undefined;
+      const answer = await active.generateText({onRequest:id=>{requestId=id;}, workflowStage:'script',prompt: buildScriptPrompt(b), model: this.s.modelForStage('script') });
+      try{const result=this.store(scriptId,b,answer,o.reopen);if(requestId){this.s.ai.linkOutput(`artifact:${scriptId}:${this.s.engine.get(scriptId).current_version_id}`,[requestId]);this.s.ai.feedback(requestId,'validated');}return result;}catch(error){if(requestId)this.s.ai.feedback(requestId,'validation_failure');throw error;}
     } finally {
       this.writing.delete(scriptId);
     }

@@ -65,6 +65,7 @@ export function canonical(v: unknown): string {
 export class Engine {
   db: DatabaseSync;
   private depth = 0;
+  aiOutcome?:(id:string,event:'approved'|'rejected'|'correction',versionId?:string|null)=>void;
 
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -286,6 +287,7 @@ export class Engine {
       this.db.prepare('UPDATE artifacts SET current_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, now(), id);
       const fresh = this.get(id);
       if (fresh.state !== 'in_progress') this.transition(fresh, 'in_progress', actor, { versionId, note: `Saved version ${seq}` });
+      if(actor==='user'&&a.current_version_id)this.aiOutcome?.(id,'correction',a.current_version_id);
       const invalidated = this.invalidateDownstream(id);
       return { versionId, changed: true, invalidated };
     });
@@ -315,6 +317,7 @@ export class Engine {
       }
       this.transition(a, 'approved', opts.actor, { note: opts.note });
       this.db.prepare('UPDATE versions SET approved_at = ? WHERE id = ?').run(now(), a.current_version_id);
+      this.aiOutcome?.(id,'approved',a.current_version_id);
     });
   }
 
@@ -323,7 +326,7 @@ export class Engine {
   }
 
   reject(id: string, opts: { actor: Actor; note?: string }): void {
-    this.tx(() => this.transition(this.get(id), 'rejected', opts.actor, { note: opts.note }));
+    this.tx(() => {this.transition(this.get(id), 'rejected', opts.actor, { note: opts.note });this.aiOutcome?.(id,'rejected',this.get(id).current_version_id);});
   }
 
   /** Failure isolation: only this artifact changes state; approved versions and other artifacts are untouched. */

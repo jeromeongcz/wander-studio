@@ -12,16 +12,28 @@ export class AIRuntime {
   catalogs=new Map<string,ModelInfo[]>();
   private active=new Map<string,unknown>();
   constructor(engine:Engine){this.engine=engine;
+    engine.aiOutcome=(id,event,version)=>this.feedbackOutput(id.startsWith('asset:')?id:`artifact:${id}:${version}`,event);
     engine.db.exec('CREATE TABLE IF NOT EXISTS ai_local_repairs(id TEXT PRIMARY KEY,kind TEXT,changes_json TEXT,before_hash TEXT,after_hash TEXT,created_at TEXT)');
     configureRepairRecorder(e=>{engine.db.prepare('INSERT INTO ai_local_repairs VALUES (?,?,?,?,?,?)').run(randomUUID(),e.kind,JSON.stringify(e.changes),e.beforeHash,e.afterHash,new Date().toISOString());});
     engine.db.exec(`CREATE TABLE IF NOT EXISTS ai_requests(id TEXT PRIMARY KEY,provider TEXT NOT NULL,model TEXT,requested_model TEXT,reasoning TEXT,stage TEXT NOT NULL,started_at TEXT NOT NULL,finished_at TEXT,status TEXT NOT NULL,usage_json TEXT,cost_usd REAL,duration_ms REAL,cpu_us REAL,rss_bytes REAL,error_code TEXT,cache_hit INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS ai_response_cache(cache_key TEXT PRIMARY KEY,output TEXT NOT NULL,output_hash TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ai_benchmarks(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,spec_json TEXT NOT NULL,result_json TEXT);
+      CREATE TABLE IF NOT EXISTS ai_output_requests(output_key TEXT NOT NULL,request_id TEXT NOT NULL REFERENCES ai_requests(id),PRIMARY KEY(output_key,request_id));
+      CREATE TABLE IF NOT EXISTS ai_job_requests(job_id TEXT NOT NULL,request_id TEXT NOT NULL REFERENCES ai_requests(id),stage TEXT NOT NULL,PRIMARY KEY(job_id,request_id));
       CREATE TABLE IF NOT EXISTS ai_feedback(request_id TEXT NOT NULL REFERENCES ai_requests(id),event TEXT NOT NULL,created_at TEXT NOT NULL);`);
     engine.db.prepare("UPDATE ai_requests SET status='interrupted',finished_at=? WHERE status='running'").run(new Date().toISOString());
   }
-  status(){return {active:[...this.active.values()],recent:this.engine.db.prepare('SELECT * FROM ai_requests ORDER BY started_at DESC LIMIT 50').all().map((r:any)=>({...r,usage:r.usage_json?JSON.parse(r.usage_json):null,usage_json:undefined})),catalogs:Object.fromEntries(this.catalogs),budgetWindow:'UTC calendar day; reported token/cost thresholds, not a provider billing guarantee'};}
-  feedback(id:string,event:string){if(!['approved','rejected','validation_failure','correction','retry'].includes(event))throw new EngineError('VALIDATION','Invalid feedback');this.engine.db.prepare('INSERT INTO ai_feedback VALUES (?,?,?)').run(id,event,new Date().toISOString());}
+  status(){return {active:[...this.active.values()],recent:this.engine.db.prepare('SELECT * FROM ai_requests ORDER BY started_at DESC LIMIT 50').all().map((r:any)=>({...r,usage:r.usage_json?JSON.parse(r.usage_json):null,usage_json:undefined,feedback:this.engine.db.prepare('SELECT event,COUNT(*) AS count FROM ai_feedback WHERE request_id=? GROUP BY event').all(r.id)})),catalogs:Object.fromEntries(this.catalogs),budgetWindow:'UTC calendar day; reported token/cost thresholds, not a provider billing guarantee'};}
+  feedback(id:string,event:string){
+    if(!['approved','rejected','validated','validation_failure','correction','retry'].includes(event))throw new EngineError('VALIDATION','Invalid feedback');
+    if(['validated','validation_failure'].includes(event)&&(this.engine.db.prepare('SELECT status FROM ai_requests WHERE id=?').get(id) as any)?.status!=='succeeded')return;
+    if(this.engine.db.prepare('SELECT 1 FROM ai_feedback WHERE request_id=? AND event=?').get(id,event))return;
+    this.engine.db.prepare('INSERT INTO ai_feedback VALUES (?,?,?)').run(id,event,new Date().toISOString());
+  }
+  linkOutput(key:string,requests:string[]){for(const id of new Set(requests))this.engine.db.prepare('INSERT OR IGNORE INTO ai_output_requests VALUES (?,?)').run(key,id);}
+  feedbackOutput(key:string,event:string){for(const row of this.engine.db.prepare("SELECT r.id FROM ai_requests r JOIN ai_output_requests o ON o.request_id=r.id WHERE o.output_key=? AND r.status='succeeded'").all(key) as {id:string}[])this.feedback(row.id,event);}
+  recordJobRequest(job:string,id:string,stage:string){this.engine.db.prepare('INSERT OR IGNORE INTO ai_job_requests VALUES (?,?,?)').run(job,id,stage);}
+  requestsForJob(job:string,prefix=''):string[]{return (this.engine.db.prepare(`WITH RECURSIVE lineage(id) AS (SELECT ? UNION SELECT j.retry_of FROM jobs j JOIN lineage l ON j.id=l.id WHERE j.retry_of IS NOT NULL) SELECT a.request_id,a.stage FROM ai_job_requests a JOIN lineage l ON a.job_id=l.id`).all(job) as {request_id:string;stage:string}[]).filter(r=>r.stage.startsWith(prefix)).map(r=>r.request_id);}
   wrap(provider:TextLLMProvider,stage:WorkflowStage='research',pinnedSettings=this.settings,forcedOverride?:Assignment):TextLLMProvider {
     provider=(provider as any)[RAW]??provider;
     const configurationHash=this.configurationHash(provider.id),policy=policyFor(pinnedSettings,provider.id),catalog=structuredClone(this.catalogs.get(provider.id)??[]);
@@ -55,7 +67,7 @@ export class AIRuntime {
       }catch(e){this.engine.db.prepare("UPDATE ai_requests SET status='failed',error_code=? WHERE id=?").run((e as any).code??'PROVIDER_ERROR',id);throw e;}
       finally{const used=process.cpuUsage(cpu);this.engine.db.prepare('UPDATE ai_requests SET finished_at=?,usage_json=?,cost_usd=?,duration_ms=?,cpu_us=?,rss_bytes=? WHERE id=?').run(new Date().toISOString(),usage?JSON.stringify(usage):null,usage?.costUsd??null,performance.now()-start,used.user+used.system,process.memoryUsage().rss,id);this.active.delete(id);}
     };
-    return {...provider,[RAW]:provider,workflowPolicy:policy,generateText:run,generateVision:provider.generateVision?args=>run({...args,workflowStage:args.workflowStage??'inspection'},args.images):undefined} as TextLLMProvider;
+    return {...provider,[RAW]:provider,workflowPolicy:policy,reportFeedback:(id,event)=>this.feedback(id,event),generateText:run,generateVision:provider.generateVision?args=>run({...args,workflowStage:args.workflowStage??'inspection'},args.images):undefined} as TextLLMProvider;
   }
   async benchmark(provider:(id:string)=>TextLLMProvider,spec:any,signal?:AbortSignal){
     if(spec?.consent!==true||!Array.isArray(spec.candidates)||spec.candidates.length<2||spec.candidates.length>4||typeof spec.prompt!=='string'||spec.prompt.length>30000||!['still','layered','text'].includes(spec.kind))throw new EngineError('VALIDATION','Explicitly opt in with 2–4 candidates, an equivalent prompt and a representative fixture kind');
@@ -67,6 +79,7 @@ export class AIRuntime {
       const output=images?.length?await p.generateVision!({...request,images}):await p.generateText(request);
       let validation:{valid:boolean;error?:string}={valid:true};
       if(spec.kind!=='text'){try{const {checkSvg}=await import('./research/sketch.ts');checkSvg(output,{w:1080,h:1920});}catch(e){validation={valid:false,error:(e as Error).message};if(requestId)this.feedback(requestId,'validation_failure');}}
+      if(requestId&&validation.valid)this.feedback(requestId,'validated');
       results.push({...candidate,requestId,durationMs:performance.now()-start,output,validation,approved:null,rubric:spec.rubric??null});}catch(e){results.push({...candidate,durationMs:performance.now()-start,error:(e as any).code??'PROVIDER_ERROR'});}}
     this.engine.db.prepare('UPDATE ai_benchmarks SET result_json=? WHERE id=?').run(canonical(results),id);return {id,results,notice:'Controlled prompt comparison; quality requires your rubric and approval. Process CPU/RSS measurements are shared-process samples.'};
   }

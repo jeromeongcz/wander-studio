@@ -235,6 +235,7 @@ export class AnimatedSvgStudio {
     this.current(k,e);
     if(e.artworkApproved)return e;
     if(!e.layers.length)return bad('Add named, drawable groups before approving artwork for motion.');
+    this.s.ai.feedbackOutput(`animated:${k.a.id}:${k.sceneId}:${e.revision}`,'approved');
     return this.put(k,{...e,artworkApproved:true});
   }
   reuse(id:string,i:number,b:Record<string,unknown>){
@@ -249,6 +250,7 @@ export class AnimatedSvgStudio {
     this.current(k,e);
     if(!e.animation)return bad('Approve the artwork, then generate or import motion before approving the animation.');
     if(e.state!=='draft')return e;
+    this.s.ai.feedbackOutput(`animated:${k.a.id}:${k.sceneId}:${e.revision}`,'approved');
     return this.put(k,{...e,artworkApproved:true,state:'approved'});
   }
   start(id:string,i:number,b:Record<string,unknown>,kind:'animated_svg_generate'|'animated_svg_render'){
@@ -493,6 +495,7 @@ export class AnimatedSvgStudio {
     const motionOperation=operation==='motion'||operation==='refine-motion';
     const prompts:CapturedPrompts=motionOperation?{baseArtwork:e?.prompts?.baseArtwork}:{};
     const opts:GenerateAnimatedSceneOptions={
+      onRequest:(stage,id)=>{if(this.s.ai.requestsForJob(ctx.job.id).some(previous=>previous!==id)&&ctx.job.retry_of)this.s.ai.feedback(id,'retry');this.s.ai.recordJobRequest(ctx.job.id,id,stage);},
       onTokenUsage: (stage, usage) => ctx.log(`Token usage · ${stage}: ${Object.entries(usage).map(([key, count]) => `${key}=${count}`).join(', ')}`),
       checkpoint:(stage,input,operation)=>ctx.checkpoint(stage,input,operation),
       provider,model,settings:{...settings,allowAIRepair:provider.workflowPolicy?.allowAIRepair??false,adaptive:provider.workflowPolicy?.adaptive??false,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
@@ -531,6 +534,7 @@ export class AnimatedSvgStudio {
     }
     const saved=this.savePackage(k,{...generated,rig:reusedRig??((motionOperation||p.targetLayerIds)?e?.rig:undefined)??('rig' in generated?generated.rig:undefined),revision:p.revision,scene:metadata},{passes:generated.passes,provider:provider.id,prompts,artworkOnly:artOnly,artworkApproved:motionOperation,
       artworkSource:motionOperation&&e?.artworkHash?(e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash}):e&&p.targetLayerIds&&e.artworkHash?{kind:'animated',revision:e.revision,sha256:e.artworkHash}:undefined});
+    this.s.ai.linkOutput(`animated:${k.a.id}:${k.sceneId}:${saved.revision}`,this.s.ai.requestsForJob(ctx.job.id));
     const warnings=generated.passes.filter((pass)=>pass.status==='failed').map((pass)=>`${pass.name}: ${pass.note??'This optional generation stage could not be completed.'}`);
     return {revision:saved.revision,state:saved.state,...(warnings.length?{warnings}:{})};
   }
