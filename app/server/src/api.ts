@@ -823,6 +823,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const names = new Map(engine.listProjects().map((p) => [p.id, p.name]));
     return engine.listProjects().flatMap((p) => studio.render.listRenders(p.id)).map((r) => ({ ...r, project_name: names.get(r.project_id) ?? null })).sort((a, b) => (a.id < b.id ? 1 : -1));
   });
+  app.post('/renders/:id/qc', async (req) => studio.render.qc((req.params as { id: string }).id));
   app.get('/renders/:id/file', async (req, reply) => {
     const r = studio.render.getRender((req.params as { id: string }).id);
     return reply.type('video/mp4').send(createReadStream(join(studio.config.root, r.rel_path)));

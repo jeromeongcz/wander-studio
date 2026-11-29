@@ -127,6 +127,7 @@ function Composition({ lang, format }: { lang: string; format: string }) {
                           <div className="row gap wrap"><strong>{v === 'captioned' ? 'With captions' : 'Clean (no captions)'}</strong><span className="grow" /><span className="muted small">{fmtSec(r.duration_seconds)} · {fmtBytes(r.bytes)}</span></div>
                           <video controls preload="metadata" src={url(`/renders/${r.id}/file`)} style={{ maxWidth: '100%', maxHeight: 420, background: '#000', borderRadius: 8 }} />
                           <span className="muted small mono">sha256 {r.sha256.slice(0, 16)}…</span>
+                          <RenderQc renderId={r.id} />
                         </div>
                       );
                     })}
@@ -286,5 +287,33 @@ function TimelineBuilder({ lang, format, timeline, built, stale, onBuild, onPick
         </div>
       )}
     </section>
+  );
+}
+
+interface QcReport { checked_at: string; passed: boolean; metrics: { loudness_lufs: number | null; true_peak_db: number | null; black: unknown[]; frozen: unknown[]; silent: unknown[]; duration: number | null }; findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }[] }
+
+/** Quality check of the finished video itself (blank or frozen frames, silence, loudness, size and duration). Measured, not guessed. */
+function RenderQc({ renderId }: { renderId: string }) {
+  const { fail } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [r, setR] = useState<QcReport | null>(null);
+  const run = async () => {
+    setBusy(true);
+    try { setR(await api.post<QcReport>(`/renders/${renderId}/qc`)); } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+  return (
+    <div className="stack">
+      <div className="row gap wrap">
+        <Btn small onClick={run} disabled={busy}>{busy ? 'Checking the video…' : r ? 'Check again' : 'Run quality check'}</Btn>
+        {r && <Pill tone={r.passed ? (r.findings.length ? 'warn' : 'good') : 'bad'}>{r.passed ? (r.findings.length ? 'Passed with notes' : 'Passed') : 'Problems found'}</Pill>}
+        {r && <span className="muted small">{r.metrics.loudness_lufs !== null ? `${r.metrics.loudness_lufs.toFixed(1)} LUFS` : 'no audio measured'}{r.metrics.true_peak_db !== null ? ` · peak ${r.metrics.true_peak_db.toFixed(1)} dBFS` : ''}</span>}
+      </div>
+      {r && r.findings.length > 0 && (
+        <ul className="te-findings">
+          {r.findings.map((f) => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}
+        </ul>
+      )}
+      {r && !r.findings.length && <p className="muted small" style={{ margin: 0 }}>No blank or frozen frames, silence, clipping or size problems were found.</p>}
+    </div>
   );
 }

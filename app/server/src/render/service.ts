@@ -16,6 +16,8 @@ import { buildAss } from '../captions/ass.ts';
 import { DEFAULT_STYLE } from '../captions/track.ts';
 import type { CaptionTrack } from '../captions/track.ts';
 import type { AppConfig } from '../config.ts';
+import { qcRender } from './qc.ts';
+import type { QcReport } from './qc.ts';
 import { ffmpegBinary, ffprobeBinary, run, sha256File } from '../media.ts';
 import type { ScriptContent } from '../studios/script.ts';
 import type { Scene, StoryboardContent } from '../studios/storyboard.ts';
@@ -558,6 +560,14 @@ export class RenderService {
     if (filter.lang) (where.push('lang_code = ?'), args.push(filter.lang));
     if (filter.format) (where.push('format = ?'), args.push(filter.format));
     return this.engine.db.prepare(`SELECT * FROM renders WHERE ${where.join(' AND ')} ORDER BY id DESC`).all(...args) as unknown as RenderRow[];
+  }
+
+  /** Measure a finished render (QC-01). Reports only what the file actually contains; nothing is stored or changed. */
+  async qc(renderId: string, signal?: AbortSignal): Promise<QcReport> {
+    const r = this.getRender(renderId);
+    const file = join(this.config.root, r.rel_path);
+    if (!existsSync(file)) throw new EngineError('NOT_FOUND', 'The rendered file is missing from disk. Render it again.');
+    return qcRender(file, { duration: r.duration_seconds, width: r.width, height: r.height, fps: r.fps, has_audio: !!r.has_audio }, { ffmpeg: this.ffmpeg, ffprobe: this.ffprobe }, signal);
   }
 
   getRender(id: string): RenderRow {
