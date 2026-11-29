@@ -18,6 +18,11 @@ Status: planned; branch creation is not implementation. Keep main unchanged. Int
 
 - [ ] Persistent checkpoints, stage resume, error classification, bounded retries, cancellation, restart recovery, watchdog, resource checks, targeted repair, job manager and render recovery.
 
+### Phase 1B extension — Dependency-aware regeneration
+
+- [ ] DEP-01 — Maintain versioned asset dependency graph and content fingerprints across research, script, storyboard, scene artwork, character references, rigging, motion, narration, captions, renders and assembly. Detect stale dependents precisely; provider settings changes alone do not invalidate assets. Preserve approved/manual assets and cache reuse.
+- [ ] DEP-02 — Provide regeneration impact preview and selective regeneration/revalidation; retain unaffected assets, mark skipped dependents stale, protect approved assets with explicit approval, checkpoint progress and recover after restart. Test scene-only edits, audio/metadata changes, version restoration, concurrent edits and cancellation.
+
 ## Phase 2 — feature/ai-token-optimization
 
 - [ ] Usage metadata and budgets, quality profiles, adaptive multi-pass, prompt/reference caching, explicit model routing.
@@ -37,6 +42,11 @@ Implementation branch: feature/ai-token-optimization. Audit and extend existing 
 - [ ] AI-DEF-09 — Synchronize dashboard and settings using shared centralized persisted configuration; changes reflect immediately without restart. Snapshot provider/model/reasoning at job creation, preserve across resume/recovery, and apply changes only to subsequent jobs unless explicitly restarted.
 - [ ] AI-DEF-10 — Record actual provider, exact model ID/version, reasoning effort, workflow stage, token usage, execution duration and cost where exposed; distinguish unavailable metrics from zero. Integrate with existing budgets and usage tracking.
 - [ ] AI-DEF-11 — Validate provider/model/stage compatibility, reasoning support, migration of existing settings, provider/profile persistence, override precedence, concurrent job isolation, restart recovery, header synchronization, free-only enforcement (including stale pricing, paid fallback and rate limits), and unsupported/unavailable model behavior. Run targeted regression tests, typecheck, production build and full test suite; preserve CPU-only compatibility. Document provider-dependent tests that cannot be performed. Mark complete only after verified implementation and review; open PR into develop/roadmap-v2, then integrate verified changes into animated-svg via PR; keep main unchanged.
+
+### Phase 2 extension — Local repair, context efficiency and model benchmarking
+
+- [ ] DET-01 — Validate AI-generated SVG, JSON and animation schemas; perform bounded, safe deterministic syntax/structure repair before offering explicit AI repair. Revalidate, preserve semantic content and important layers, enforce security constraints, record changes and never silently escalate to AI. Reuse relevant project context and existing prompt/reference caching; avoid redundant context and provider calls.
+- [ ] BEN-01 — Collect actual per-process model/version/reasoning metrics: duration, tokens/cost where exposed, first-pass success, validation failures, retries, correction frequency, user approval, provider errors and CPU/memory where measurable. Offer opt-in controlled comparisons using equivalent prompts/references, quality rubrics and representative still/layered scenes; distinguish measured data from estimates and missing metrics. Improve recommendations without changing saved assignments automatically; honor budgets and OpenRouter free-only policy.
 
 ## Phase 3 — feature/animation-engine-v2
 
@@ -70,9 +80,23 @@ Implementation branch: feature/animation-engine-v2. Coordinate with fix/phase-3-
 - [ ] REN-03 (medium, verification): verify hardware acceleration on Apple Silicon, including CPU fallback.
 - [ ] REN-04 (medium, verification): benchmark longer complex multi-scene videos; record environment, timing, memory and output quality.
 
+### Phase 4 extension — Resource-aware production queue
+
+- [ ] QUE-01 (render/scheduling portion) — Extend existing resource scheduling into a durable prioritized render queue with configurable concurrency, CPU/memory/disk limits, provider rate-limit awareness, pause/resume where supported, per-job cancellation and recovery. Coordinate production-facing queue and approval gates with Phase 5; avoid duplicate queue infrastructure. Test CPU-only operation, contention and restart recovery.
+
 ## Phase 5 — feature/production-workflow
 
 - [ ] Storyboard and multi-shot editing, continuity, reusable library, visual style, sound design, video editor, quality inspector.
+
+### Phase 5 extension — Hybrid production quality and asset lifecycle
+
+- [ ] DET-02 — Provide deterministic-first asset editing for safe SVG optimization, color replacement, resizing, alignment, layer positioning, camera pan/zoom, transition presets, subtitle formatting/synchronization and scene duration adjustments where feasible. Reuse Phase 3 motion correction and Phase 4 render infrastructure; offer explicit AI assistance for semantic/creative edits only. Preview, validate, undo and preserve approved assets; test zero provider calls for local operations.
+- [ ] CON-01 — Reusable character identity/reference sheets with stable IDs, approved front/side/back views where available, face, hair, clothing, proportions, palette, accessories, expressions and rig structure. Support per-trait locks and deliberate pose/expression changes; reuse approved SVG assets and rigs where feasible. Validate cross-scene consistency with local checks and optional AI review.
+- [ ] CON-02 — Project-wide visual style specification and locking: art style, palette, shading, outlines, lighting, detail, perspective, depth, gradients, shadows and texture. Inherit approved style across scenes; allow explicit scene overrides and compare consistency before approval.
+- [ ] VER-01 — Recoverable versions of significant script, artwork, rigging and animation generations/edits; side-by-side comparison, labels, approval history, restore/undo, prompt and actual model/reasoning provenance (redacted where necessary), configurable retention/storage limits and protection of referenced/approved versions. Restore triggers dependency revalidation; test recovery and migration.
+- [ ] QC-01 — Inspect actual assembled video before export/approval: blank/frozen frames, motion visibility, clipping/overlap, missing/corrupt assets, character/style consistency, transitions, narration pacing and sync, subtitle readability/safe areas, audio clipping/silence/loudness, resolution/FPS/duration/aspect ratio and platform requirements. Use deterministic checks first; optional explicit AI for subjective quality. Report timestamp/scene, severity, evidence and suggested targeted fixes; distinguish intentional stillness/cuts from defects and avoid unvalidated quality scores. Preserve human approval.
+- [ ] AUD-01 — Local-first audio production: narration/music/effects/ambience tracks, automatic ducking, loudness normalization, fades, sound effect timing, ambient loops, silence detection, narration synchronization and TTS pronunciation dictionary. Reuse FFmpeg and existing audio tools; support multilingual narration/subtitles where applicable and verify audio sync and export quality.
+- [ ] QUE-01 (production-facing portion) — Batch project production UI using Phase 4 shared queue, priority controls, progress, pause/resume, individual cancellation and human approval gates. Do not bypass approvals or provider budgets; preserve completed assets. Support reusable project templates and animation presets where compatible with existing libraries.
 
 ## Phase 6 — feature/platform-expansion
 
@@ -88,3 +112,7 @@ Audit existing code first; preserve approved assets and human approval; no silen
 ## Review follow-up gates (2026-11-29)
 
 Source: static review of PRs #7, #10 and #11. Findings are pending reproduction/verification where applicable; prior test results are not new test runs. Prioritize SEC-01 through SEC-03, ANI-01 through ANI-02 and REN-01 before Phase 5 and final integration into animated-svg. Schedule remaining enhancements and platform verification explicitly. Add targeted regression tests, run typechecks, production build and full test suite; document skips and limitations. Preserve existing phase completion history and do not infer merge status from implementation status. Review fixes on their dedicated branches and synchronize with integration before merging.
+
+## Hybrid production extension gates
+
+Audit existing implementations before changes; consolidate overlapping requirements instead of duplicating features. Work on the existing phase branches and coordinate dependencies through develop/roadmap-v2. Keep per-process model/reasoning defaults (storyboard as a whole; still/layered scene generation share process defaults; motion correction as a process). Preserve CPU-only compatibility, approved assets, human approval, free-only OpenRouter and no silent AI fallback. Run targeted regression tests, typechecks, production build and full suite; document hardware/provider limitations and benchmark evidence. Mark requirements complete only after verified implementation and review; integrate via PRs and keep main unchanged.
