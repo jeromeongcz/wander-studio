@@ -43,6 +43,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
   const sketches = useAsync(() => api.get<any[]>(`/artifacts/${art.id}/sketches`), [art.id, art.current_version_id, project.artifacts.map((a) => a.current_version_id).join()]);
   const dirArt = find('animation_direction');
   const dirDoc = useAsync(() => (dirArt?.current_version_id ? api.get<any>(`/artifacts/${dirArt.id}`) : Promise.resolve(null)), [dirArt?.id, dirArt?.current_version_id]);
+  const sceneStat = useAsync(() => (plan ? Promise.resolve(null) : api.get<{ scenes: any[] }>(`/projects/${project.id}/scene-status`)), [plan, project.id, project.artifacts.map((x) => `${x.state}${x.current_version_id}`).join()]);
   const animatedArtwork = useAsync(() => api.get<any[]>(`/artifacts/${art.id}/animated-svg`), [art.id, art.current_version_id]);
   const jobs = useAsync(() => api.get<any[]>(`/jobs?project_id=${project.id}`), [project.id]);
   const drawing = (jobs.data ?? []).find((j) => j.kind === 'sketch_scenes' && (j.state === 'queued' || j.state === 'running'));
@@ -268,6 +269,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
       ['Approved', row?.state === 'approved' || rec?.state === 'attached'],
     ];
     const now = steps.findIndex(([, ok]) => !ok);
+    const st = sceneStat.data?.scenes.find((x: any) => x.scene_id === sc?.scene_id);
     const reqs = (planned?.asset_requirements ?? []).map((r: any) => `${r.type}: ${r.name}`);
     return (
       <div className="stack">
@@ -275,6 +277,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
           <Pill tone={planned?.mode === 'animated' ? 'info' : 'neutral'}>{planned ? (planned.mode === 'animated' ? 'Animated per direction' : 'Still per direction') : d?.mode === 'static' ? 'Static per direction' : 'No direction for this scene'}</Pill>
           {reqs.length > 0 && <span className="muted small">Required: {reqs.join(' · ')}</span>}
         </div>
+        {st && st.stale.length > 0 && <div className="notice warn small"><strong>Out of step with its plan.</strong> {st.stale.join('. ')}.{st.artwork_kept ? ' Only motion changed, so the artwork can be kept.' : ''}</div>}
         <ol className="rv-track" aria-label={`Scene ${i + 1} progress`}>
           {steps.map(([label, ok], k) => <li key={label} className={ok ? 'done' : k === now ? 'now' : ''} aria-current={k === now ? 'step' : undefined}>{label}</li>)}
         </ol>

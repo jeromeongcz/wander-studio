@@ -20,6 +20,7 @@ import { validateCameraOverride, validateTransitionOverride } from './render/res
 import { validateLook } from './render/styles.ts';
 import { validateCinematic } from './studios/direction.ts';
 import { addScene, migrateProjectsToDirection } from './pipeline.ts';
+import { recordBasis, backfillSceneBasis } from './scene-status.ts';
 import { validateDirectionShape, directionReadiness, diffDirection } from './studios/animation-direction.ts';
 import { AssetService } from './assets.ts';
 import { resolveConfig } from './config.ts';
@@ -118,6 +119,7 @@ export class Studio {
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+    backfillSceneBasis(engine); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
     migrateProjectsToDirection(engine); // projects made before the eight-step workflow gain an (unapproved) Animation Direction
   }
 
@@ -716,6 +718,7 @@ export class Studio {
   approve(id: string, note?: string) {
     const a = this.engine.get(id);
     this.engine.approve(id, { actor: 'user', note });
+    if (a.kind === 'scene_asset') recordBasis(this.engine, this.engine.get(id));
     if (a.kind === 'audio' || a.kind === 'caption') this.anchorScenes(a.project_id, a.lang_code!);
     if (a.kind === 'audio') this.calibrateFromAudio(a);
   }

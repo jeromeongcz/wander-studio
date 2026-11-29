@@ -2,8 +2,8 @@
 // who is in it, where, with what, how they interact, how the camera moves and what happens when (choreography), and
 // which assets Visuals & Animation must produce. Artwork, rigging and motion are made later; no AI is involved here.
 // Schema 1 (a mode and still/animated per scene) stays valid; schema 2 adds the structured per-scene plan and a profile.
-import { EngineError } from '../engine.ts';
-import { canonical } from '../engine.ts';
+import { createHash } from 'node:crypto';
+import { EngineError, canonical } from '../engine.ts';
 import { MOVEMENTS } from '../render/camera.ts';
 
 export type DirectionMode = 'static' | 'animated';
@@ -134,6 +134,17 @@ export function directionReadiness(c: AnimationDirectionContent, storyboardScene
     if (new Set(names).size !== names.length) warnings.push(`${at} lists the same asset requirement twice`);
   });
   return { errors, warnings: [...new Set(warnings)] };
+}
+
+/** Fingerprints of the parts of one scene's direction that change its artwork and its motion (same split as the diff). */
+export function sceneFingerprints(dir: AnimationDirectionContent | null, sceneId: string): { artwork: string; motion: string } {
+  const s = dir?.scenes.find((x) => x.scene_id === sceneId);
+  const hash = (v: unknown) => createHash('sha256').update(canonical(v)).digest('hex');
+  if (!dir || !s) return { artwork: hash(null), motion: hash(null) };
+  return {
+    artwork: hash({ characters: s.characters ?? null, environment: s.environment ?? null, objects: s.objects ?? null, requirements: reqs(s, ['artwork', 'rig']) }),
+    motion: hash({ mode: s.mode, interactions: s.interactions ?? null, camera: s.camera ?? null, beats: s.beats ?? null, requirements: reqs(s, ['motion']), profile: s.mode === 'animated' ? dir.profile ?? null : null }),
+  };
 }
 
 export interface SceneImpact { scene_id: string; changes: string[]; artwork: boolean; motion: boolean }

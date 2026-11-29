@@ -20,6 +20,7 @@ import { openRouterProvider } from './providers/llm/openrouter.ts';
 import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
+import { artifactImpact, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
 import { estimate, isPreset, PRESETS } from './studios/estimator.ts';
@@ -779,6 +780,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const has = !!content && content.version === 1;
     return { has_timeline: has, stale: has ? studio.render.isStale(id) : true, duration: has ? content!.duration : null, scenes: has ? content!.scenes?.length : 0, captions: has ? !!content!.captions?.enabled : false };
   });
+  app.get('/projects/:id/scene-status', async (req) => ({ scenes: sceneStatus(studio.engine, (req.params as { id: string }).id) }));
+  app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
   app.get('/artifacts/:id/timeline-findings', async (req) => {
     const a = studio.engine.get((req.params as { id: string }).id);
     if (a.kind !== 'composition') throw new EngineError('VALIDATION', 'Not a composition');

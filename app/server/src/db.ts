@@ -398,6 +398,18 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_studio_checkpoint_order ON studio_checkpoints(batch_id, ordinal);`,
 
+  // What a scene's visual was approved against: content fingerprints of its storyboard scene and its direction
+  // (artwork-affecting and motion-affecting parts). Lets the app say precisely why a scene is stale.
+  `CREATE TABLE scene_basis (
+    artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+    scene_id TEXT NOT NULL,
+    storyboard_fp TEXT NOT NULL,
+    artwork_fp TEXT NOT NULL,
+    motion_fp TEXT NOT NULL,
+    version_id TEXT,
+    recorded_at TEXT NOT NULL
+  );`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {
