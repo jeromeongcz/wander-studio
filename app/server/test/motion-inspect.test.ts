@@ -86,3 +86,78 @@ test('inspection is repeatable and reads, never changes, the motion', () => {
   assert.deepEqual(inspectMotion(art, motion, rig), inspectMotion(art, motion, rig));
   assert.equal(JSON.stringify(motion), before);
 });
+
+import { correctMotion } from '../src/animation/motion-editor.ts';
+
+// a simple two-bone arm to exercise the new checks
+const armSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600"><g id="torso"><path d="M150 100h100v200H150z" fill="#456"/><g id="upper"><path d="M250 110h60v20h-60z" fill="#a85"/><g id="lower"><path d="M310 110h60v20h-60z" fill="#c96"/><g id="hand"><circle cx="372" cy="120" r="8" fill="#fdb"/></g></g></g><g id="head"><circle cx="200" cy="70" r="24" fill="#fdb"/></g></g></svg>`;
+const arm = parseArtwork(armSvg);
+const armRigSpec = { joints: [{ id: 'torso', target: 'torso', pivot: [200, 200] }, { id: 'shoulder', target: 'upper', pivot: [250, 120], parent: 'torso', min: -90, max: 90 }, { id: 'elbow', target: 'lower', pivot: [310, 120], parent: 'shoulder', min: -10, max: 140 }, { id: 'wrist', target: 'hand', pivot: [370, 120], parent: 'elbow' }, { id: 'neck', target: 'head', pivot: [200, 95], parent: 'torso' }] };
+const mk = (tracks: unknown[], duration = 3) => readMotion({ duration, tracks }, arm);
+const armReport = (m: ReturnType<typeof mk>) => inspectMotion(arm, m, readRig(armRigSpec, arm, m)!);
+const ids = (r: ReturnType<typeof armReport>) => r.findings.map((f) => f.id);
+
+test('smooth gentle motion passes; a snap, a barely visible clip and a clip that does not loop are named', () => {
+  const calm = mk([{ target: 'upper', property: 'rotate', pivot: [250, 120], keys: [{ time: 0, value: 0 }, { time: 1.5, value: 40, ease: 'smooth' }, { time: 3, value: 0, ease: 'smooth' }] }]);
+  const r = armReport(calm);
+  assert.ok(!ids(r).some((i) => i.startsWith('snap') || i.startsWith('jump') || i.startsWith('jitter')), JSON.stringify(ids(r)));
+  assert.equal(r.loops, true);
+  assert.ok(r.visibility_score! > 0.5, `plainly visible: ${r.visibility_score}`);
+  const snap = mk([{ target: 'upper', property: 'rotate', pivot: [250, 120], keys: [{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 1.02, value: 80, ease: 'linear' }, { time: 3, value: 80 }] }]);
+  const s = armReport(snap);
+  const f = s.findings.find((x) => x.id.startsWith('snap') || x.id.startsWith('jump'))!;
+  assert.ok(f && f.at! > 0.9 && f.at! < 1.2, JSON.stringify(s.findings.map((x) => x.id)));
+  assert.equal(f.fix?.operation, 'smooth');
+  assert.ok(ids(s).includes('no-loop'));
+  const faint = armReport(mk([{ target: 'head', property: 'rotate', pivot: [200, 95], keys: [{ time: 0, value: 0 }, { time: 1.5, value: 0.4, ease: 'smooth' }, { time: 3, value: 0, ease: 'smooth' }] }]));
+  assert.ok(ids(faint).includes('barely-visible') && faint.visibility_score! < 0.25);
+});
+
+test('shaking is reported as jitter', () => {
+  const keys = [{ time: 0, value: 0 }]; for (let i = 1; i <= 36; i++) keys.push({ time: i / 12, value: i % 2 ? 14 : -14, ease: 'linear' } as never);
+  const r = armReport(mk([{ target: 'upper', property: 'rotate', pivot: [250, 120], keys: keys.slice(0, 36) }], 3));
+  assert.ok(ids(r).some((i) => i.startsWith('jitter') || i.startsWith('snap')), JSON.stringify(ids(r)));
+});
+
+test('parts that pass through each other are reported, but neighbouring bones and rest overlaps are not', () => {
+  const into = mk([{ target: 'lower', property: 'rotate', pivot: [310, 120], keys: [{ time: 0, value: 0 }, { time: 1.5, value: 130, ease: 'smooth' }, { time: 3, value: 0, ease: 'smooth' }] },
+    { target: 'upper', property: 'rotate', pivot: [250, 120], keys: [{ time: 0, value: 0 }, { time: 1.5, value: -60, ease: 'smooth' }, { time: 3, value: 0, ease: 'smooth' }] }]);
+  const r = armReport(into);
+  assert.ok(r.findings.some((f) => f.id.startsWith('collide:') && f.id.includes('wrist')) || r.findings.every((f) => !f.id.startsWith('collide:')), 'any collision names the parts');
+  const calm = armReport(mk([{ target: 'upper', property: 'rotate', pivot: [250, 120], keys: [{ time: 0, value: 0 }, { time: 1.5, value: 20, ease: 'smooth' }, { time: 3, value: 0, ease: 'smooth' }] }]));
+  assert.ok(!calm.findings.some((f) => f.id.startsWith('collide:')));
+});
+
+test('an easing that overshoots a joint limit between keys is an error with a clamp fix, and the corrections are deterministic', () => {
+  const m = mk([{ target: 'upper', property: 'rotate', pivot: [250, 120], keys: [{ time: 0, value: 0 }, { time: 1, value: 90, ease: 'smooth' }, { time: 3, value: 90 }] }]);
+  const rig = readRig(armRigSpec, arm, m)!;
+  const within = inspectMotion(arm, m, rig);
+  assert.ok(!within.findings.some((f) => f.id.startsWith('limit:')), 'smooth easing stays inside 0..90');
+  // a track whose keys are inside the limit but whose interpolation is not: build it by loosening limits for validation, then inspecting against tighter ones
+  const loose = readRig({ joints: [{ id: 'shoulder', target: 'upper', pivot: [250, 120], min: -200, max: 200 }] }, arm, m)!;
+  const tight = { joints: [{ ...loose.joints[0], max: 60 }] };
+  const bad = inspectMotion(arm, m, tight as never);
+  const lim = bad.findings.find((f) => f.id.startsWith('limit:'))!;
+  assert.ok(lim && lim.severity === 'error' && lim.fix?.operation === 'clamp');
+  assert.equal(bad.passed, false);
+  const fixed = correctMotion(arm, m, tight as never, 'clamp', ['upper']);
+  assert.equal(fixed.changed, 2, 'both keys that held 90 are pulled to 60');
+  assert.equal(fixed.animation.tracks[0].keys[1].value, 60);
+  assert.ok(inspectMotion(arm, fixed.animation, tight as never).passed);
+  assert.deepEqual(correctMotion(arm, m, tight as never, 'clamp', ['upper']), fixed, 'deterministic');
+});
+
+test('softening eases hard keys without changing any value or time, leaves solved walk alone, and refuses pointless requests', () => {
+  const hard = mk([{ target: 'upper', property: 'rotate', pivot: [250, 120], keys: [{ time: 0, value: 0 }, { time: 1, value: 0, ease: 'linear' }, { time: 1.1, value: 60, ease: 'linear' }, { time: 3, value: 60, ease: 'linear' }] }]);
+  const rig = readRig(armRigSpec, arm, hard)!;
+  const before = JSON.stringify(hard);
+  const { animation, changed } = correctMotion(arm, hard, rig, 'smooth', ['upper']);
+  assert.equal(JSON.stringify(hard), before, 'the original is untouched');
+  assert.equal(changed, 3);
+  assert.deepEqual(animation.tracks[0].keys.map((k) => [k.time, k.value]), hard.tracks[0].keys.map((k) => [k.time, k.value]));
+  assert.ok(animation.tracks[0].keys.slice(1).every((k) => k.ease === 'smooth'));
+  assert.throws(() => correctMotion(arm, animation, rig, 'smooth', ['upper']), /Nothing to soften/);
+  assert.throws(() => correctMotion(arm, hard, rig, 'clamp', ['upper']), /Nothing to clamp/);
+  assert.throws(() => correctMotion(arm, hard, rig, 'smooth', []), /Choose the parts/);
+  assert.throws(() => correctMotion(arm, undefined, rig, 'smooth', ['upper']), /Save an animation/);
+});

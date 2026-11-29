@@ -217,3 +217,31 @@ export function addInteractions(drawing: Drawing, input: Motion | undefined, rig
   readRig(rig, drawing, animation);
   return { animation, report };
 }
+
+/**
+ * Deterministic corrections for what the motion inspection finds. `smooth` softens hard linear or stepped keys of the named
+ * parts into eased ones (values and times stay); `clamp` pulls turning keys back inside their rig joint limits. Baked
+ * walk and IK tracks are left alone because their feet are solved against their exact keys. Reports what changed.
+ */
+export function correctMotion(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, operation: 'smooth' | 'clamp', targets: unknown): { animation: Motion; changed: number } {
+  if (!input) return bad('Save an animation before correcting it.');
+  if (!Array.isArray(targets) || !targets.length || targets.length > 40 || targets.some(t => typeof t !== 'string')) return bad('Choose the parts to correct.');
+  const chosen = new Set(targets as string[]);
+  let changed = 0;
+  const tracks = input.tracks.map(track => {
+    if (!chosen.has(track.target) || track.id?.startsWith('walk-v1-') || track.id?.startsWith('ik-')) return track;
+    if (operation === 'smooth') {
+      if (!['translate', 'rotate', 'scale'].includes(track.property)) return track;
+      const keys = track.keys.map((k, i) => { if (i > 0 && (k.ease === undefined || k.ease === 'linear' || k.ease === 'step')) { changed++; return { ...k, ease: 'smooth' }; } return k; });
+      return { ...track, keys };
+    }
+    const joint = rig?.joints.find(j => j.target === track.target);
+    if (track.property !== 'rotate' || !joint || (joint.min === undefined && joint.max === undefined)) return track;
+    const keys = track.keys.map(k => { const v = k.value as number; const c = Math.min(joint.max ?? 720, Math.max(joint.min ?? -720, v)); if (c !== v) { changed++; return { ...k, value: c }; } return k; });
+    return { ...track, keys };
+  });
+  if (!changed) return bad(operation === 'smooth' ? 'Nothing to soften: those parts have no hard keys, or are solved walk motion.' : 'Nothing to clamp: those keys are already within their limits.');
+  const animation = readMotion({ duration: input.duration, tracks }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, changed };
+}

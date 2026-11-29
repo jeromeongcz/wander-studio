@@ -2,7 +2,7 @@
 // a moment is read from the frame the renderer itself produces, so what is measured is exactly what is drawn: every
 // ancestor's transform is composed down to each joint's pivot. No AI, no randomness, CPU only.
 import { EngineError } from '../engine.ts';
-import { drawFrame, parseArtwork } from './model.ts';
+import { drawFrame, parseArtwork, sampleTrack } from './model.ts';
 import type { Drawing, DrawingElement, Motion, Rig } from './model.ts';
 
 export type Mat = [number, number, number, number, number, number]; // SVG matrix(a b c d e f)
@@ -54,10 +54,11 @@ export function poseAt(drawing: Drawing, motion: Motion, rig: Rig, t: number): J
   });
 }
 
-export interface MotionFinding { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }
+export interface MotionFinding { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number; fix?: { operation: 'smooth' | 'clamp'; targets: string[]; label: string } }
 export interface MotionReport {
   sampled: number; fps: number; feet: string[]; hip: string | null;
   planted_samples: number; max_slip_px: number; max_balance_ratio: number | null;
+  visibility_score: number | null; loops: boolean | null;
   findings: MotionFinding[]; passed: boolean;
 }
 export interface InspectOptions { fps?: number; feet?: string[]; hip?: string }
@@ -74,7 +75,7 @@ const HIP = /hip|pelvis|torso|body|root|waist/i;
  */
 export function inspectMotion(drawing: Drawing, motion: Motion, rig: Rig | undefined, options: InspectOptions = {}): MotionReport {
   const fps = Math.max(4, Math.min(60, Math.round(options.fps ?? 24)));
-  const empty: MotionReport = { sampled: 0, fps, feet: [], hip: null, planted_samples: 0, max_slip_px: 0, max_balance_ratio: null, findings: [], passed: true };
+  const empty: MotionReport = { sampled: 0, fps, feet: [], hip: null, planted_samples: 0, max_slip_px: 0, max_balance_ratio: null, visibility_score: null, loops: null, findings: [], passed: true };
   if (!rig?.joints.length) return { ...empty, findings: [{ id: 'no-rig', severity: 'info', message: 'There is no rig, so foot contact and balance were not checked.' }] };
   const ids = new Set(rig.joints.map((j) => j.id));
   for (const id of [...(options.feet ?? []), ...(options.hip ? [options.hip] : [])]) if (!ids.has(id)) throw new EngineError('VALIDATION', `There is no rig joint called "${id}".`);
@@ -125,9 +126,68 @@ export function inspectMotion(drawing: Drawing, motion: Motion, rig: Rig | undef
     }
   } else findings.push({ id: 'no-feet', severity: 'info', message: 'No foot joints were found, so foot contact and balance were not checked. Name the feet to check them.' });
 
+  // ---- naturalness, visibility, collision, joint limits, continuity ----
+  const diag = Math.hypot(width, height);
+  const targetOf = new Map(rig.joints.map((j) => [j.id, j.target]));
+  const snapPx = Math.max(30, width * 0.1), snapDeg = 40;
+  for (const j of rig.joints) {
+    let worstPx = 0, atPx = 0, worstDeg = 0, atDeg = 0;
+    for (let i = 1; i < series.length; i++) {
+      const a = series[i - 1].pose.get(j.id)!, b = series[i].pose.get(j.id)!;
+      const px = Math.hypot(b.x - a.x, b.y - a.y);
+      let dd = Math.abs(b.degrees - a.degrees); dd = Math.min(dd, 360 - dd);
+      if (px > worstPx) { worstPx = px; atPx = series[i].t; }
+      if (dd > worstDeg) { worstDeg = dd; atDeg = series[i].t; }
+    }
+    const fix = { operation: 'smooth' as const, targets: [j.target], label: `Soften ${j.target}` };
+    if (worstPx > snapPx) findings.push({ id: `jump:${j.id}`, severity: 'warn', at: round(atPx), message: `${j.id} jumps ${worstPx.toFixed(0)} px in one frame at ${atPx.toFixed(1)}s, which reads as a cut rather than motion.`, fix });
+    else if (worstDeg > snapDeg) findings.push({ id: `snap:${j.id}`, severity: 'warn', at: round(atDeg), message: `${j.id} turns ${worstDeg.toFixed(0)}° in one frame at ${atDeg.toFixed(1)}s, which looks like a snap.`, fix });
+    // jitter: the joint keeps reversing direction by a visible amount within a few frames
+    const rev: number[] = [];
+    for (let i = 2; i < series.length; i++) {
+      const d1 = series[i - 1].pose.get(j.id)!.x - series[i - 2].pose.get(j.id)!.x, d2 = series[i].pose.get(j.id)!.x - series[i - 1].pose.get(j.id)!.x;
+      rev.push(Math.abs(d1) > 1.5 && Math.abs(d2) > 1.5 && Math.sign(d1) !== Math.sign(d2) ? 1 : 0);
+    }
+    for (let i = 0; i + 8 <= rev.length; i++) if (rev.slice(i, i + 8).reduce((n, v) => n + v, 0) >= 6) { findings.push({ id: `jitter:${j.id}`, severity: 'warn', at: round(series[i + 2].t), message: `${j.id} shakes back and forth at ${series[i + 2].t.toFixed(1)}s.`, fix }); break; }
+  }
+  // visibility: how far the best-moving joint travels, against the picture size
+  let best = 0;
+  for (const j of rig.joints) { let path = 0; for (let i = 1; i < series.length; i++) { const a = series[i - 1].pose.get(j.id)!, b = series[i].pose.get(j.id)!; path += Math.hypot(b.x - a.x, b.y - a.y); } best = Math.max(best, path); }
+  const visibility = round(Math.min(1, best / (0.08 * diag)));
+  if (visibility < 0.25) findings.push({ id: 'barely-visible', severity: 'warn', message: `The motion is hard to see: the most-moving joint travels only ${(best / diag * 100).toFixed(1)}% of the picture size in the whole clip.` });
+  // collision: parts of the body that should not pass through each other (neighbouring bones and foot-with-foot are expected to meet)
+  const parent = new Map(rig.joints.map((j) => [j.id, j.parent]));
+  const near = Math.max(4, width * 0.012);
+  const meets = (a: string, b: string) => parent.get(a) === b || parent.get(b) === a || (parent.get(a) !== undefined && parent.get(a) === parent.get(b)) || (FOOT.test(a) && FOOT.test(b));
+  const start = series[0];
+  for (let x = 0; x < rig.joints.length; x++) for (let y = x + 1; y < rig.joints.length; y++) {
+    const a = rig.joints[x].id, b = rig.joints[y].id;
+    if (meets(a, b)) continue;
+    const d0 = Math.hypot(start.pose.get(a)!.x - start.pose.get(b)!.x, start.pose.get(a)!.y - start.pose.get(b)!.y);
+    if (d0 < near) continue; // already overlapping at rest: the artwork is built that way
+    const hit = series.find((q) => Math.hypot(q.pose.get(a)!.x - q.pose.get(b)!.x, q.pose.get(a)!.y - q.pose.get(b)!.y) < near);
+    if (hit) { findings.push({ id: `collide:${a}:${b}`, severity: 'warn', at: round(hit.t), message: `${a} passes through ${b} at ${hit.t.toFixed(1)}s.` }); }
+  }
+  // joint limits between keys (an easing can overshoot the keys that were checked)
+  for (const j of rig.joints) {
+    if (j.min === undefined && j.max === undefined) continue;
+    const track = motion.tracks.find((t) => t.target === j.target && t.property === 'rotate');
+    if (!track) continue;
+    for (let i = 0; i < series.length; i++) {
+      const v = sampleTrack(track, series[i].t);
+      if (typeof v === 'number' && (v < (j.min ?? -720) - 0.01 || v > (j.max ?? 720) + 0.01)) { findings.push({ id: `limit:${j.id}`, severity: 'error', at: round(series[i].t), message: `${j.id} turns to ${v.toFixed(0)}° at ${series[i].t.toFixed(1)}s, past its limit of ${j.min ?? '-∞'}…${j.max ?? '∞'}°.`, fix: { operation: 'clamp', targets: [j.target], label: `Keep ${j.target} within its limits` } }); break; }
+    }
+  }
+  // continuity: does the clip end where it began (so it can repeat or join the next one)?
+  const end = series.at(-1)!;
+  const drift = Math.max(...rig.joints.map((j) => Math.hypot(end.pose.get(j.id)!.x - start.pose.get(j.id)!.x, end.pose.get(j.id)!.y - start.pose.get(j.id)!.y)));
+  const loops = drift < width * 0.03;
+  if (!loops) findings.push({ id: 'no-loop', severity: 'info', message: `The clip does not end in its starting pose (the furthest joint is ${drift.toFixed(0)} px away), so it will not repeat smoothly.` });
+  void targetOf;
+
   const rank = { error: 0, warn: 1, info: 2 } as const;
   findings.sort((a, b) => rank[a.severity] - rank[b.severity] || (a.at ?? 0) - (b.at ?? 0));
-  return { sampled: series.length, fps, feet, hip, planted_samples: planted, max_slip_px: round(maxSlip), max_balance_ratio: maxBalance, findings, passed: !findings.some((f) => f.severity === 'error') };
+  return { sampled: series.length, fps, feet, hip, planted_samples: planted, max_slip_px: round(maxSlip), max_balance_ratio: maxBalance, visibility_score: visibility, loops, findings, passed: !findings.some((f) => f.severity === 'error') };
 }
 const round = (x: number) => Number(x.toFixed(3));
 

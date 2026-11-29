@@ -19,7 +19,7 @@ import { inspectFraming, suggestTracking } from '../render/camera-framing.ts';
 import type { Camera } from '../render/motion.ts';
 import { buildMotionTimeline } from './motion-timeline.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
-import { addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
+import { correctMotion, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
 import { suggestDialogueCues } from './dialogue-timing.ts';
 import { ANIMATED_OPTIONAL_STAGES, readAnimatedGenerationControls, readTimedMouthCues } from './generation-controls.ts';
 
@@ -276,6 +276,10 @@ export class AnimatedSvgStudio {
         readRig(rig,drawing,animation);
         break;
       }
+      case 'smooth':
+      case 'clamp':
+        animation = correctMotion(drawing,current,rig,request.operation,request.targets).animation;
+        break;
       case 'interactions':
         animation = addInteractions(drawing,current,rig,request.interactions).animation;
         break;

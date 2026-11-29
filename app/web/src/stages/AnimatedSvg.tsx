@@ -220,7 +220,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [motionVisibility, setMotionVisibility] = useState(1.5);
   const [motionPreset, setMotionPreset] = useState('float');
   const [presetTargets, setPresetTargets] = useState<string[]>([]);
-  const [inspection, setInspection] = useState<{ findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }[]; passed: boolean; max_slip_px: number; max_balance_ratio: number | null; feet: string[]; sampled: number } | null>(null);
+  const [inspection, setInspection] = useState<{ findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number; fix?: { operation: 'smooth' | 'clamp'; targets: string[]; label: string } }[]; passed: boolean; max_slip_px: number; max_balance_ratio: number | null; visibility_score: number | null; loops: boolean | null; feet: string[]; sampled: number } | null>(null);
   const [inspecting, setInspecting] = useState(false);
   type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
   const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
@@ -809,10 +809,10 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <div className="row gap wrap">
                 <Btn small disabled={inspecting || working} onClick={async () => { setInspecting(true); try { setInspection(await api.get(`${path}/inspect-motion`)); } catch (e) { fail(e); } finally { setInspecting(false); } }}>{inspecting ? 'Inspecting…' : 'Inspect motion'}</Btn>
                 {inspection && <Pill tone={inspection.passed ? (inspection.findings.some(f => f.severity === 'warn') ? 'warn' : 'good') : 'bad'}>{inspection.passed ? (inspection.findings.some(f => f.severity === 'warn') ? 'Passed with notes' : 'Passed') : 'Problems found'}</Pill>}
-                <span className="muted small">Measures the saved motion locally: feet sliding on the ground, balance over the feet, parts leaving the picture. Nothing is changed.</span>
+                <span className="muted small">Measures the saved motion locally: feet sliding, balance, snaps and shaking, how visible the motion is, parts passing through each other, joint limits, and whether it loops. Nothing is changed until you choose a fix.</span>
               </div>
               {inspection && <ul className="te-findings">
-                {inspection.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}
+                {inspection.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span>{f.fix && <Btn small disabled={working || motionEditBusy} title="Saves a new draft revision; the earlier one stays and Undo works" onClick={async () => { await localMotion({ operation: f.fix!.operation, targets: f.fix!.targets }); setInspection(null); }}>{f.fix.label}</Btn>}</li>)}
                 {!inspection.findings.length && <li className="muted small">{inspection.feet.length ? `${inspection.sampled} frames checked: feet hold their ground (largest slip ${inspection.max_slip_px} px) and the weight stays supported.` : 'No problems found.'}</li>}
               </ul>}
             </div>}
