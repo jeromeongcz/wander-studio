@@ -146,6 +146,12 @@ export function ResearchWorkspace() {
                 <Btn onClick={() => setManual(true)}>Use a prompt instead…</Btn>
               </div>
               <span className="muted small">A run takes a few minutes: it reads real web pages.</span>
+              {!running && batches.filter((batch) => batch.can_resume).map((batch) => (
+                <Btn key={batch.id} disabled={!ready} onClick={async () => {
+                  try { await api.post(`/studio/research/batches/${batch.id}/resume`); data.reload(); }
+                  catch (error) { fail(error); }
+                }}>Resume {batch.focus || batch.category || 'research'} from saved responses</Btn>
+              ))}
               {last && !running && last.state !== 'done' && (
                 <div className={`notice ${last.state === 'failed' ? 'bad' : 'warn'}`}>
                   <strong>Last run {last.state}.</strong> {last.message}

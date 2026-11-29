@@ -64,11 +64,11 @@ function fakeFetch(calls: string[] = []): typeof fetch {
   }) as typeof fetch;
 }
 
-function boot(opts: { stub?: ReturnType<typeof stubDir>; calls?: string[] } = {}) {
+function boot(opts: { stub?: ReturnType<typeof stubDir>; calls?: string[]; database?: string } = {}) {
   const stub = opts.stub ?? stubDir();
   process.env.STUB_DIR = stub.dir;
   const root = mkdtempSync(join(tmpdir(), 'wander-research-'));
-  const engine = new Engine(openDb());
+  const engine = new Engine(openDb(opts.database));
   const app = buildApi(engine, { root, fetchFn: fakeFetch(opts.calls), llm: { claudeBin: stub.bin } });
   const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) => {
     const r = await app.inject({ method, url, payload: payload as any });
@@ -84,7 +84,7 @@ function boot(opts: { stub?: ReturnType<typeof stubDir>; calls?: string[] } = {}
       await new Promise((r) => setTimeout(r, 40));
     }
   };
-  return { stub, root, engine, call, project, waitJob };
+  return { stub, root, engine, app, call, project, waitJob };
 }
 
 // ---------------- pure pieces ----------------
@@ -766,4 +766,45 @@ test('sketches: build the storyboard from the approved script, draw one or all s
   assert.equal((await t.call('GET', `/assets/${last[2].asset_id}`)).json.params.caption_space, true);
   assert.equal((await t.call('POST', `/artifacts/${storyboard.id}/sketches`, { indexes: [9] })).status, 422);
   assert.deepEqual(readdirSync(join(t.root, 'cache')).filter((f) => f.startsWith('sketch_')), [], 'no temporary files left');
+});
+
+
+test('standalone research resumes after database reopen using only the missing response', async () => {
+  const database = join(mkdtempSync(join(tmpdir(), 'studio-resume-')), 'studio.sqlite');
+  const stub = stubDir();
+  stub.answer(1, answer(topic('First studio idea')));
+  stub.rawAnswer(2, JSON.stringify({ is_error: true, result: 'fixture interruption' }));
+  const first = boot({ database, stub });
+  const started = await first.call('POST', '/api/studio/research/batches', { count: 2, focus: 'Fixture' });
+  assert.equal(started.status, 202);
+  const id = started.json.id;
+  async function waitFor(app: typeof first, state: string) {
+    for (let i = 0; i < 500; i++) {
+      const data = (await app.call('GET', '/api/studio/research')).json;
+      if (data.batches[0]?.state === state) return data;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail('Expected batch state ' + state);
+  }
+  const partial = await waitFor(first, 'partial');
+  assert.equal(partial.batches[0].can_resume, true);
+  const original = partial.ideas[0];
+  assert.equal((await first.call('POST', '/api/topic-ideas/' + original.id + '/approve')).status, 200);
+  await first.app.close(); first.engine.db.close();
+
+  const resumed = boot({ database, stub });
+  try {
+    stub.answer(3, answer(topic('Second studio idea')));
+    const path = '/api/studio/research/batches/' + id + '/resume';
+    assert.equal((await resumed.call('POST', path)).status, 202);
+    assert.equal((await resumed.call('POST', path)).status, 409);
+    const done = await waitFor(resumed, 'done');
+    assert.equal(stub.calls(), 3);
+    assert.equal(done.ideas.length, 2);
+    assert.equal(done.ideas.find((idea: any) => idea.id === original.id).status, 'approved');
+    assert.equal(done.ideas.find((idea: any) => idea.id !== original.id).status, 'new');
+    assert.equal(done.batches[0].can_resume, false);
+    assert.equal((await resumed.call('POST', path)).status, 409);
+    assert.equal(resumed.engine.db.prepare('SELECT state FROM studio_batch_attempts WHERE batch_id=?').get(id)?.state, 'partial');
+  } finally { await resumed.app.close(); resumed.engine.db.close(); }
 });

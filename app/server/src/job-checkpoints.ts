@@ -34,10 +34,18 @@ const stamp = () => new Date().toISOString();
 export class JobCheckpoints {
   engine: Engine;
   sanitize: (v: unknown) => any;
-  constructor(engine: Engine, sanitize: (v: unknown) => any) { this.engine = engine; this.sanitize = sanitize; }
+  private readonly table: 'job_checkpoints' | 'studio_checkpoints';
+  private readonly owner: 'job_id' | 'batch_id';
+
+  constructor(engine: Engine, sanitize: (v: unknown) => any, scope: 'job' | 'studio' = 'job') {
+    this.engine = engine;
+    this.sanitize = sanitize;
+    this.table = scope === 'job' ? 'job_checkpoints' : 'studio_checkpoints';
+    this.owner = scope === 'job' ? 'job_id' : 'batch_id';
+  }
 
   list(jobId: string): StageCheckpoint[] {
-    return (this.engine.db.prepare('SELECT stage, ordinal, state, attempts, updated_at, error_json FROM job_checkpoints WHERE job_id = ? ORDER BY ordinal').all(jobId) as any[])
+    return (this.engine.db.prepare(`SELECT stage, ordinal, state, attempts, updated_at, error_json FROM ${this.table} WHERE ${this.owner} = ? ORDER BY ordinal`).all(jobId) as any[])
       .map(({ error_json, ...row }) => ({ ...row, error: error_json ? JSON.parse(error_json) : null }));
   }
 
@@ -45,9 +53,9 @@ export class JobCheckpoints {
     if (fromStage !== undefined && (typeof fromStage !== 'string' || !this.list(from).some((s) => s.stage === fromStage))) throw new EngineError('VALIDATION', 'Choose an existing stage to repair');
     const stages = this.list(from);
     const cutoff = fromStage === undefined ? Infinity : stages.find((s) => s.stage === fromStage)!.ordinal;
-    this.engine.db.prepare(`INSERT INTO job_checkpoints(job_id,stage,ordinal,input_hash,state,output_json,output_hash,attempts,error_json,updated_at)
-      SELECT ?,stage,ordinal,input_hash,state,output_json,output_hash,attempts,error_json,? FROM job_checkpoints
-      WHERE job_id = ? AND ordinal < ?`).run(to, stamp(), from, Number.isFinite(cutoff) ? cutoff : Number.MAX_SAFE_INTEGER);
+    this.engine.db.prepare(`INSERT INTO ${this.table}(${this.owner},stage,ordinal,input_hash,state,output_json,output_hash,attempts,error_json,updated_at)
+      SELECT ?,stage,ordinal,input_hash,state,output_json,output_hash,attempts,error_json,? FROM ${this.table}
+      WHERE ${this.owner} = ? AND ordinal < ?`).run(to, stamp(), from, Number.isFinite(cutoff) ? cutoff : Number.MAX_SAFE_INTEGER);
   }
 
   async run<T>(jobId: string, stage: string, input: unknown, signal: AbortSignal, heartbeat: () => void, operation: () => Promise<T>, opts: CheckpointOptions<T> = {}): Promise<T> {
@@ -55,7 +63,7 @@ export class JobCheckpoints {
     signal.throwIfAborted();
     const fingerprint = hash(canonical(input));
     const db = this.engine.db;
-    const previous = db.prepare('SELECT * FROM job_checkpoints WHERE job_id = ? AND stage = ?').get(jobId, stage) as any;
+    const previous = db.prepare(`SELECT * FROM ${this.table} WHERE ${this.owner} = ? AND stage = ?`).get(jobId, stage) as any;
     if (previous?.state === 'running') throw new EngineError('BUSY', `Stage ${stage} is already running`);
     if (previous && previous.input_hash !== fingerprint) throw new EngineError('STALE_CHECKPOINT', `Inputs changed for ${stage}. Start a new confirmed job or explicitly repair this stage.`);
     if (previous?.state === 'complete') {
@@ -68,24 +76,24 @@ export class JobCheckpoints {
     const limit = opts.retry?.maxAttempts ?? 1;
     const pause = opts.retry?.delayMs ?? 250;
     if (!Number.isInteger(limit) || limit < 1 || limit > 3 || !Number.isFinite(pause) || pause < 0 || pause > 5000) throw new EngineError('VALIDATION', 'Stage retry requires 1–3 attempts and a delay from 0–5000 ms');
-    const ordinal = previous?.ordinal ?? Number((db.prepare('SELECT COALESCE(MAX(ordinal), -1) + 1 AS n FROM job_checkpoints WHERE job_id = ?').get(jobId) as { n: number }).n);
+    const ordinal = previous?.ordinal ?? Number((db.prepare(`SELECT COALESCE(MAX(ordinal), -1) + 1 AS n FROM ${this.table} WHERE ${this.owner} = ?`).get(jobId) as { n: number }).n);
     for (let attempt = 1; attempt <= limit; attempt++) {
       signal.throwIfAborted(); heartbeat();
-      db.prepare(`INSERT INTO job_checkpoints(job_id,stage,ordinal,input_hash,state,attempts,updated_at) VALUES (?,?,?,?,'running',1,?)
-        ON CONFLICT(job_id,stage) DO UPDATE SET state='running', attempts=attempts+1,error_json=NULL,updated_at=excluded.updated_at`).run(jobId, stage, ordinal, fingerprint, stamp());
+      db.prepare(`INSERT INTO ${this.table}(${this.owner},stage,ordinal,input_hash,state,attempts,updated_at) VALUES (?,?,?,?,'running',1,?)
+        ON CONFLICT(${this.owner},stage) DO UPDATE SET state='running', attempts=attempts+1,error_json=NULL,updated_at=excluded.updated_at`).run(jobId, stage, ordinal, fingerprint, stamp());
       try {
         const result = await operation();
         signal.throwIfAborted();
         const value = opts.validate ? opts.validate(result) : result;
         const output = JSON.stringify(value);
         if (typeof output !== 'string' || Buffer.byteLength(output) > 2 * 1024 * 1024) throw new EngineError('VALIDATION', 'Checkpoint output must be JSON and at most 2 MiB');
-        db.prepare("UPDATE job_checkpoints SET state='complete',output_json=?,output_hash=?,error_json=NULL,updated_at=? WHERE job_id=? AND stage=?")
+        db.prepare(`UPDATE ${this.table} SET state='complete',output_json=?,output_hash=?,error_json=NULL,updated_at=? WHERE ${this.owner}=? AND stage=?`)
           .run(output, hash(output), stamp(), jobId, stage);
         heartbeat(); return value;
       } catch (error) {
         const classification = signal.aborted ? classifyJobError(signal.reason) : classifyJobError(error);
         const diagnostic = this.sanitize({ code: (error as {code?: string})?.code ?? 'INTERNAL', message: (error as Error)?.message ?? 'Stage failed', classification });
-        db.prepare("UPDATE job_checkpoints SET state='failed',error_json=?,updated_at=? WHERE job_id=? AND stage=?").run(JSON.stringify(diagnostic), stamp(), jobId, stage);
+        db.prepare(`UPDATE ${this.table} SET state='failed',error_json=?,updated_at=? WHERE ${this.owner}=? AND stage=?`).run(JSON.stringify(diagnostic), stamp(), jobId, stage);
         if (signal.aborted || classification !== 'transient' || attempt === limit) throw error;
         await delay(pause * attempt, undefined, { signal });
       }
