@@ -113,3 +113,19 @@ test('flat scenes are planned locally and never sent; identical scenes are reuse
   assert.equal(t.studio.directionWriter.start(t.dir.id, { sceneIds: ['B'], overwrite: true }).requests, 1, 'a different reasoning level is a different answer');
   await t.studio.jobs.idle();
 });
+
+test('the script and storyboard stages honor budgets and carry the reasoning level too', async () => {
+  const seen: { reasoning?: string; calls: number } = { calls: 0 };
+  const t = setup({ aiBudgets: { script: { max_calls: 1 } }, aiReasoning: { script: 'low' } }, seen);
+  const research = t.engine.list(t.p, { kind: 'research' })[0];
+  t.engine.saveVersion(research.id, { topic: 'Octopus hearts', angle: 'three hearts', sources: [], checklist: [] }, { actor: 'system' });
+  t.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id = ?").run(research.id);
+  const script = t.engine.list(t.p, { kind: 'script_base' })[0];
+  // the fake provider answers with a plan, not a script, so the store step may reject it; the call and its ledger row are what matter here
+  await t.studio.writer.generate(script.id, { seconds: 30 }).catch(() => undefined);
+  assert.equal(seen.calls, 1);
+  assert.equal(seen.reasoning, 'low');
+  assert.equal((t.engine.db.prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE stage = 'script'").get() as { n: number }).n, 1);
+  await assert.rejects(() => t.studio.writer.generate(script.id, { seconds: 30 }), (e: { code?: string }) => e.code === 'BUDGET_EXCEEDED');
+  assert.equal(seen.calls, 1, 'the second request never reached the provider');
+});

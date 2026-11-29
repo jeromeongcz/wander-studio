@@ -1,4 +1,5 @@
 import type { TextLLMProvider } from '../providers/llm/types.ts';
+import { requireBudget } from '../ai-budget.ts';
 import { professionalIllustrationGuidance } from '../animation/generate.ts';
 // Storyboard sketch frames: Claude (with no tools) draws one vector illustration per scene. The vector file is untrusted
 // model output, so it is checked against an allow-list before it is turned into a PNG and recorded as an asset.
@@ -217,7 +218,7 @@ export class SketchArtist {
 
   async run(ctx: JobCtx) {
     const { storyboardId, sceneIds, reopen, captionSpace } = ctx.params as { storyboardId: string; sceneIds: string[]; reopen?: boolean; captionSpace?: boolean };
-    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'storyboard');
+    const { provider: active, model, reasoning } = this.s.resolvePinnedAI(ctx.params.ai, 'storyboard');
     ctx.progress(0, 'Checking local SVG-to-PNG support before drawing.');
     await verifySketchRenderer(this.s.config.root, ffmpegBinary(this.s.config.ffprobePath), ctx.signal);
     const st = await active.healthCheck();
@@ -335,7 +336,7 @@ export class SketchArtist {
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
     let call = 0;
-    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => this.s.meter(active, { stage: 'storyboard', project_id: projectId, job_id: ctx.job.id, model }).generateText({ prompt: instructions, model, signal: o.signal }));
+    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => { requireBudget(this.s.engine, 'storyboard', projectId, this.s.config.aiBudgets?.storyboard); return this.s.meter(active, { stage: 'storyboard', project_id: projectId, job_id: ctx.job.id, model, reasoning: this.s.config.aiReasoning?.storyboard }).generateText({ prompt: instructions, model, reasoning: this.s.config.aiReasoning?.storyboard, signal: o.signal }); });
     let svg: string;
     try {
       svg = checkSvg(await generate(prompt), size);

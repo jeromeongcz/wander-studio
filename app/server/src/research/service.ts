@@ -1,4 +1,5 @@
 import { requireJobResources } from '../job-resources.ts';
+import { requireBudget } from '../ai-budget.ts';
 import type { Studio } from '../services.ts';
 import { EngineError } from '../engine.ts';
 import { ulid } from '../../../shared/src/index.ts';
@@ -204,7 +205,7 @@ export class ResearchService {
     const b = this.batch(batchId);
     try {
     this.db.prepare("UPDATE topic_batches SET state = 'running', finished_at=NULL WHERE id = ?").run(batchId);
-    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
+    const { provider: active, model, reasoning } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
     if (b.project_id === null) {
       await requireJobResources(this.s.config.root, this.s.config.jobResources);
       ctx.signal.throwIfAborted();
@@ -231,7 +232,7 @@ export class ResearchService {
         ctx.log(`Asking ${active.name} for ${want} topic(s)`);
         const avoid = [...existing, ...found.map((t) => t.title)];
         const prompt = buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid });
-        const request = () => this.s.meter(active, { stage: 'research', project_id: (b as { project_id?: string | null }).project_id ?? null, model }).generateText({ prompt, tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
+        const request = () => { const pid = (b as { project_id?: string | null }).project_id ?? null; if (pid) requireBudget(this.s.engine, 'research', pid, this.s.config.aiBudgets?.research); return this.s.meter(active, { stage: 'research', project_id: pid, model, reasoning }).generateText({ prompt, tools: 'WebSearch,WebFetch', model, reasoning, signal: ctx.signal }); };
         const text = ctx.checkpoint ? await ctx.checkpoint(`research:response:${i}`, { provider: active.id, model: model ?? null, prompt }, request) : await request();
         try {
           const v = validateTopics(parseModelJson(text), { max: want, avoid });

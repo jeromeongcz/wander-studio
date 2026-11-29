@@ -252,7 +252,7 @@ export function SettingsPage() {
     } catch { /* ignore */ }
   };
 
-  const [limitStage, setLimitStage] = useState<'direction' | 'motion'>('direction');
+  const [limitStage, setLimitStage] = useState<'research' | 'script' | 'storyboard' | 'direction' | 'motion'>('direction');
   const [allLimits, setAllLimits] = useState<any>({ aiBudgets: {}, aiReasoning: {} });
   const dirLimits = { reasoning: allLimits.aiReasoning?.[limitStage] ?? '', calls: String(allLimits.aiBudgets?.[limitStage]?.max_calls ?? ''), seconds: String(allLimits.aiBudgets?.[limitStage]?.max_seconds ?? '') };
   const [draftLimits, setDraftLimits] = useState<{ reasoning?: string; calls?: string; seconds?: string }>({});
@@ -833,8 +833,8 @@ export function SettingsPage() {
                 <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
                   <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
                     <strong style={{ fontSize: 15 }}>AI limits</strong>
-                    <select aria-label="Limits for" value={limitStage} onChange={(e) => { setLimitStage(e.target.value as 'direction' | 'motion'); setDraftLimits({}); }}><option value="direction">Animation Direction</option><option value="motion">Motion correction</option></select>
-                    <span className="muted small">Per project. Drafting stops with a message when a limit is reached; it never switches provider.</span>
+                    <select aria-label="Limits for" value={limitStage} onChange={(e) => { setLimitStage(e.target.value as typeof limitStage); setDraftLimits({}); }}><option value="research">Research</option><option value="script">Script</option><option value="storyboard">Storyboard and artwork</option><option value="direction">Animation Direction</option><option value="motion">Motion correction</option></select>
+                    <span className="muted small">Per project and stage. The work stops with a message when a limit is reached; it never switches provider.</span>
                   </div>
                   <div className="form">
                     <Field label="Reasoning effort" hint="Sent only to providers that support it (Claude Code does). Blank uses the provider default.">

@@ -1,4 +1,5 @@
 import { animationPlanPrompt, readSceneAnimation } from '../animation/direction.ts';
+import { requireBudget } from '../ai-budget.ts';
 import type { AnimatedGenerationSettings } from '../animation/generate.ts';
 // Writes the base script from the approved research: narration plus a detailed visual brief for every beat.
 // The result is a draft saved by actor 'ai'; only the person can submit and approve it.
@@ -212,7 +213,10 @@ export class ScriptWriter {
     try {
       const active = this.s.llm.active();
       if (!active) throw new EngineError('PROVIDER_ERROR', 'No AI provider selected. Choose one in Settings → AI Provider before writing a script.');
-      const answer = await this.s.meter(active, { stage: 'script', project_id: this.s.engine.get(scriptId).project_id, model: this.s.modelForStage('script') }).generateText({ prompt: buildScriptPrompt(b), model: this.s.modelForStage('script') });
+      const projectId = this.s.engine.get(scriptId).project_id;
+      requireBudget(this.s.engine, 'script', projectId, this.s.config.aiBudgets?.script);
+      const reasoning = this.s.config.aiReasoning?.script;
+      const answer = await this.s.meter(active, { stage: 'script', project_id: projectId, model: this.s.modelForStage('script'), reasoning }).generateText({ prompt: buildScriptPrompt(b), model: this.s.modelForStage('script'), reasoning });
       return this.store(scriptId, b, answer, o.reopen);
     } finally {
       this.writing.delete(scriptId);
