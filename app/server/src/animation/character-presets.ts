@@ -36,13 +36,15 @@ export function blinkTimes(duration: number, interval: number, blinkSeconds: num
   return times;
 }
 
-type Track = { target: string; property: 'translate' | 'rotate' | 'scale'; pivot?: Point; keys: { time: number; value: number | Point; ease?: string }[] };
+type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'visibility'; pivot?: Point; keys: { time: number; value: number | Point | string; ease?: string }[] };
 
 /**
  * spec = {
  *   breathing?: { target, pivot, amount?, period? }      // the chest/torso group rises and settles
  *   blink?:     { target, pivot, interval?, seconds?, seed? } // the eyes group closes briefly at seeded moments
  *   eyes?:      { target, max?, look: [{ time, x, y }] }  // the pupils glance toward points, clamped to `max` pixels
+ *   gestures?:  [{ target, property?, pivot?, start, end, value, in?, out?, wave? }]  // a raised arm, a nod; overlaps blend smoothly
+ *   expressions?: { groups: { name: groupId }, cues: [{ time, expression }] }       // which face group shows when
  * }
  */
 export function compileCharacter(value: unknown, duration: number): Track[] {
@@ -95,5 +97,106 @@ export function compileCharacter(value: unknown, duration: number): Track[] {
     if (keys.at(-1)!.time < duration) keys.push({ time: duration, value: keys.at(-1)!.value });
     out.push({ target: text(e.target, 'Eye target'), property: 'translate', keys });
   }
+  out.push(...compileGestures(spec.gestures, duration));
+  out.push(...compileExpressions(spec.expressions, duration));
   return out;
+}
+
+const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
+type Gesture = { start: number; end: number; ramp: [number, number]; value: number | Point; wave?: { count: number; amount: number } };
+
+/** Where a gesture is at time t, and how strongly it is applied (0 outside it, easing in and out). */
+function gestureAt(g: Gesture, t: number): { weight: number; shape: number[] } {
+  if (t <= g.start || t >= g.end) return { weight: 0, shape: Array.isArray(g.value) ? [0, 0] : [0] };
+  const weight = smooth((t - g.start) / g.ramp[0]) * smooth((g.end - t) / g.ramp[1]);
+  const progress = (t - g.start) / (g.end - g.start);
+  const wobble = g.wave ? g.wave.amount * Math.sin(2 * Math.PI * g.wave.count * progress) : 0;
+  const v = Array.isArray(g.value) ? g.value : [g.value];
+  return { weight, shape: v.map((x, i) => (x + (i === 0 ? wobble : 0)) * weight) };
+}
+
+/**
+ * Gestures are timed pose changes (raise an arm, nod, wave). Each eases in and out; where two gestures on the same part
+ * overlap they blend by weight instead of jumping, so one action flows into the next. Sampled into ordinary keys.
+ */
+function compileGestures(value: unknown, duration: number): Track[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length < 1 || value.length > 24) bad('Use 1–24 gestures.');
+  const groups = new Map<string, { target: string; property: 'rotate' | 'translate'; pivot?: Point; gestures: Gesture[] }>();
+  for (const raw of value as unknown[]) {
+    const g = record(raw, 'A gesture');
+    const target = text(g.target, 'Gesture target');
+    const property = g.property === undefined ? 'rotate' : g.property === 'rotate' || g.property === 'translate' ? g.property : bad('A gesture turns (rotate) or moves (translate) a part.');
+    const start = num(g.start, 0, duration, 'gesture start');
+    const end = num(g.end, 0, duration, 'gesture end');
+    if (end <= start) bad('A gesture must end after it starts.');
+    const inn = num(g.in ?? 0.25, 0.05, 2, 'gesture ease-in');
+    const out = num(g.out ?? 0.25, 0.05, 2, 'gesture ease-out');
+    if (inn + out > end - start + 1e-9) bad('A gesture needs room for its ease-in and ease-out. Lengthen it or shorten the eases.');
+    const amount = property === 'rotate' ? num(g.value, -180, 180, 'gesture angle') : pair(g.value, 'gesture move');
+    const gesture: Gesture = { start, end, ramp: [inn, out], value: amount };
+    if (g.wave !== undefined) {
+      if (property !== 'rotate') bad('Only a turning gesture can wave.');
+      const w = record(g.wave, 'A wave');
+      gesture.wave = { count: Math.floor(num(w.count, 1, 8, 'wave count')), amount: num(w.amount, 0, 90, 'wave size') };
+    }
+    const pivot = property === 'rotate' ? pair(g.pivot, 'gesture pivot') : undefined;
+    const key = `${target}|${property}`;
+    const entry = groups.get(key) ?? { target, property, pivot, gestures: [] };
+    if (property === 'rotate' && entry.pivot && (entry.pivot[0] !== pivot![0] || entry.pivot[1] !== pivot![1])) bad(`Gestures on ${target} must share one pivot.`);
+    entry.gestures.push(gesture);
+    groups.set(key, entry);
+  }
+  return [...groups.values()].map(({ target, property, pivot, gestures }): Track => {
+    if (gestures.length > 12) bad(`Use at most 12 gestures on ${target}.`);
+    const times = new Set<number>([0, duration]);
+    for (const g of gestures) {
+      for (const t of [g.start, g.end, g.start + g.ramp[0], g.end - g.ramp[1]]) times.add(round(t));
+      for (const f of [0.25, 0.5, 0.75]) { times.add(round(g.start + g.ramp[0] * f)); times.add(round(g.end - g.ramp[1] * f)); }
+      if (g.wave) for (let i = 1; i < g.wave.count * 8; i++) times.add(round(g.start + ((g.end - g.start) * i) / (g.wave.count * 8)));
+    }
+    for (let i = 0; i < gestures.length; i++) for (let j = i + 1; j < gestures.length; j++) {
+      const lo = Math.max(gestures[i].start, gestures[j].start), hi = Math.min(gestures[i].end, gestures[j].end);
+      if (hi > lo) for (let k = 1; k < 8; k++) times.add(round(lo + ((hi - lo) * k) / 8));
+    }
+    const sorted = [...times].filter((t) => t >= 0 && t <= duration).sort((a, b) => a - b);
+    if (sorted.length > 78) bad(`The gestures on ${target} need too many keys. Use fewer waves or shorter gestures.`);
+    const keys = sorted.map((t) => {
+      const parts = gestures.map((g) => gestureAt(g, t));
+      const total = parts.reduce((n, p) => n + p.weight, 0);
+      const norm = total > 1 ? total : 1; // overlapping gestures blend by weight; a lone gesture is applied as is
+      const dims = parts[0].shape.length;
+      const v = Array.from({ length: dims }, (_, d) => round(parts.reduce((n, p) => n + p.shape[d], 0) / norm));
+      return { time: t, value: (dims === 1 ? v[0] : [v[0], v[1]]) as number | Point, ease: 'linear' };
+    });
+    return { target, property, ...(pivot ? { pivot } : {}), keys };
+  });
+}
+
+/** Facial expressions: exactly one face group is shown at a time; a cue switches which. Switches are instant and exact. */
+function compileExpressions(value: unknown, duration: number): Track[] {
+  if (value === undefined) return [];
+  const spec = record(value, 'Expressions');
+  const groups = record(spec.groups, 'Expression groups');
+  const names = Object.keys(groups);
+  if (names.length < 2 || names.length > 12) bad('Use 2–12 expressions.');
+  if (!Array.isArray(spec.cues) || spec.cues.length < 1 || spec.cues.length > 40) bad('Give 1–40 expression cues.');
+  const cues: { time: number; expression: string }[] = [];
+  let last = -1;
+  for (const raw of spec.cues as unknown[]) {
+    const c = record(raw, 'An expression cue');
+    const time = num(c.time, 0, duration, 'cue time');
+    if (time <= last) bad('Expression cues must be in increasing time order.');
+    last = time;
+    if (typeof c.expression !== 'string' || !names.includes(c.expression)) bad('A cue names an expression that has no group.');
+    cues.push({ time: round(time), expression: c.expression as string });
+  }
+  if (cues[0].time > 0) cues.unshift({ time: 0, expression: names.includes('neutral') ? 'neutral' : cues[0].expression });
+  return names.map((name): Track => ({
+    target: text(groups[name], `The ${name} group`), property: 'visibility',
+    keys: [
+      ...cues.map((c) => ({ time: c.time, value: c.expression === name ? 'visible' : 'hidden', ease: 'step' })),
+      ...(cues.at(-1)!.time < duration ? [{ time: duration, value: cues.at(-1)!.expression === name ? 'visible' : 'hidden', ease: 'step' }] : []),
+    ],
+  }));
 }

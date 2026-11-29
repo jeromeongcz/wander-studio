@@ -93,3 +93,69 @@ test('local presets: breathing and blinking take their pivot from the rig joint 
   assert.throws(() => addMotionPreset(art, undefined, rig, 1, 'breathing', ['torso']), /breath/);
   assert.throws(() => addMotionPreset(art, undefined, rig, duration, 'wobble', ['torso']), /Choose a local motion preset/);
 });
+
+const arm = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300">
+  <g id="body"><g id="arm"><path d="M100 100L140 100L140 120L100 120Z" fill="#456"/></g>
+  <g id="head"><g id="faceNeutral"><path d="M80 40h40v30h-40z" fill="#cba"/></g><g id="faceHappy"><path d="M80 40h40v30h-40z" fill="#fc8"/></g><g id="faceSurprised"><path d="M80 40h40v30h-40z" fill="#8cf"/></g></g></g></svg>`;
+const drawing = parseArtwork(arm);
+const rotation = (t: number, motion: ReturnType<typeof readMotion>, id = 'arm') => Number(/rotate\(([-\d.]+)/.exec(parseArtwork(drawFrame(drawing, motion, t, 200, 300)).ids.get(id)?.attr.transform ?? '')?.[1] ?? 0);
+
+test('a gesture eases in, holds its pose, eases out and is exactly at rest outside it', () => {
+  const m = readMotion({ duration: 6, character: { gestures: [{ target: 'arm', pivot: [100, 110], start: 1, end: 4, value: -70, in: 0.5, out: 0.5 }] } }, drawing);
+  assert.equal(rotation(0.5, m), 0);
+  assert.equal(rotation(5, m), 0);
+  assert.ok(Math.abs(rotation(2.5, m) - -70) < 0.01, `held at the pose: ${rotation(2.5, m)}`);
+  const mid = rotation(1.25, m);
+  assert.ok(mid < -5 && mid > -65, `part-way while easing in: ${mid}`);
+  let prev = rotation(0.9, m);
+  for (let t = 0.9; t <= 4.2; t += 1 / 30) { const v = rotation(t, m); assert.ok(Math.abs(v - prev) < 9, `no jump at ${t.toFixed(2)}s`); prev = v; }
+});
+
+test('overlapping gestures on one part blend instead of jumping and never exceed their own poses', () => {
+  const m = readMotion({ duration: 6, character: { gestures: [
+    { target: 'arm', pivot: [100, 110], start: 0.5, end: 3, value: -60, in: 0.4, out: 1 },
+    { target: 'arm', pivot: [100, 110], start: 2, end: 5, value: 40, in: 1, out: 0.4 },
+  ] } }, drawing);
+  assert.equal(m.tracks.filter((t) => t.target === 'arm').length, 1, 'one combined track per part');
+  let prev = rotation(0.4, m), minV = 0, maxV = 0;
+  for (let t = 0.4; t <= 5.2; t += 1 / 30) { const v = rotation(t, m); minV = Math.min(minV, v); maxV = Math.max(maxV, v); assert.ok(Math.abs(v - prev) < 8, `smooth at ${t.toFixed(2)}s: ${prev} -> ${v}`); prev = v; }
+  assert.ok(minV >= -60.5 && maxV <= 40.5, `within both poses: ${minV}..${maxV}`);
+  assert.ok(rotation(2.6, m) > -60 && rotation(2.6, m) < 40, 'between the two poses while they overlap');
+  assert.ok(Math.abs(rotation(4, m) - 40) < 1.5, 'then settles into the second gesture');
+});
+
+test('a wave oscillates the requested number of times, and gestures can move a part', () => {
+  const m = readMotion({ duration: 6, character: { gestures: [{ target: 'arm', pivot: [100, 110], start: 1, end: 5, value: -50, wave: { count: 3, amount: 15 }, in: 0.4, out: 0.4 }] } }, drawing);
+  let crossings = 0, prevSlope = 0, last = rotation(1.5, m);
+  for (let t = 1.5 + 1 / 60; t <= 4.5; t += 1 / 60) { const v = rotation(t, m), slope = Math.sign(v - last); if (slope && prevSlope && slope !== prevSlope) crossings++; if (slope) prevSlope = slope; last = v; }
+  assert.ok(crossings >= 4 && crossings <= 7, `about 3 waves (turning points ${crossings})`);
+  const moved = readMotion({ duration: 6, character: { gestures: [{ target: 'head', property: 'translate', start: 1, end: 3, value: [0, 6], in: 0.3, out: 0.3 }] } }, drawing);
+  const y = Number(/translate\(([-\d.]+) ([-\d.]+)\)/.exec(parseArtwork(drawFrame(drawing, moved, 2, 200, 300)).ids.get('head')?.attr.transform ?? '')?.[2]);
+  assert.ok(Math.abs(y - 6) < 0.01);
+});
+
+test('expressions show exactly one face at a time and switch exactly at their cues', () => {
+  const m = readMotion({ duration: 6, character: { expressions: { groups: { neutral: 'faceNeutral', happy: 'faceHappy', surprised: 'faceSurprised' }, cues: [{ time: 2, expression: 'happy' }, { time: 4, expression: 'surprised' }] } } }, drawing);
+  const visible = (t: number) => ['faceNeutral', 'faceHappy', 'faceSurprised'].filter((id) => parseArtwork(drawFrame(drawing, m, t, 200, 300)).ids.get(id)?.attr.display !== 'none');
+  assert.deepEqual(visible(0.5), ['faceNeutral'], 'starts neutral');
+  assert.deepEqual(visible(1.99), ['faceNeutral']);
+  assert.deepEqual(visible(2.01), ['faceHappy']);
+  assert.deepEqual(visible(5), ['faceSurprised']);
+});
+
+test('gesture and expression specs are validated', () => {
+  const refuses = (character: unknown, re: RegExp) => assert.throws(() => readMotion({ duration: 6, character }, drawing), re);
+  const g = (over: Record<string, unknown>) => ({ gestures: [{ target: 'arm', pivot: [100, 110], start: 1, end: 3, value: 30, ...over }] });
+  refuses(g({ end: 0.5 }), /end after it starts/);
+  refuses(g({ value: 400 }), /gesture angle/);
+  refuses(g({ in: 1.5, out: 1.5 }), /room for its ease/);
+  refuses(g({ pivot: undefined }), /pivot/);
+  refuses(g({ property: 'scale' }), /turns \(rotate\) or moves/);
+  refuses(g({ property: 'translate', value: [1, 1], wave: { count: 2, amount: 5 } }), /Only a turning gesture/);
+  refuses(g({ wave: { count: 20, amount: 5 } }), /wave count/);
+  refuses({ gestures: [] }, /1–24/);
+  refuses({ gestures: [{ target: 'arm', pivot: [1, 1], start: 0, end: 3, value: 10 }, { target: 'arm', pivot: [2, 2], start: 1, end: 2, value: 5 }] }, /share one pivot/);
+  refuses({ expressions: { groups: { a: 'faceHappy' }, cues: [{ time: 0, expression: 'a' }] } }, /2–12/);
+  refuses({ expressions: { groups: { a: 'faceHappy', b: 'faceNeutral' }, cues: [{ time: 1, expression: 'c' }] } }, /no group/);
+  refuses({ expressions: { groups: { a: 'faceHappy', b: 'faceNeutral' }, cues: [{ time: 2, expression: 'a' }, { time: 1, expression: 'b' }] } }, /increasing/);
+});
