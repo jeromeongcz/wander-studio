@@ -10,6 +10,8 @@ interface Mix {
   music?: { clip_id: string; start?: number; gain_db?: number; fade_in?: number; fade_out?: number; loop?: boolean }[];
   sfx?: { clip_id: string; at: number; gain_db?: number }[];
   ducking?: { enabled: boolean; amount?: number; release_ms?: number };
+  ambience?: { clip_id: string; gain_db?: number; fade_in?: number; fade_out?: number }[];
+  loudness?: { enabled: boolean; target_lufs?: number };
 }
 type Fix = { kind: 'stage'; stage: string; label: string } | { kind: 'mix'; label: string; mix: Mix };
 interface Finding { id: string; severity: 'error' | 'warn' | 'info'; track: string; scene_id?: string; at: number; message: string; fix?: Fix }
@@ -98,6 +100,9 @@ export function TrackEditor({ comp, lang, timeline, time, onTime, captions, onCa
         {row('Music',
           <label className="small"><input type="checkbox" checked={!!mix.ducking?.enabled} onChange={(e) => applyMix({ ...mix, ducking: { ...mix.ducking, enabled: e.target.checked } }, e.target.checked ? 'Turned on ducking' : 'Turned off ducking')} /> Duck under narration</label>,
           (mix.music ?? []).map((m, i) => block(m.start ?? 0, total - (m.start ?? 0), `Music ${i + 1} · ${m.gain_db ?? 0} dB`, i)))}
+        {row('Ambience', <span className="muted small">{(mix.ambience ?? []).length} loop{(mix.ambience ?? []).length === 1 ? '' : 's'}</span>,
+          (mix.ambience ?? []).map((a, i) => block(0, total, `Ambience ${i + 1} · ${a.gain_db ?? -24} dB`, i)))}
+        {row('Master loudness', <label className="small"><input type="checkbox" checked={!!mix.loudness?.enabled} onChange={(e) => applyMix({ ...mix, loudness: { enabled: e.target.checked, target_lufs: mix.loudness?.target_lufs ?? -16 } }, e.target.checked ? 'Turned on loudness normalization' : 'Turned off loudness normalization')} /> Normalize{mix.loudness?.enabled ? ` to ${mix.loudness.target_lufs ?? -16} LUFS` : ''}</label>, null)}
         {row('Sound effects', <span className="muted small">{(mix.sfx ?? []).length} placed</span>,
           (mix.sfx ?? []).map((x, i) => <button key={i} type="button" className="te-marker" style={{ left: pct(x.at, total) }} title={`Sound effect at ${fmtSec(x.at)}. Click to remove.`} aria-label={`Remove sound effect ${i + 1} at ${fmtSec(x.at)}`}
             onClick={(e) => { e.stopPropagation(); applyMix({ ...mix, sfx: (mix.sfx ?? []).filter((_, k) => k !== i) }, 'Removed a sound effect'); }} />))}

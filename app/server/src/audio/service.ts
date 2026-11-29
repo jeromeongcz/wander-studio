@@ -231,11 +231,12 @@ export class AudioService {
         seen.add(s);
       }
     }
-    for (const m of [...(content.mix?.music ?? []), ...(content.mix?.sfx ?? [])]) {
+    for (const m of [...(content.mix?.music ?? []), ...(content.mix?.ambience ?? []), ...(content.mix?.sfx ?? [])]) {
       const clip = this.engine.db.prepare('SELECT project_id, kind FROM audio_clips WHERE id = ?').get(m.clip_id) as { project_id: string; kind: string } | undefined;
       if (!clip || clip.project_id !== a.project_id) throw bad(`Mix clip ${m.clip_id} does not exist in this project`);
     }
     for (const m of content.mix?.music ?? []) if (this.get(m.clip_id).kind !== 'music') throw bad(`Clip ${m.clip_id} is not music`);
+    for (const m of content.mix?.ambience ?? []) if (this.get(m.clip_id).kind !== 'music') throw bad(`Clip ${m.clip_id} is not an audio bed (import it as music)`);
     for (const m of content.mix?.sfx ?? []) if (this.get(m.clip_id).kind !== 'sfx') throw bad(`Clip ${m.clip_id} is not an sfx clip`);
   }
 

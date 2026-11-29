@@ -54,6 +54,8 @@ export function inspectTimeline(t: Timeline): Finding[] {
   const stray = (mix.sfx ?? []).filter((x) => x.at > t.duration || x.at < 0);
   if (stray.length) add({ id: 'sfx-outside', severity: 'error', track: 'sfx', at: Math.min(Math.max(stray[0].at, 0), t.duration), message: `${stray.length} sound effect(s) are placed outside the video.`, fix: { kind: 'mix', label: 'Remove them', mix: { ...mix, sfx: (mix.sfx ?? []).filter((x) => x.at >= 0 && x.at <= t.duration) } } });
 
+  if (t.audio?.chunks?.length && !mix.loudness?.enabled) add({ id: 'loudness-off', severity: 'info', track: 'mix', at: 0, message: 'Loudness is not normalized, so narration and music levels depend on how they were recorded.', fix: { kind: 'mix', label: 'Normalize to -16 LUFS', mix: { ...mix, loudness: { enabled: true, target_lufs: -16 } } } });
+
   const rank = { error: 0, warn: 1, info: 2 } as const;
   return out.sort((a, b) => rank[a.severity] - rank[b.severity] || a.at - b.at);
 }

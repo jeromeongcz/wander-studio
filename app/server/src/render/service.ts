@@ -266,6 +266,7 @@ export class RenderService {
         narration_total: layout.total,
         mix: narration.mix ?? {},
         music: (narration.mix?.music ?? []).map((m) => clipRel(m.clip_id)),
+        ambience: (narration.mix?.ambience ?? []).map((m) => clipRel(m.clip_id)),
         sfx: (narration.mix?.sfx ?? []).map((m) => clipRel(m.clip_id)),
       },
       captionWords: track?.words ?? [],
@@ -391,6 +392,7 @@ export class RenderService {
     const graph = buildMixGraph({
       narration: tl.audio.chunks.map((c) => ({ path: abs(c.rel_path), start: c.start })),
       music: (tl.audio.mix.music ?? []).map((m) => ({ path: byId(tl.audio.music, m.clip_id), spec: m })),
+      ambience: (tl.audio.mix.ambience ?? []).map((m) => ({ path: byId(tl.audio.ambience ?? [], m.clip_id), spec: m })),
       sfx: [...(tl.audio.mix.sfx ?? []).map((m) => ({ path: byId(tl.audio.sfx, m.clip_id), spec: m })), ...fx],
       spec: tl.audio.mix,
       duration: tl.duration,

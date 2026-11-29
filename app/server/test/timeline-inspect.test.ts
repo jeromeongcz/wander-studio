@@ -14,7 +14,11 @@ const tl = (over: Record<string, unknown> = {}) => ({
   overrides: {}, source: {}, ...over,
 }) as never;
 
-test('a clean timeline has no findings', () => assert.deepEqual(inspectTimeline(tl()), []));
+test('a clean timeline has no findings beyond the loudness suggestion', () => {
+  assert.deepEqual(inspectTimeline(tl()).map((f) => f.id), ['loudness-off']);
+  const on = tl({ audio: { chunks: [{ clip_id: 'c', rel_path: 'n.wav', start: 0, duration: 8 }], narration_total: 8, mix: { loudness: { enabled: true } }, music: [], sfx: [] } });
+  assert.deepEqual(inspectTimeline(on), []);
+});
 
 test('scene findings carry the scene, time and the step that fixes them', () => {
   const f = inspectTimeline(tl({ scenes: [scene(0, { asset: null }), scene(1, { duration: 0.5, timing_source: 'estimate' }), scene(2, { duration: 14 })] }));

@@ -5,7 +5,13 @@ export interface MixSpec {
   music?: { clip_id: string; start?: number; gain_db?: number; fade_in?: number; fade_out?: number; loop?: boolean }[];
   sfx?: { clip_id: string; at: number; gain_db?: number }[];
   ducking?: { enabled: boolean; amount?: number; release_ms?: number };
+  /** Ambient beds (room tone, rain, crowd): looped under the whole video, quiet, and never ducked. Uses music-kind clips. */
+  ambience?: { clip_id: string; gain_db?: number; fade_in?: number; fade_out?: number }[];
+  /** Master loudness normalization of the final mix (EBU R128 loudnorm, single pass). Off unless enabled. */
+  loudness?: { enabled: boolean; target_lufs?: number };
 }
+
+export const LOUDNESS = { defaultTarget: -16, min: -30, max: -9, truePeak: -1.5 } as const;
 
 export interface MixInput {
   path: string;
@@ -33,6 +39,17 @@ export function validateMixShape(m: unknown): MixSpec {
     if (!isObj(x) || typeof x.clip_id !== 'string' || typeof x.at !== 'number') throw bad(`sfx[${i}] needs clip_id and at`);
     num(`sfx[${i}].gain_db`, x.gain_db, -60, 12);
   }
+  for (const [i, x] of ((m.ambience as unknown[]) ?? []).entries()) {
+    if (!isObj(x) || typeof x.clip_id !== 'string') throw bad(`ambience[${i}] needs clip_id`);
+    num(`ambience[${i}].gain_db`, x.gain_db, -60, 0);
+    num(`ambience[${i}].fade_in`, x.fade_in, 0, 30);
+    num(`ambience[${i}].fade_out`, x.fade_out, 0, 30);
+  }
+  if (m.loudness !== undefined) {
+    const l = m.loudness;
+    if (!isObj(l) || typeof l.enabled !== 'boolean') throw bad('loudness needs enabled');
+    num('loudness.target_lufs', l.target_lufs, LOUDNESS.min, LOUDNESS.max);
+  }
   if (m.ducking !== undefined) {
     const d = m.ducking;
     if (!isObj(d) || typeof d.enabled !== 'boolean') throw bad('ducking needs enabled');
@@ -52,10 +69,12 @@ export function buildMixGraph(args: {
   narration: { path: string; start: number }[];
   music: { path: string; spec: NonNullable<MixSpec['music']>[number] }[];
   sfx: { path: string; spec: NonNullable<MixSpec['sfx']>[number] }[];
+  ambience?: { path: string; spec: NonNullable<MixSpec['ambience']>[number] }[];
   spec: MixSpec;
   duration: number;
 }): { inputs: string[]; filter: string; out: string } {
   const { narration, music, sfx, spec, duration } = args;
+  const ambience = args.ambience ?? [];
   const inputs: string[] = [];
   const parts: string[] = [];
   const dur = duration.toFixed(3);
@@ -100,12 +119,25 @@ export function buildMixGraph(args: {
       bed.push('[ducked]');
     } else bed.push('[musicbed]');
   }
+  ambience.forEach((a, i) => {
+    inputs.push(a.path);
+    const s = a.spec;
+    // a bed always loops to fill the video, fades at its ends, and sits quietly under everything
+    const chain = [fmt, 'aloop=loop=-1:size=2147483647', `atrim=0:${duration.toFixed(3)}`, 'asetpts=PTS-STARTPTS'];
+    if (s.fade_in) chain.push(`afade=t=in:st=0:d=${s.fade_in}`);
+    if (s.fade_out) chain.push(`afade=t=out:st=${Math.max(0, duration - s.fade_out).toFixed(3)}:d=${s.fade_out}`);
+    chain.push(`volume=${s.gain_db ?? -24}dB`);
+    parts.push(`[${inputs.length - 1}:a]${chain.join(',')}[a${i}]`);
+    bed.push(`[a${i}]`);
+  });
   sfx.forEach((x, i) => {
     inputs.push(x.path);
     const ms = Math.round(x.spec.at * 1000);
     parts.push(`[${inputs.length - 1}:a]${fmt},volume=${x.spec.gain_db ?? -6}dB,adelay=${ms}|${ms}[s${i}]`);
     bed.push(`[s${i}]`);
   });
-  parts.push(`${bed.join('')}amix=inputs=${bed.length}:normalize=0:duration=longest,apad=whole_dur=${dur},atrim=0:${dur},alimiter=limit=0.95[aout]`);
+  // loudnorm works at a high internal rate, so return to 44.1 kHz afterwards; the limiter stays as the last safety
+  const loudnorm = spec.loudness?.enabled ? `,loudnorm=I=${spec.loudness.target_lufs ?? LOUDNESS.defaultTarget}:TP=${LOUDNESS.truePeak}:LRA=11,aresample=44100` : '';
+  parts.push(`${bed.join('')}amix=inputs=${bed.length}:normalize=0:duration=longest,apad=whole_dur=${dur},atrim=0:${dur}${loudnorm},alimiter=limit=0.95[aout]`);
   return { inputs, filter: parts.join(';'), out: '[aout]' };
 }

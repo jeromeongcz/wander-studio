@@ -46,7 +46,7 @@ export interface Timeline {
   duration: number;
   scenes: TimelineScene[];
   captions: { enabled: boolean; style: CaptionStyle; words: CaptionWord[]; placement: PlacementOverride[]; mode?: 'word' };
-  audio: { chunks: { clip_id: string; rel_path: string; start: number; duration: number }[]; narration_total: number; mix: MixSpec; music: { clip_id: string; rel_path: string }[]; sfx: { clip_id: string; rel_path: string }[] };
+  audio: { chunks: { clip_id: string; rel_path: string; start: number; duration: number }[]; narration_total: number; mix: MixSpec; music: { clip_id: string; rel_path: string }[]; ambience?: { clip_id: string; rel_path: string }[]; sfx: { clip_id: string; rel_path: string }[] };
   overrides: Record<string, DirectionOverride & { crop?: Rect; caption_y_pct?: number }>;
   overrides_all?: DirectionOverride; // camera and transition for the whole video
   source: Record<string, string | null | Record<string, string | null>>;
