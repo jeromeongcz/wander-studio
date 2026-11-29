@@ -200,10 +200,10 @@ export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig
  * Add procedural character and environment motion (breathing, blinking, sway, water, clouds, fog, fire, falling patterns...)
  * to a saved clip. The specs compile to ordinary tracks next to the clip's own; the whole is validated like any motion.
  */
-export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, specs: { character?: unknown; environment?: unknown }): Motion {
-  if (specs.character === undefined && specs.environment === undefined) return bad('Choose what to add.');
+export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, specs: { character?: unknown; environment?: unknown; camera?: unknown }): Motion {
+  if (specs.character === undefined && specs.environment === undefined && specs.camera === undefined) return bad('Choose what to add.');
   const base = input ?? { duration, tracks: [] };
-  const animation = readMotion({ duration: base.duration, tracks: base.tracks, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}) }, drawing);
+  const animation = readMotion({ duration: base.duration, tracks: base.tracks, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}), ...(specs.camera !== undefined ? { camera: specs.camera } : {}) }, drawing);
   if (animation.tracks.length === base.tracks.length) return bad('That added no motion.');
   readRig(rig, drawing, animation);
   return animation;

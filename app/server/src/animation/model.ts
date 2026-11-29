@@ -1,5 +1,6 @@
 import { compileCharacter } from './character-presets.ts';
 import { compileEnvironment } from './environment-presets.ts';
+import { compileCamera } from './camera-presets.ts';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { SaxesParser } from 'saxes';
@@ -215,7 +216,7 @@ function compileCycles(value:unknown,duration:number):unknown[] {
 export function readMotion(input:unknown,d:Drawing):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
-  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration)];
+  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d)];
   const walk=bakeWalk(o.walk,d,duration);
   for(const entry of authored){
     const t=record(entry);

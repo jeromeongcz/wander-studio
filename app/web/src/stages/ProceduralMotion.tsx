@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Btn, Field } from '../ui';
 
 type Joint = { id: string; target: string; pivot: [number, number] };
-type FieldDef = { key: string; label: string; kind: 'target' | 'pivot' | 'num' | 'target2'; min?: number; max?: number; step?: number; fallback?: number; optional?: boolean };
-interface Kind { id: string; group: 'Character' | 'Environment' | 'Physics' | 'Contact'; label: string; hint: string; fields: FieldDef[] }
+type FieldDef = { key: string; label: string; kind: 'target' | 'pivot' | 'num' | 'target2' | 'choice'; min?: number; max?: number; step?: number; fallback?: number; optional?: boolean; options?: [string, string][] };
+interface Kind { id: string; group: 'Character' | 'Environment' | 'Physics' | 'Contact' | 'Camera'; label: string; hint: string; fields: FieldDef[] }
 
 const T = (label = 'Part (SVG group)'): FieldDef => ({ key: 'target', label, kind: 'target' });
 const P: FieldDef = { key: 'pivot', label: 'Pivot (where it turns)', kind: 'pivot' };
@@ -27,6 +27,11 @@ const KINDS: Kind[] = [
   { id: 'reflection', group: 'Contact', label: 'Reflection in water', hint: 'A mirrored copy of another part’s moving and turning about the waterline. Draw the reflection as its own group.', fields: [T('Reflection group (top level)'), { key: 'source', label: 'Reflected part (already moving)', kind: 'target2' }, { key: 'waterline', label: 'Waterline y', kind: 'num', min: -10000, max: 10000, step: 1 }] },
   { id: 'cast_shadow', group: 'Contact', label: 'Cast shadow', hint: 'A shadow group that moves with another part, offset along the light.', fields: [T('Shadow group (top level)'), { key: 'source', label: 'Casting part (already moving)', kind: 'target2' }, N('ox', 'Offset x', -500, 500, 12, 1), N('oy', 'Offset y', -500, 500, 6, 1)] },
   { id: 'vegetation', group: 'Contact', label: 'Vegetation bends as someone passes', hint: 'Turns away from the body while it is near and springs back.', fields: [T('Grass or bush group'), P, { key: 'x', label: 'Where it grows (x)', kind: 'num', min: -10000, max: 10000, step: 1 }, N('radius', 'Reach (px)', 5, 1000, 60, 1), N('degrees', 'Bend (degrees)', 1, 45, 14, 1)] },
+  { id: 'parallax', group: 'Camera', label: 'Depth parallax / camera shot', hint: 'Layers travel by their depth, so a flat drawing reads as deep. Pick top-level groups for the far, middle and near layers; leave unused ones empty.', fields: [
+    { key: 'bg', label: 'Far layer (background)', kind: 'target2', optional: true }, { key: 'mid', label: 'Middle layer', kind: 'target2', optional: true }, { key: 'fg', label: 'Near layer (foreground)', kind: 'target2', optional: true },
+    { key: 'shot', label: 'Shot', kind: 'choice', optional: true, options: [['', 'Custom (set travel below)'], ['establishing', 'Establishing — slow wide drift'], ['push_in', 'Push in'], ['pull_back', 'Pull back'], ['handheld', 'Handheld']] },
+    N('travel', 'Travel (share of the picture)', 0, 0.5, 0.1, 0.01),
+    { key: 'direction', label: 'Direction', kind: 'choice', optional: true, options: [['left_to_right', 'Left to right'], ['right_to_left', 'Right to left'], ['up', 'Up'], ['down', 'Down']] }] },
   { id: 'spring', group: 'Physics', label: 'Follow-through spring', hint: 'A part trails its driver, overshoots and settles (hair, a cape). The driver must already turn.', fields: [T('Trailing part'), { key: 'follow', label: 'Driver (already turning)', kind: 'target2' }, N('stiffness', 'Stiffness', 2, 40, 14, 1), N('damping', 'Damping', 0.05, 1.5, 0.35, 0.05), N('gain', 'Gain', 0, 3, 1)] },
   { id: 'drop', group: 'Physics', label: 'Drop and bounce', hint: 'Falls under gravity, lands, bounces lower each time and rests.', fields: [T('Falling part'), { key: 'from', label: 'Height (px)', kind: 'num', min: 1, max: 4000, step: 1, fallback: 300 }, N('start', 'Starts at (s)', 0, 60, 0), N('restitution', 'Bounciness', 0, 0.9, 0.45, 0.05)] },
   { id: 'attach', group: 'Physics', label: 'Attach to a moving part', hint: 'A held prop repeats its driver’s turning and moving exactly.', fields: [T('Held part'), { key: 'to', label: 'Driver (already moving)', kind: 'target2' }] },
@@ -48,10 +53,20 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds
     const x = Number(values.px), y = Number(values.py);
     return values.px !== undefined && values.py !== undefined && Number.isFinite(x) && Number.isFinite(y) ? [x, y] : undefined;
   };
-  const ready = !!target && k.fields.every((f) => (f.kind === 'pivot' ? !!pivot() : f.kind === 'target2' ? !!values[f.key] : f.optional ? true : f.kind === 'num' ? values[f.key] !== undefined && values[f.key] !== '' || f.fallback !== undefined : !!values[f.key]));
+  const needsTarget = k.fields.some((f) => f.key === 'target');
+  const layerCount = ['bg', 'mid', 'fg'].filter((x) => values[x]).length;
+  const ready = (needsTarget ? !!target : k.id === 'parallax' ? layerCount > 0 : true) && k.fields.every((f) => (f.kind === 'pivot' ? !!pivot() : f.kind === 'target2' ? (f.optional || !!values[f.key]) : f.kind === 'choice' ? true : f.optional ? true : f.kind === 'num' ? values[f.key] !== undefined && values[f.key] !== '' || f.fallback !== undefined : !!values[f.key]));
 
   const build = (): Record<string, unknown> => {
     const num = (f: FieldDef) => (values[f.key] !== undefined && values[f.key] !== '' ? Number(values[f.key]) : f.optional ? undefined : f.fallback);
+    if (k.id === 'parallax') {
+      const layers = ([['bg', 'background'], ['mid', 'middle'], ['fg', 'foreground']] as const).filter(([key]) => values[key]).map(([key, depth]) => ({ target: values[key], depth }));
+      const spec: Record<string, unknown> = { layers };
+      if (values.shot) spec.shot = values.shot;
+      if (values.travel !== undefined && values.travel !== '') spec.travel = Number(values.travel);
+      if (values.direction) spec.direction = values.direction;
+      return { operation: 'procedural', camera: { parallax: spec } };
+    }
     const base: Record<string, unknown> = { target };
     for (const f of k.fields) {
       if (f.kind === 'num') { const v = num(f); if (v !== undefined) base[f.key] = v; }
@@ -74,13 +89,17 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds
       <div className="row gap wrap">
         <Field label="Effect">
           <select value={kind} onChange={(e) => { setKind(e.target.value); setValues({}); }}>
-            {(['Character', 'Environment', 'Physics', 'Contact'] as const).map((g) => <optgroup key={g} label={g}>{KINDS.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>)}
+            {(['Character', 'Environment', 'Physics', 'Contact', 'Camera'] as const).map((g) => <optgroup key={g} label={g}>{KINDS.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>)}
           </select>
         </Field>
-        {k.fields.map((f) => f.kind === 'target' || f.kind === 'target2' ? (
+        {k.fields.map((f) => f.kind === 'choice' ? (
+          <Field key={f.key} label={f.label}>
+            <select value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)}>{(f.options ?? []).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          </Field>
+        ) : f.kind === 'target' || f.kind === 'target2' ? (
           <Field key={f.key} label={f.label}>
             <select value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)}>
-              <option value="">Choose a group…</option>
+              <option value="">{f.optional ? 'None' : 'Choose a group…'}</option>
               {layerIds.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
           </Field>

@@ -284,7 +284,7 @@ export class AnimatedSvgStudio {
         animation = addInteractions(drawing,current,rig,request.interactions).animation;
         break;
       case 'procedural':
-        animation = addProcedural(drawing,current,rig,source.duration,{character:request.character,environment:request.environment});
+        animation = addProcedural(drawing,current,rig,source.duration,{character:request.character,environment:request.environment,camera:request.camera});
         break;
       case 'physics': {
         const result = addPhysics(drawing,current,rig,request.physics);
