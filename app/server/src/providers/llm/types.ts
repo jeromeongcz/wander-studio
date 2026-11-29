@@ -53,6 +53,8 @@ export interface TextLLMProvider extends BaseLLMProvider {
     model?: string;
     temperature?: number;
     maxOutputTokens?: number;
+    /** low | medium | high | xhigh | max; ignored by providers that have no such setting */
+    reasoning?: string;
     onUsage?: (usage: LLMTokenUsage) => void;
     tools?: string;        // Claude-only: comma-separated tool names; '' or omitted = no tools
     signal?: AbortSignal;
@@ -88,6 +90,10 @@ export interface LLMSettings {
   openaiCompatible?: { baseUrl: string; apiKey?: string; model: string };
   openrouter?: { apiKey?: string; model: string; imageModel?: string };
   videoModelsProvider?: string | null;
-  videoModels?: { research?: string; script?: string; storyboard?: string };
+  videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string };
+  /** Per workflow stage: the most AI calls and seconds of AI time one project may use there (AI-01). Absent = no limit. */
+  aiBudgets?: Record<string, { max_calls?: number; max_seconds?: number }>;
+  /** Per workflow stage: how hard the provider should think. Only providers that support it receive it. */
+  aiReasoning?: Record<string, string>;
   selectedModel?: string | null;
 }

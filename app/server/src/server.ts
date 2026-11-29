@@ -62,6 +62,8 @@ const config = {
   openrouter: settings.openrouter ?? undefined,
   selectedLLMModel: settings.selectedModel ?? null,
   videoModels: settings.videoModels ?? undefined,
+  aiBudgets: settings.aiBudgets ?? undefined,
+  aiReasoning: settings.aiReasoning ?? undefined,
   videoModelsProvider: settings.videoModelsProvider === undefined ? settings.activeProvider : settings.videoModelsProvider,
 };
 

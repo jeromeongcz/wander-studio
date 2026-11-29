@@ -3,6 +3,7 @@
 // counts bounded, impossible times removed, any field that still fails validation removed) and only then merged. A draft
 // is a proposal saved as an ordinary unapproved version: nothing is approved, scenes that already have your plan are kept
 // unless you ask to overwrite them, and approved work needs the usual reopen. Only scene text is ever sent.
+import { requireBudget } from '../ai-budget.ts';
 import { EngineError } from '../engine.ts';
 import type { JobCtx } from '../jobs.ts';
 import type { Studio } from '../services.ts';
@@ -171,13 +172,14 @@ export class DirectionWriter {
     if (dir.state === 'approved' && !o.reopen) throw new EngineError('PROTECTED', `${dir.label} is approved; pass reopen to change it (the approved version stays in history)`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'draft_direction' AND state IN ('queued','running')").get(dir.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'A plan is already being drafted. Wait for it or cancel it.');
+    requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction, Math.ceil(ids.length / MAX_BATCH));
     const job = this.s.jobs.enqueue('draft_direction', { projectId: dir.project_id, artifactId: dir.id, params: { ai: this.s.pinAI('direction'), directionId, sceneIds: ids, overwrite: o.overwrite === true, reopen: o.reopen === true } });
     return { job, scenes: ids.length, requests: Math.ceil(ids.length / MAX_BATCH) };
   }
 
   async run(ctx: JobCtx) {
     const p = ctx.params as { directionId: string; sceneIds: string[]; overwrite?: boolean; reopen?: boolean };
-    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'direction');
+    const { provider: active, model, reasoning } = this.s.resolvePinnedAI(ctx.params.ai, 'direction');
     const dir = this.s.engine.get(p.directionId);
     const { scenes, style } = this.storyboard(dir.project_id);
     const project = this.s.engine.getProject(dir.project_id);
@@ -186,13 +188,13 @@ export class DirectionWriter {
     if (!st.ok) throw new EngineError('PROVIDER_ERROR', `${st.detail}. Select a working AI provider in Settings → AI Provider.`);
     const picked = p.sceneIds.map((id) => ({ sc: scenes.find((x) => x.scene_id === id), n: scenes.findIndex((x) => x.scene_id === id) + 1 })).filter((x): x is { sc: Scene; n: number } => !!x.sc);
     const drafts: SceneDirection[] = [], repairs: string[] = [], skipped: string[] = [];
-    const metered = this.s.meter(active, { stage: 'direction', project_id: dir.project_id, job_id: ctx.job.id, model });
+    const metered = this.s.meter(active, { stage: 'direction', project_id: dir.project_id, job_id: ctx.job.id, model, reasoning });
     for (let b = 0; b * MAX_BATCH < picked.length; b++) {
       if (ctx.signal.aborted) throw new EngineError('CANCELLED', `Cancelled after ${drafts.length} scene(s)`);
       const batch = picked.slice(b * MAX_BATCH, (b + 1) * MAX_BATCH);
       ctx.progress(b / Math.ceil(picked.length / MAX_BATCH), `Drafting scenes ${batch[0].n} to ${batch.at(-1)!.n} of ${scenes.length}. Finished batches are kept if you cancel.`);
       const prompt = buildDirectionPrompt(batch.map((x) => promptScene(x.sc, x.n)), { category: project.category ?? undefined, style });
-      const answer = await ctx.checkpoint(`direction:batch:${b}`, { provider: active.id, model: model ?? null, prompt }, () => metered.generateText({ prompt, model, signal: ctx.signal }));
+      const answer = await ctx.checkpoint(`direction:batch:${b}`, { provider: active.id, model: model ?? null, prompt }, () => { requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction); return metered.generateText({ prompt, model, reasoning, signal: ctx.signal }); });
       const r = parseDirectionAnswer(String(answer), new Map(batch.map((x) => [x.sc.scene_id!, x.sc.target_duration || 4])));
       drafts.push(...r.scenes); repairs.push(...r.repairs); skipped.push(...r.skipped);
     }

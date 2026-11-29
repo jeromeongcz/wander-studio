@@ -30,6 +30,8 @@ export interface AppConfig {
   /** Per-stage video production model overrides (used when provider is Claude or OpenRouter). */
   videoModelsProvider?: string | null;
   videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string };
+  aiBudgets?: Record<string, { max_calls?: number; max_seconds?: number }>;
+  aiReasoning?: Record<string, string>;
   /** Model selected for the active provider (Ollama / OpenAI-compatible / OpenRouter). */
   selectedLLMModel?: string | null;
   /** Directories scanned for caption fonts (TTF/OTF). */
@@ -47,5 +49,5 @@ export function defaultRoot(): string {
 }
 
 export function resolveConfig(c: Partial<AppConfig> = {}): AppConfig {
-  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, videoModelsProvider: c.videoModelsProvider, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000 };
+  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, aiBudgets: c.aiBudgets, aiReasoning: c.aiReasoning, videoModelsProvider: c.videoModelsProvider, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000 };
 }

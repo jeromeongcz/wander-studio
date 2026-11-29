@@ -32,9 +32,23 @@ export function isProviderEndpoint(value: unknown): value is string {
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
 }
 
+export const AI_STAGES = ['research', 'script', 'storyboard', 'direction'];
+export const REASONING = ['low', 'medium', 'high', 'xhigh', 'max'];
+export function checkBudgets(value: unknown): void {
+  const map = fields(value, AI_STAGES);
+  for (const v of Object.values(map)) {
+    const b = fields(v, ['max_calls', 'max_seconds']);
+    for (const n of Object.values(b)) if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > 100000) throw new Error('Invalid AI budget');
+  }
+}
+export function checkReasoning(value: unknown): void {
+  const map = fields(value, AI_STAGES);
+  for (const v of Object.values(map)) if (typeof v !== 'string' || !REASONING.includes(v)) throw new Error('Invalid reasoning level');
+}
+
 function parseSettings(value: unknown): LLMSettings {
   const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
-    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider']);
+    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider', 'aiBudgets', 'aiReasoning']);
   for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel', 'videoModelsProvider']) {
     if (record[key] !== null) strings(record, [key]);
   }
@@ -54,6 +68,8 @@ function parseSettings(value: unknown): LLMSettings {
     const stages = ['research', 'script', 'storyboard', 'direction'];
     strings(fields(record.videoModels, stages), stages);
   }
+  if (record.aiBudgets !== undefined) checkBudgets(record.aiBudgets);
+  if (record.aiReasoning !== undefined) checkReasoning(record.aiReasoning);
   return { ...DEFAULTS, ...record };
 }
 

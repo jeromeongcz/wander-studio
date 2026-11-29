@@ -143,13 +143,14 @@ export class Studio {
     if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
     const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
     const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
-    return { provider: provider.id, model, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+    const reasoning = stage ? this.config.aiReasoning?.[stage] ?? null : null;
+    return { provider: provider.id, model, ...(reasoning ? { reasoning } : {}), configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
   }
 
   resolvePinnedAI(snapshot: unknown, stage?: AIStage) {
     const selection = this.pinAI(stage);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
-    return { provider: this.llm.active()!, model: selection.model ?? undefined };
+    return { provider: this.llm.active()!, model: selection.model ?? undefined, reasoning: selection.reasoning ?? undefined };
   }
 
   /** The provider with every text request recorded in the usage ledger (AI-DEF-10). Behaviour is otherwise identical. */

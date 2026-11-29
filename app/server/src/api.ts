@@ -17,12 +17,13 @@ import { ollamaProvider } from './providers/llm/ollama.ts';
 import { startOllama, stopOllama, ollamaProcessRunning, ollamaProcPid, isOllamaInstalled, installOllama, resolveOllamaBin } from './providers/llm/ollama-process.ts';
 import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
-import { isProviderEndpoint, writeLLMSettings } from './llm-settings.ts';
+import { isProviderEndpoint, writeLLMSettings, checkBudgets, checkReasoning } from './llm-settings.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
 import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequirements } from './studios/animation-direction.ts';
 import { assetProgress } from './job-progress.ts';
 import { summarizeUsage } from './ai-usage.ts';
+import { budgetStatus } from './ai-budget.ts';
 import { artifactImpact, backfillSceneBasis, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
@@ -60,6 +61,7 @@ const STATUS: Record<string, number> = {
   CANCELLED: 409,
   BUSY: 409,
   BATCH_PARTIAL: 500,
+  BUDGET_EXCEEDED: 429,
 };
 
 const body = (req: { body: unknown }): Record<string, any> => (req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {});
@@ -601,6 +603,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     openrouter: publicProviderConfig(config.openrouter),
     videoModels: config.videoModelsProvider === undefined || config.videoModelsProvider === llm?.activeIdOrNull() ? config.videoModels : undefined,
     selectedModel: config.selectedLLMModel ?? null,
+    aiBudgets: config.aiBudgets ?? {},
+    aiReasoning: config.aiReasoning ?? {},
   });
   app.put('/llm/config', async (req) => {
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');
@@ -645,6 +649,15 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
         const previous = config.videoModelsProvider === undefined || config.videoModelsProvider === provider ? config.videoModels : undefined;
         settings.videoModels = { ...previous, ...vm };
         settings.videoModelsProvider = provider;
+      }
+      // Budgets and reasoning are replaced per stage; null clears a stage.
+      for (const key of ['aiBudgets', 'aiReasoning'] as const) {
+        if (b[key] === undefined) continue;
+        const incoming = record(b[key], key);
+        const merged: Record<string, any> = { ...(config[key] ?? {}) };
+        for (const [stage, v] of Object.entries(incoming)) { if (v === null) delete merged[stage]; else merged[stage] = v; }
+        try { (key === 'aiBudgets' ? checkBudgets : checkReasoning)(merged); } catch (e) { throw new EngineError('VALIDATION', (e as Error).message); }
+        (settings as any)[key] = merged;
       }
       return settings;
     }, (settings) => {
@@ -811,6 +824,12 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/projects/:id/scene-status', async (req) => ({ scenes: sceneStatus(studio.engine, (req.params as { id: string }).id, studio.animation) }));
   // what the AI has been asked to do and what it cost in tokens, where the provider says; unreported figures are not zero
+  app.get('/ai/budget', async (req) => {
+    const project = String((req.query as { project_id?: string }).project_id ?? '');
+    if (!project) throw new EngineError('VALIDATION', 'project_id is required');
+    studio.engine.getProject(project);
+    return { stages: ['research', 'script', 'storyboard', 'direction'].map((st) => ({ ...budgetStatus(studio.engine, st, project, config.aiBudgets?.[st]), reasoning: config.aiReasoning?.[st] ?? null })) };
+  });
   app.get('/ai/usage', async (req) => summarizeUsage(studio.engine, { project_id: (req.query as { project_id?: string }).project_id || undefined, stage: (req.query as { stage?: string }).stage || undefined }));
   app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
   app.get('/artifacts/:id/timeline-findings', async (req) => {

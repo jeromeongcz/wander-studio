@@ -252,6 +252,24 @@ export function SettingsPage() {
     } catch { /* ignore */ }
   };
 
+  const [dirLimits, setDirLimits] = useState({ reasoning: '', calls: '', seconds: '' });
+  const [aiUsage, setAiUsage] = useState<{ summary: { calls: number; failed: number; calls_without_tokens: number; input_tokens: number; output_tokens: number; by_stage: { stage: string; provider: string; model: string | null; calls: number; failed: number }[] } } | null>(null);
+  const [limitsMsg, setLimitsMsg] = useState('');
+  useEffect(() => {
+    api.get<any>('/llm/config').then((c) => setDirLimits({ reasoning: c.aiReasoning?.direction ?? '', calls: String(c.aiBudgets?.direction?.max_calls ?? ''), seconds: String(c.aiBudgets?.direction?.max_seconds ?? '') })).catch(() => {});
+    api.get<any>('/ai/usage').then(setAiUsage).catch(() => {});
+  }, [activeLLM.data?.active]);
+  const saveDirLimits = async () => {
+    setLimitsMsg('');
+    const num = (v: string) => (v.trim() === '' ? null : Number(v));
+    const calls = num(dirLimits.calls), seconds = num(dirLimits.seconds);
+    if ([calls, seconds].some((n) => n !== null && (!Number.isInteger(n) || n < 1))) { setLimitsMsg('Limits must be whole numbers of at least 1, or blank for no limit.'); return; }
+    try {
+      await api.put('/llm/config', { aiReasoning: { direction: dirLimits.reasoning || null }, aiBudgets: { direction: calls === null && seconds === null ? null : { ...(calls !== null ? { max_calls: calls } : {}), ...(seconds !== null ? { max_seconds: seconds } : {}) } } });
+      setLimitsMsg('Saved. New drafts use these limits; a draft already waiting keeps the old reasoning level and must be started again.');
+    } catch (e) { setLimitsMsg(e instanceof Error ? e.message : 'Could not save'); }
+  };
+
   const persistVideoModels = async () => {
     try {
       await api.put('/llm/config', { videoModels: videoModelsInput });
@@ -801,6 +819,38 @@ export function SettingsPage() {
                         </Btn>
                       )}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {activeLLM.data?.active && (
+                <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
+                  <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
+                    <strong style={{ fontSize: 15 }}>Animation Direction limits</strong>
+                    <span className="muted small">Per project. Drafting stops with a message when a limit is reached; it never switches provider.</span>
+                  </div>
+                  <div className="form">
+                    <Field label="Reasoning effort" hint="Sent only to providers that support it (Claude Code does). Blank uses the provider default.">
+                      <select aria-label="Reasoning effort" value={dirLimits.reasoning} onChange={(e) => setDirLimits({ ...dirLimits, reasoning: e.target.value })}>
+                        <option value="">Provider default</option>
+                        {['low', 'medium', 'high', 'xhigh', 'max'].map((l) => <option key={l} value={l}>{l}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Most AI requests per project" hint="Each request covers up to 4 scenes. Blank = no limit.">
+                      <input aria-label="Most AI requests per project" inputMode="numeric" value={dirLimits.calls} onChange={(e) => setDirLimits({ ...dirLimits, calls: e.target.value })} />
+                    </Field>
+                    <Field label="Most AI seconds per project" hint="Total time the provider spent answering. Blank = no limit.">
+                      <input aria-label="Most AI seconds per project" inputMode="numeric" value={dirLimits.seconds} onChange={(e) => setDirLimits({ ...dirLimits, seconds: e.target.value })} />
+                    </Field>
+                    <div className="row gap" style={{ marginTop: 8 }}><Btn small kind="primary" onClick={saveDirLimits}>Save limits</Btn></div>
+                    {limitsMsg && <p className="muted small" role="status">{limitsMsg}</p>}
+                    {aiUsage && (
+                      <p className="muted small" style={{ marginTop: 8 }}>
+                        Usage so far: {aiUsage.summary.calls} request(s), {aiUsage.summary.failed} failed.{' '}
+                        {aiUsage.summary.calls_without_tokens ? `${aiUsage.summary.calls_without_tokens} did not report token counts (shown as unavailable, not zero).` : `${aiUsage.summary.input_tokens + aiUsage.summary.output_tokens} tokens reported.`}
+                        {aiUsage.summary.by_stage.length ? ' ' + aiUsage.summary.by_stage.map((g) => `${g.stage}: ${g.calls} via ${g.provider}${g.model ? ` (${g.model})` : ''}`).join('; ') : ''}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}

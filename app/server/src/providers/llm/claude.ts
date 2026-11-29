@@ -28,6 +28,8 @@ function exec(bin: string, args: string[], opts: { input?: string; cwd?: string;
 }
 
 /** Wraps the Claude Code command as a text LLM provider. Uses your own Claude sign-in and plan. */
+const REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 export function claudeProvider(binOverride?: string): TextLLMProvider {
   const bin = resolveClaudeBin(binOverride);
   const terms: LLMProviderTerms = {
@@ -74,7 +76,7 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
         return { ok: false, detail: `Sign-in failed: ${msg}`, latencyMs: Date.now() - start, lastError: msg, checkedAt: new Date().toISOString() };
       }
     },
-    async generateText({ prompt, model, temperature, tools, signal, onChunk }) {
+    async generateText({ prompt, model, temperature, tools, signal, onChunk, reasoning }) {
       const st = await status();
       if (!st.ok) throw new LLMProviderError('PROVIDER_ERROR', `${st.detail}. ${st.lastError ?? ''}`.trim());
       const cwd = await mkdtemp(join(tmpdir(), 'wander-claude-'));
@@ -83,6 +85,7 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
           '-p',
           '--output-format', 'json',
           ...(model ? ['--model', model] : []),
+          ...(reasoning && REASONING_LEVELS.includes(reasoning) ? ['--effort', reasoning] : []),
           ...(temperature !== undefined ? ['--temperature', String(temperature)] : []),
           '--tools', tools ?? '',
           ...(tools ? ['--allowedTools', tools] : []),
