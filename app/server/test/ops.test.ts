@@ -567,8 +567,12 @@ test('thumbnail: crops around the focal point to the requested size, burns in te
   const plain = await ctx.call('POST', `/projects/${id}/thumbnails`, { lang: 'en', asset_id: a.id });
   assert.equal(plain.status, 201);
   assert.deepEqual([plain.json.width, plain.json.height], [1280, 720]);
+  const fonts = (await ctx.call('GET', '/fonts')).json as { family: string }[];
+  assert.ok(fonts.length, 'thumbnail regression requires an installed font');
+  const caption = ctx.engine.list(id, { kind: 'caption', lang_code: 'en' })[0];
+  ctx.engine.saveVersion(caption.id, { style: { ...DEFAULT_STYLE, font_family: fonts[0].family } });
   const withText = await ctx.call('POST', `/projects/${id}/thumbnails`, { lang: 'en', asset_id: a.id, text: 'Three hearts?!' });
-  assert.equal(withText.status, 201);
+  assert.equal(withText.status, 201, JSON.stringify(withText.json));
   assert.notEqual(withText.json.sha256, plain.json.sha256);
   const pr = JSON.parse(execFileSync(ffprobeBinary(), ['-v', 'error', '-print_format', 'json', '-show_streams', join(ctx.root, withText.json.rel_path)]).toString());
   assert.deepEqual([pr.streams[0].width, pr.streams[0].height, pr.streams[0].codec_name], [1280, 720, 'mjpeg']);

@@ -52,7 +52,7 @@ const TAGLISH = [
 ];
 const OWN = { type: 'own', commercial_use: 'yes' };
 
-test('10-second multi-format captioned video: research -> script -> storyboard -> visuals -> narration -> captions -> composition -> 3 renders -> single-scene re-render', { timeout: 600_000 }, async () => {
+test('10-second multi-format captioned video: research -> script -> storyboard -> visuals -> narration -> captions -> composition -> 3 renders -> single-scene re-render', { timeout: 600_000, skip: process.platform !== 'darwin' ? 'Real macOS speech acceptance requires macOS; portable animation/media regressions run separately' : false }, async () => {
   const engine = new Engine(openDb());
   const app = buildApi(engine, { root });
   const call = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) => {

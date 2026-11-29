@@ -10,7 +10,7 @@ import { Engine } from '../src/engine.ts';
 import { LLMProviderRegistry } from '../src/providers/llm/registry.ts';
 import { rasterize } from '../src/research/sketch.ts';
 
-test('missing local SVG renderer stops the still drawing job before any provider call', {
+test('bundled SVG renderer passes preflight even with no external rasterizer on PATH', {
   skip: process.platform === 'darwin' && 'macOS also has a system sips fallback that is not resolved from PATH',
 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'wander sketch probe '));
@@ -43,9 +43,9 @@ test('missing local SVG renderer stops the still drawing job before any provider
       await delay(25);
     }
     assert.equal(job?.state, 'failed');
-    assert.match(job.error.message, /No illustration request was sent.*SVG-to-PNG.*librsvg/);
-    assert.equal(health, 0);
-    assert.equal(generations, 0);
+    assert.match(job.error.message, /Provider should not be contacted/);
+    assert.equal(health, 1);
+    assert.equal(generations, 1);
     assert.deepEqual(await readdir(join(root, 'cache')), []);
     assert.equal((await app.inject({ method: 'GET', url: `/artifacts/${board.id}/sketches` })).json()[0].asset_id, null);
   } finally {
@@ -57,7 +57,7 @@ test('missing local SVG renderer stops the still drawing job before any provider
   }
 });
 
-test('the bounded SVG capability check still accepts a working rsvg-convert fallback', {
+test('bundled SVG rasterization works without command line renderers', {
   skip: process.platform === 'win32' && 'uses a local executable shell fixture',
 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'wander sketch fallback '));
@@ -66,11 +66,12 @@ test('the bounded SVG capability check still accepts a working rsvg-convert fall
   const fixture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+lmf8AAAAASUVORK5CYII=', 'base64');
   try {
     await writeFile(src, '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
-    await writeFile(join(root, 'fixture.png'), fixture);
-    await writeFile(join(root, 'rsvg-convert'), '#!/bin/sh\n[ "$1" = "-o" ] && [ -f "$3" ] && /bin/cp "${0%/*}/fixture.png" "$2"\n', { mode: 0o755 });
     process.env.PATH = root;
     await rasterize(src, png, join(root, 'missing-ffmpeg'), { timeout: 5_000, signal: AbortSignal.timeout(10_000) });
-    assert.deepEqual(await readFile(png), fixture);
+    const output = await readFile(png);
+    assert.deepEqual(output.subarray(0, 8), fixture.subarray(0, 8));
+    assert.equal(output.readUInt32BE(16), 1);
+    assert.equal(output.readUInt32BE(20), 1);
   } finally {
     if (oldPath === undefined) delete process.env.PATH;
     else process.env.PATH = oldPath;

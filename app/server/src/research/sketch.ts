@@ -1,3 +1,4 @@
+import type { TextLLMProvider } from '../providers/llm/types.ts';
 import { professionalIllustrationGuidance } from '../animation/generate.ts';
 // Storyboard sketch frames: Claude (with no tools) draws one vector illustration per scene. The vector file is untrusted
 // model output, so it is checked against an allow-list before it is turned into a PNG and recorded as an asset.
@@ -124,12 +125,15 @@ function lookNotes(scene: Scene): string[] {
 /** Turn the checked drawing into a PNG with whatever this computer has (see rasterCommands). */
 export async function rasterize(svgPath: string, pngPath: string, ffmpeg: string, o: { timeout?: number; signal?: AbortSignal } = {}) {
   const errors: string[] = [];
+  if (o.signal?.aborted) throw new EngineError('CANCELLED', 'Cancelled');
   try {
     const drawing = await readFile(svgPath);
     const rendered = await renderAsync(drawing);
+    if (o.signal?.aborted) throw new EngineError('CANCELLED', 'Cancelled');
     await writeFile(pngPath, rendered.asPng());
     return;
   } catch (e) {
+    if (o.signal?.aborted) throw e;
     errors.push(`SVG renderer: ${(e as Error).message.slice(0, 160)}`);
   }
   for (const c of rasterCommands(svgPath, pngPath, ffmpeg)) {
@@ -217,6 +221,7 @@ export class SketchArtist {
     if (!active) throw bad('No AI provider selected. Choose one in Settings → AI Provider before drawing scenes.');
     ctx.progress(0, 'Checking local SVG-to-PNG support before drawing.');
     await verifySketchRenderer(this.s.config.root, ffmpegBinary(this.s.config.ffprobePath), ctx.signal);
+    const model = this.s.config.selectedLLMModel ?? undefined;
     const st = await active.healthCheck();
     if (!st.ok) throw bad(`${st.detail}. Select a working AI provider in Settings → AI Provider.`);
     let drawn = 0;
@@ -228,7 +233,7 @@ export class SketchArtist {
       if (index < 0) continue; // removed while we were working
       ctx.progress(n / sceneIds.length, `Drawing scene ${index + 1} (${n + 1} of ${sceneIds.length}). Finished pictures are kept if you cancel.`);
       try {
-        await this.draw(a.project_id, content!, index, { reopen, captionSpace, signal: ctx.signal });
+        await this.draw(a.project_id, content!, index, { reopen, captionSpace, signal: ctx.signal }, active, model);
         drawn++;
       } catch (e) {
         if ((e as EngineError).code === 'CANCELLED') throw e;
@@ -313,16 +318,14 @@ export class SketchArtist {
     }
   }
 
-  private async draw(projectId: string, sb: StoryboardContent, index: number, o: { reopen?: boolean; captionSpace?: boolean; signal?: AbortSignal }) {
+  private async draw(projectId: string, sb: StoryboardContent, index: number, o: { reopen?: boolean; captionSpace?: boolean; signal?: AbortSignal }, active: TextLLMProvider, model?: string) {
     const project = this.s.engine.getProject(projectId);
     const format = (project.settings.formats as string[] | undefined)?.[0] ?? 'vertical_9x16';
     const size = FRAME[format] ?? FRAME.vertical_9x16;
     const scene = sb.scenes[index];
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
-    const active = this.s.llm.active();
-    if (!active) throw bad('No AI provider selected. Choose one in Settings → AI Provider before drawing scenes.');
-    const generate = (instructions: string) => this.s.llm.generateText({ prompt: instructions, model: this.s.config.selectedLLMModel ?? undefined, signal: o.signal });
+    const generate = (instructions: string) => active.generateText({ prompt: instructions, model, signal: o.signal });
     let svg: string;
     try {
       svg = checkSvg(await generate(prompt), size);
