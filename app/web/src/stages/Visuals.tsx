@@ -1,3 +1,4 @@
+import { StoryboardStage } from './Storyboard';
 import { useState } from 'react';
 import { api, url } from '../api';
 import { ArtifactBar } from '../actions';
@@ -11,12 +12,13 @@ const tone = (s: string) => (s === 'approved' ? 'good' : s === 'rejected' ? 'bad
 
 export function VisualsStage() {
   const { project, all, reload } = useProject();
-  const [tab, setTab] = useState<'scenes' | 'library' | 'stock' | 'shared'>('scenes');
+  const [tab, setTab] = useState<'produce' | 'scenes' | 'library' | 'stock' | 'shared'>('produce');
   const assets = useAsync(() => api.get<any[]>(`/projects/${project.id}/assets`), [project.id]);
   const refresh = () => { assets.reload(); reload(); };
   return (
     <>
-      <Tabs value={tab} onChange={setTab} items={[{ id: 'scenes', label: 'Scene visuals' }, { id: 'library', label: `Project assets${assets.data ? ` (${assets.data.length})` : ''}` }, { id: 'stock', label: 'Find stock' }, { id: 'shared', label: 'Shared library' }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ id: 'produce', label: 'Generate & animate' }, { id: 'scenes', label: 'Scene visuals' }, { id: 'library', label: `Project assets${assets.data ? ` (${assets.data.length})` : ''}` }, { id: 'stock', label: 'Find stock' }, { id: 'shared', label: 'Shared library' }]} />
+      {tab === 'produce' && <StoryboardStage view="produce" />}
       {tab === 'scenes' && <SceneVisuals assets={assets.data ?? []} onChanged={refresh} sceneArts={all('scene_asset')} />}
       {tab === 'library' && <Library assets={assets.data} error={assets.error} onChanged={refresh} />}
       {tab === 'stock' && <Stock onImported={() => { refresh(); setTab('library'); }} />}
