@@ -215,6 +215,11 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.post('/artifacts/:id/direction-impact', async (req) => ({ scenes: studio.directionImpact((req.params as { id: string }).id, body(req).content) }));
   // Requirements derived from the plan, with fixed rules (no AI); the person decides what to keep.
+  // Ask the selected AI provider to draft plans for some scenes. A background job: cancellable, bounded, validated, never approves.
+  app.post('/artifacts/:id/direction/draft', async (req, reply) => {
+    const b = body(req);
+    return reply.status(202).send(studio.directionWriter.start((req.params as { id: string }).id, { sceneIds: b.scene_ids, overwrite: b.overwrite === true, reopen: b.reopen === true }));
+  });
   app.post('/artifacts/:id/direction-requirements', async (req) => {
     const a = studio.engine.get((req.params as { id: string }).id);
     if (a.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
@@ -634,7 +639,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
       if (b.videoModels !== undefined) {
         const vm = record(b.videoModels, 'videoModels');
         for (const [key, value] of Object.entries(vm)) {
-          if (!['research', 'script', 'storyboard'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
+          if (!['research', 'script', 'storyboard', 'direction'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
         }
         const provider = llm.activeIdOrNull();
         const previous = config.videoModelsProvider === undefined || config.videoModelsProvider === provider ? config.videoModels : undefined;

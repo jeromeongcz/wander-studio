@@ -22,6 +22,7 @@ import { validateCinematic } from './studios/direction.ts';
 import { addScene, migrateProjectsToDirection } from './pipeline.ts';
 import { recordBasis, backfillSceneBasis } from './scene-status.ts';
 import { metered } from './ai-usage.ts';
+import { DirectionWriter } from './research/direction-writer.ts';
 import type { UsageInfo } from './ai-usage.ts';
 import { validateDirectionShape, directionReadiness, diffDirection } from './studios/animation-direction.ts';
 import { AssetService } from './assets.ts';
@@ -89,6 +90,9 @@ function recordOrigins(before: StoryboardContent | null, after: StoryboardConten
 }
 
 /** Studio service layer: kind-specific validation on top of the generic engine. */
+/** The workflow stages that have their own model setting and usage record. */
+export type AIStage = 'research' | 'script' | 'storyboard' | 'direction';
+
 export class Studio {
   engine: Engine;
   config: AppConfig;
@@ -103,6 +107,7 @@ export class Studio {
   research: ResearchService;
   writer: ScriptWriter;
   sketches: SketchArtist;
+  directionWriter: DirectionWriter;
   llm: LLMProviderRegistry;
   animation: AnimatedSvgStudio;
   constructor(engine: Engine, config: Partial<AppConfig> = {}, llm?: LLMProviderRegistry) {
@@ -121,18 +126,19 @@ export class Studio {
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+    this.directionWriter = new DirectionWriter(this);
     backfillSceneBasis(engine, this.animation); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
     migrateProjectsToDirection(engine); // projects made before the eight-step workflow gain an (unapproved) Animation Direction
   }
 
   /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */
-  modelForStage(stage: 'research' | 'script' | 'storyboard') {
+  modelForStage(stage: AIStage) {
     const owner = this.config.videoModelsProvider;
     const override = owner === undefined || owner === this.llm.activeIdOrNull() ? this.config.videoModels?.[stage] : undefined;
     return override?.trim() || this.config.selectedLLMModel?.trim() || undefined;
   }
 
-  pinAI(stage?: 'research' | 'script' | 'storyboard') {
+  pinAI(stage?: AIStage) {
     const provider = this.llm.active();
     if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
     const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
@@ -140,7 +146,7 @@ export class Studio {
     return { provider: provider.id, model, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
   }
 
-  resolvePinnedAI(snapshot: unknown, stage?: 'research' | 'script' | 'storyboard') {
+  resolvePinnedAI(snapshot: unknown, stage?: AIStage) {
     const selection = this.pinAI(stage);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
     return { provider: this.llm.active()!, model: selection.model ?? undefined };
@@ -213,6 +219,7 @@ export class Studio {
       },
       research_topics: async (ctx) => this.research.run(ctx.params.batchId, ctx),
       sketch_scenes: async (ctx) => this.sketches.run(ctx),
+      draft_direction: async (ctx) => this.directionWriter.run(ctx),
       animated_svg_generate: async (ctx) => this.animation.generate(ctx),
       animated_svg_render: async (ctx) => this.animation.render(ctx),
       align_captions: async (ctx) => {

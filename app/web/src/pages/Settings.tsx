@@ -181,7 +181,7 @@ export function SettingsPage() {
   const [openRouterKeySaved, setOpenRouterKeySaved] = useState(false);
 
   // Video production models (Research, Script, Storyboard) - for Claude/OpenRouter
-  const [videoModelsInput, setVideoModelsInput] = useState({ research: '', script: '', storyboard: '' });
+  const [videoModelsInput, setVideoModelsInput] = useState({ research: '', script: '', storyboard: '', direction: '' });
 
   // Restore hosts/models and credential presence; saved secrets stay on the server.
   useEffect(() => {
@@ -200,7 +200,7 @@ export function SettingsPage() {
         setOpenRouterImageModelInput(c.openrouter.imageModel || '');
         setOpenRouterKeySaved(Boolean(c.openrouter.hasApiKey));
       }
-      const models = { research: '', script: '', storyboard: '', ...c.videoModels };
+      const models = { research: '', script: '', storyboard: '', direction: '', ...c.videoModels };
       setVideoModelsInput(models);
       if (c.selectedModel) setSelectedModel(c.selectedModel);
     }).catch(() => {});
@@ -783,10 +783,10 @@ export function SettingsPage() {
                 <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
                   <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
                     <strong style={{ fontSize: 15 }}>Video Production Models</strong>
-                    <span className="muted small">Per-stage model overrides for Research, Script, and Storyboard generation</span>
+                    <span className="muted small">Per-stage model overrides for Research, Script, Storyboard and Animation Direction</span>
                   </div>
                   <div className="form" style={{ marginTop: 8 }}>
-                    {([['research', 'Research model'], ['script', 'Script model'], ['storyboard', 'Storyboard and artwork model']] as const).map(([stage, label]) => (
+                    {([['research', 'Research model'], ['script', 'Script model'], ['storyboard', 'Storyboard and artwork model'], ['direction', 'Animation Direction model']] as const).map(([stage, label]) => (
                       <Field key={stage} label={label} hint="Use the model ID from the active provider. Leave blank to use its selected model.">
                         <input value={videoModelsInput[stage]} onChange={(e) => setVideoModelsInput({ ...videoModelsInput, [stage]: e.target.value })} disabled={switching !== null} />
                       </Field>
@@ -796,7 +796,7 @@ export function SettingsPage() {
                         {switching !== null ? 'Saving…' : 'Save video models'}
                       </Btn>
                       {(videoModelsInput.research || videoModelsInput.script || videoModelsInput.storyboard) && (
-                        <Btn small kind="ghost" disabled={switching !== null} onClick={() => setVideoModelsInput({ research: '', script: '', storyboard: '' })}>
+                        <Btn small kind="ghost" disabled={switching !== null} onClick={() => setVideoModelsInput({ research: '', script: '', storyboard: '', direction: '' })}>
                           Clear all
                         </Btn>
                       )}

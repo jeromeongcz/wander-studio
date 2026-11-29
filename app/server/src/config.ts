@@ -29,7 +29,7 @@ export interface AppConfig {
   openrouter?: { apiKey?: string; model: string; imageModel?: string };
   /** Per-stage video production model overrides (used when provider is Claude or OpenRouter). */
   videoModelsProvider?: string | null;
-  videoModels?: { research?: string; script?: string; storyboard?: string };
+  videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string };
   /** Model selected for the active provider (Ollama / OpenAI-compatible / OpenRouter). */
   selectedLLMModel?: string | null;
   /** Directories scanned for caption fonts (TTF/OTF). */

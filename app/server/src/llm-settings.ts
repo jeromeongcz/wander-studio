@@ -51,7 +51,7 @@ function parseSettings(value: unknown): LLMSettings {
     strings(config, ['apiKey', 'imageModel']);
   }
   if (record.videoModels !== undefined) {
-    const stages = ['research', 'script', 'storyboard'];
+    const stages = ['research', 'script', 'storyboard', 'direction'];
     strings(fields(record.videoModels, stages), stages);
   }
   return { ...DEFAULTS, ...record };

@@ -112,7 +112,7 @@ export class JobRunner {
     if (!this.handlers[kind]) throw new EngineError('VALIDATION', `Unknown job kind "${kind}"`);
     this.engine.getProject(opts.projectId);
     if (opts.artifactId && this.engine.get(opts.artifactId).project_id !== opts.projectId) throw new EngineError('VALIDATION', 'Artifact belongs to a different project');
-    const target = ({ render_composition: ['compositionId', 'composition'], align_captions: ['captionId', 'caption'], synthesize_narration: ['audioId', 'audio'], sketch_scenes: ['storyboardId', 'storyboard'], animated_svg_generate: ['id', 'storyboard'], animated_svg_render: ['id', 'storyboard'] } as Record<string, string[]>)[kind];
+    const target = ({ render_composition: ['compositionId', 'composition'], align_captions: ['captionId', 'caption'], synthesize_narration: ['audioId', 'audio'], sketch_scenes: ['storyboardId', 'storyboard'], draft_direction: ['directionId', 'animation_direction'], animated_svg_generate: ['id', 'storyboard'], animated_svg_render: ['id', 'storyboard'] } as Record<string, string[]>)[kind];
     if (target) {
       const value = opts.params?.[target[0]];
       if (typeof value !== 'string') throw new EngineError('VALIDATION', `${target[0]} is required`);

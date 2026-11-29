@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { saveArtifact, ArtifactBar } from '../actions';
-import { useAsync } from '../hooks';
+import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
 import { Btn, Card, Empty, Loading, Modal, Pill, useToast } from '../ui';
 import { useCinematic } from './Direction';
@@ -54,6 +54,20 @@ export function AnimationDirectionStage() {
   const [dirty, setDirty] = useState(false);
   const [loadedVersion, setLoadedVersion] = useState<string>('');
   const [open, setOpen] = useState<string | null>(null);
+  const [drafting, setDrafting] = useState<{ id: string; scenes: number } | null>(null);
+  // follow the drafting job; its result is a new unapproved version, so just reload when it ends
+  useInterval(async () => {
+    if (!drafting) return;
+    const j = await api.get<any>(`/jobs/${drafting.id}`);
+    if (['queued', 'running'].includes(j.state)) return;
+    setDrafting(null);
+    if (j.state === 'succeeded') {
+      const r = j.result ?? {};
+      push('ok', `Drafted ${r.drafted ?? 0} scene plan${r.drafted === 1 ? '' : 's'}${r.kept_existing ? `, kept ${r.kept_existing} you had already planned` : ''}${r.skipped ? `, ${r.skipped} could not be drafted` : ''}. Review them, then approve.`, r.repairs?.length ? r.repairs.slice(0, 5) : undefined);
+      setDirty(false); doc.reload(); reload();
+    } else if (j.state === 'failed') fail(new Error(j.error?.message ?? 'Drafting failed. Nothing was changed.'));
+    else push('warn', 'Drafting was cancelled. Nothing was changed.');
+  }, drafting ? 1500 : null);
   const [impact, setImpact] = useState<Impact[] | null>(null);
   const storyScenes: any[] = (sbDoc.data?.content?.scenes ?? []).filter((s: any) => s.scene_id);
 
@@ -68,6 +82,19 @@ export function AnimationDirectionStage() {
   if (sbDoc.loading || doc.loading) return <Loading what="Loading animation direction" />;
   if (!storyScenes.length) return <Empty>Save the storyboard first. Each scene is planned here as still or animated.</Empty>;
 
+  /** Ask the selected AI provider for plans for the scenes that have none. Always confirmed first; nothing is approved. */
+  const draftWithAI = async () => {
+    const planned = new Set(d.scenes.filter((x) => x.characters?.length || x.environment || x.beats?.length || x.objects?.length).map((x) => x.scene_id));
+    const todo = storyScenes.filter((x) => !planned.has(x.scene_id));
+    if (!todo.length) { push('warn', 'Every scene already has a plan. Edit one, or clear it to draft it again.'); return; }
+    if (!confirm(`Ask the selected AI provider to draft plans for ${todo.length} scene${todo.length === 1 ? '' : 's'}?\n\nOnly each scene’s picture description and narration line are sent. Scenes you have already planned are not touched, and nothing is approved. If the provider is Claude Code, this uses your Claude plan.`)) return;
+    const call = (reopen: boolean) => api.post<{ job: { id: string }; scenes: number }>(`/artifacts/${art!.id}/direction/draft`, { reopen });
+    try {
+      let r;
+      try { r = await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('This direction is approved. Drafting adds a new version and marks the scenes it changes for revision. Continue?')) r = await call(true); else throw e; }
+      setDrafting({ id: r.job.id, scenes: r.scenes });
+    } catch (e) { fail(e); }
+  };
   const edit = (next: Direction) => { setD(next); setDirty(true); };
   const sceneOf = (id: string): SceneDir => d.scenes.find((s) => s.scene_id === id) ?? { scene_id: id, mode: d.mode === 'animated' ? 'animated' : 'static' };
   const setScene = (id: string, patch: Partial<SceneDir>) => edit({ ...d, scenes: [...d.scenes.filter((s) => s.scene_id !== id), { ...sceneOf(id), ...patch }] });
@@ -103,7 +130,8 @@ export function AnimationDirectionStage() {
 
   return (
     <div className="stack">
-      <ArtifactBar artifact={art} onChanged={reload} actions={<Btn kind="primary" onClick={preview} disabled={!dirty && !!art.current_version_id}>Save direction</Btn>} />
+      <ArtifactBar artifact={art} onChanged={reload} actions={<><Btn onClick={draftWithAI} disabled={!!drafting || dirty} title={dirty ? 'Save your changes first' : 'Ask the selected AI provider to draft plans for scenes that have none'}>{drafting ? 'Drafting…' : 'Draft with AI…'}</Btn><Btn kind="primary" onClick={preview} disabled={!dirty && !!art.current_version_id}>Save direction</Btn></>} />
+      {drafting && <div className="notice row gap" role="status"><span className="grow">Drafting {drafting.scenes} scene plan{drafting.scenes === 1 ? '' : 's'}. This can take a minute or more. Finished batches are kept if you cancel.</span><Btn small kind="danger" onClick={async () => { await api.post(`/jobs/${drafting.id}/cancel`); }}>Cancel</Btn></div>}
       <Card title="Plan the motion">
         <p className="muted">This step only plans. Pictures, rigging and animation are made in Visuals &amp; Animation. Saving a change marks only the scenes it affects (and their renders) for revision; scenes you did not change keep their approvals.</p>
         <div className="row gap wrap" role="radiogroup" aria-label="Direction mode">
