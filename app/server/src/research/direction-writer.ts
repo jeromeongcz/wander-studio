@@ -160,7 +160,8 @@ export function mergeDrafts(existing: AnimationDirectionContent | null, drafts: 
     applied.push(d.scene_id);
   }
   const anyAnimated = scenes.some((s) => s.mode === 'animated');
-  return { content: { schema: 3, mode: anyAnimated ? 'animated' : existing?.mode ?? 'static', ...(existing?.profile ? { profile: existing.profile } : { profile: { intensity: 'medium' as const } }), scenes }, applied, kept };
+  return { content: { schema: 3, mode: anyAnimated ? 'animated' : existing?.mode ?? 'static', // a plan that had no profile keeps having none: adding the default would change every animated scene's motion basis and revoke their approvals
+    ...(existing?.profile ? { profile: existing.profile } : existing ? {} : { profile: { intensity: 'medium' as const } }), scenes }, applied, kept };
 }
 
 export class DirectionWriter {
@@ -239,7 +240,7 @@ export class DirectionWriter {
       const batch = picked.slice(b * MAX_BATCH, (b + 1) * MAX_BATCH);
       ctx.progress(b / Math.ceil(picked.length / MAX_BATCH), `Drafting scenes ${batch[0].n} to ${batch.at(-1)!.n} of ${scenes.length}. Finished batches are kept if you cancel.`);
       const prompt = buildDirectionPrompt(batch.map((x) => promptScene(x.sc, x.n)), { category: project.category ?? undefined, style });
-      const answer = await ctx.checkpoint(`direction:batch:${b}`, { provider: active.id, model: model ?? null, prompt }, () => { requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction); return metered.generateText({ prompt, model, reasoning, signal: ctx.signal }); });
+      const answer = await ctx.checkpoint(`direction:${batch.map((x) => x.sc.scene_id).join('-')}`, { provider: active.id, model: model ?? null, prompt }, () => { requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction); return metered.generateText({ prompt, model, reasoning, signal: ctx.signal }); });
       const r = parseDirectionAnswer(String(answer), new Map(batch.map((x) => [x.sc.scene_id!, x.sc.target_duration || 4])));
       drafts.push(...r.scenes); repairs.push(...r.repairs); skipped.push(...r.skipped);
       for (const sc of r.scenes) { // remember the repaired plan so the same scene is not asked again

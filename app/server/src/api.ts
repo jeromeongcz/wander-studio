@@ -24,7 +24,7 @@ import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequireme
 import { assetProgress } from './job-progress.ts';
 import { summarizeUsage } from './ai-usage.ts';
 import { budgetStatus } from './ai-budget.ts';
-import { artifactImpact, backfillSceneBasis, sceneStatus } from './scene-status.ts';
+import { artifactImpact, backfillSceneBasis, renderFreshness, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
 import { addFormat, addLanguage, createProject, migrateProjectsToDirection, removeFormat, removeLanguage } from './pipeline.ts';
 import { estimate, isPreset, PRESETS } from './studios/estimator.ts';
@@ -850,6 +850,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const has = !!content && content.version === 1;
     return { has_timeline: has, stale: has ? studio.render.isStale(id) : true, duration: has ? content!.duration : null, scenes: has ? content!.scenes?.length : 0, captions: has ? !!content!.captions?.enabled : false };
   });
+  app.get('/projects/:id/render-freshness', async (req) => ({ renders: renderFreshness(studio.engine, (req.params as { id: string }).id) }));
   app.get('/projects/:id/scene-status', async (req) => ({ scenes: sceneStatus(studio.engine, (req.params as { id: string }).id, studio.animation) }));
   // what the AI has been asked to do and what it cost in tokens, where the provider says; unreported figures are not zero
   app.get('/ai/budget', async (req) => {

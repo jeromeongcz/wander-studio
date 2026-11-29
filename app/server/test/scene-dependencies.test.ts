@@ -212,3 +212,18 @@ test('a scene approved before any narration was measured is told when narration 
   timing(s, 4);
   assert.deepEqual(sceneStatus(s.engine, s.p)[0].stale, ['Narration was recorded after this scene was approved; the motion may need retiming to it']);
 });
+
+test('a finished-video record says whether it still matches its composition', async () => {
+  const { renderFreshness } = await import('../src/scene-status.ts');
+  const s = setup();
+  const comp = s.engine.list(s.p, { kind: 'composition' })[0];
+  const fin = s.engine.list(s.p, { kind: 'final_render' }).find((f) => f.lang_code === comp.lang_code && f.format === comp.format)!;
+  assert.deepEqual(renderFreshness(s.engine, s.p), [], 'nothing rendered yet');
+  const v1 = s.engine.saveVersion(comp.id, { scenes: [], duration: 1 }, { actor: 'system' }).versionId;
+  s.engine.saveVersion(fin.id, { renders: [], timeline_hash: 'h', composition_version: v1 }, { actor: 'system' });
+  assert.equal(renderFreshness(s.engine, s.p)[0].current, true);
+  s.engine.saveVersion(comp.id, { scenes: [], duration: 2 }, { actor: 'system' });
+  const stale = renderFreshness(s.engine, s.p)[0];
+  assert.equal(stale.current, false);
+  assert.match(stale.reason!, /saved again after this video was rendered|needs revision/);
+});

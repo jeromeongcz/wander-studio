@@ -150,6 +150,19 @@ export function inspectMotion(drawing: Drawing, motion: Motion, rig: Rig | undef
     }
     for (let i = 0; i + 8 <= rev.length; i++) if (rev.slice(i, i + 8).reduce((n, v) => n + v, 0) >= 6) { findings.push({ id: `jitter:${j.id}`, severity: 'warn', at: round(series[i + 2].t), message: `${j.id} shakes back and forth at ${series[i + 2].t.toFixed(1)}s.`, fix }); break; }
   }
+  // anticipation: a big, quick turn that starts from rest with no small wind-up the other way reads as stiff (a note, not a fault)
+  for (const j of rig.joints) {
+    const deg = series.map((q) => q.pose.get(j.id)!.degrees);
+    const d0 = deg[0];
+    const onset = deg.findIndex((v) => Math.abs(v - d0) > 1.5);
+    if (onset < 1) continue;
+    const t0 = series[onset].t;
+    const after = series.filter((q) => q.t >= t0 && q.t <= t0 + 0.5).map((q) => q.pose.get(j.id)!.degrees - deg[onset - 1]);
+    const swing = after.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+    if (Math.abs(swing) < 25) continue;
+    const windup = after.some((v) => Math.sign(v) === -Math.sign(swing) && Math.abs(v) >= 2);
+    if (!windup) findings.push({ id: `no-anticipation:${j.id}`, severity: 'info', at: round(t0), message: `${j.id} turns ${Math.abs(swing).toFixed(0)}° within half a second at ${t0.toFixed(1)}s with no small wind-up the other way first, which can look stiff. A few degrees back before the move gives it anticipation.` });
+  }
   // visibility: how far the best-moving joint travels, against the picture size
   let best = 0;
   for (const j of rig.joints) { let path = 0; for (let i = 1; i < series.length; i++) { const a = series[i - 1].pose.get(j.id)!, b = series[i].pose.get(j.id)!; path += Math.hypot(b.x - a.x, b.y - a.y); } best = Math.max(best, path); }

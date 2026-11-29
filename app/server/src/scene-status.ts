@@ -116,3 +116,19 @@ export function artifactImpact(engine: Engine, id: string): ImpactItem[] {
   return engine.downstream(id).map((d) => ({ id: d.id, label: d.label, kind: d.kind, lang: d.lang_code, format: d.format, scene_id: d.scene_id, state: d.state, would_revoke: d.state === 'approved' || d.state === 'awaiting_review' }))
     .sort((a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label));
 }
+
+export interface RenderFreshness { final_render_id: string; lang: string | null; format: string | null; state: string; built_from: string | null; composition_now: string | null; current: boolean; reason: string | null }
+
+/** Whether each finished-video record still matches the composition it was built from (renders as dependency records, DEP-01). Read-only. */
+export function renderFreshness(engine: Engine, projectId: string): RenderFreshness[] {
+  const comps = engine.list(projectId, { kind: 'composition' });
+  return engine.list(projectId, { kind: 'final_render' }).filter((f) => f.current_version_id).map((f) => {
+    const content = engine.getContent(f.id) as { composition_version?: string } | null;
+    const comp = comps.find((c) => c.lang_code === f.lang_code && c.format === f.format);
+    const built = content?.composition_version ?? null;
+    const now = comp?.current_version_id ?? null;
+    const current = !!built && built === now && comp?.state !== 'needs_revision';
+    return { final_render_id: f.id, lang: f.lang_code, format: f.format, state: f.state, built_from: built, composition_now: now, current,
+      reason: current ? null : !comp ? 'The composition for this video no longer exists.' : comp.state === 'needs_revision' ? 'The composition needs revision (something it depends on changed), so this video is out of date.' : 'The composition was saved again after this video was rendered.' };
+  });
+}

@@ -161,3 +161,16 @@ test('softening eases hard keys without changing any value or time, leaves solve
   assert.throws(() => correctMotion(arm, hard, rig, 'smooth', []), /Choose the parts/);
   assert.throws(() => correctMotion(arm, undefined, rig, 'smooth', ['upper']), /Save an animation/);
 });
+
+test('a big turn from rest with no wind-up gets a note; one with a small opposite lead-in does not', () => {
+  const turn = (keys: { time: number; value: number; ease?: string }[]) => {
+    const m = readMotion({ duration: 3, tracks: [{ target: 'pelvis', property: 'rotate', pivot: [0, 130], keys }] }, art);
+    return inspectMotion(art, m, readRig({ joints: [{ id: 'hip', target: 'pelvis', pivot: [0, 130] }] }, art, m)).findings.filter((f) => f.id.startsWith('no-anticipation'));
+  };
+  const stiff = turn([{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 1.3, value: 40, ease: 'smooth' }, { time: 3, value: 40 }]);
+  assert.deepEqual(stiff.map((f) => [f.id, f.severity]), [['no-anticipation:hip', 'info']]);
+  assert.ok(Math.abs(stiff[0].at! - 1) < 0.2);
+  assert.deepEqual(turn([{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 1.15, value: -6, ease: 'smooth' }, { time: 1.45, value: 40, ease: 'smooth' }, { time: 3, value: 40 }]), [], 'a few degrees back first is anticipation');
+  assert.deepEqual(turn([{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 2.5, value: 40, ease: 'smooth' }, { time: 3, value: 40 }]), [], 'a slow turn is not a quick one');
+  assert.deepEqual(turn([{ time: 0, value: 0 }, { time: 3, value: 8 }]), [], 'a small turn is not a big one');
+});
