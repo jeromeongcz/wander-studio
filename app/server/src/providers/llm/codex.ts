@@ -107,7 +107,7 @@ export function codexProvider(bin = process.env.WANDER_CODEX_BIN): TextLLMProvid
           const model = configOptions?.find((option) => option.category === 'model');
           if (model?.type !== 'select') throw new LLMProviderError('PROVIDER_ERROR', 'Codex ACP did not provide a model list');
           return model.options.flatMap((option) => 'options' in option ? option.options : [option])
-            .map((option) => ({id:option.value,name:option.name,reasoning:((option as any)._meta?.reasoningEfforts?.values??[]).filter((x:unknown)=>typeof x==='string'),source:'Codex ACP session configuration',discoveredAt:new Date().toISOString()}));
+            .map((option) => ({id:option.value,name:option.name,reasoning:(Object.entries((option as any)._meta??{}).find(([key])=>key.endsWith('reasoningEfforts'))?.[1] && (Object.entries((option as any)._meta??{}).find(([key])=>key.endsWith('reasoningEfforts'))?.[1] as any)?.values??[]).filter((x:unknown)=>typeof x==='string'),source:'Codex ACP session configuration',discoveredAt:new Date().toISOString()}));
         });
       } catch (error) {
         if (error instanceof LLMProviderError) throw error;

@@ -1,3 +1,5 @@
+import { repairGenerated } from '../local-repair.ts';
+import type { WorkflowStage } from '../workflow.ts';
 import { createHash } from 'node:crypto';
 import { SaxesParser } from 'saxes';
 import { drawingTarget, parseArtwork as parseSafeDrawing } from './model.ts';
@@ -30,6 +32,8 @@ export const ART_DIRECTIONS = {
 export type ArtDirection = keyof typeof ART_DIRECTIONS;
 export type IllustrationQuality = 'draft' | 'standard' | 'professional' | 'studio';
 export interface AnimatedGenerationSettings extends AnimatedGenerationControls {
+  allowAIRepair?:boolean;
+  adaptive?:boolean;
   mode?: 'static' | 'animated' | 'mixed';
   quality?: IllustrationQuality;
   style?: string;
@@ -146,7 +150,7 @@ const artError = (message: string) => new EngineError('PROVIDER_ERROR', message)
 function parseObject(answer: string, limit: number, label: string): Record<string, unknown> {
   if (bytes(answer) > limit) throw artError(`${label} exceeded its output budget.`);
   const clean = answer.replace(/^\uFEFF/, '').trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, '$1').trim();
-  try { return obj(JSON.parse(clean)); } catch { /* Try a JSON object embedded in provider commentary or a code fence. */ }
+  try { return repairGenerated(clean,'json',x=>obj(JSON.parse(x))).value; } catch { /* Try a JSON object embedded in provider commentary or a code fence. */ }
   for (let start = clean.indexOf('{'); start >= 0; start = clean.indexOf('{', start + 1)) {
     let depth = 0, quoted = false, escaped = false;
     for (let end = start; end < clean.length; end++) {
@@ -160,7 +164,7 @@ function parseObject(answer: string, limit: number, label: string): Record<strin
       if (char === '"') quoted = true;
       else if (char === '{') depth++;
       else if (char === '}' && --depth === 0) {
-        try { return obj(JSON.parse(clean.slice(start, end + 1))); } catch { break; }
+        try { return repairGenerated(clean.slice(start,end+1),'json',x=>obj(JSON.parse(x))).value; } catch { break; }
       }
     }
   }
@@ -442,7 +446,7 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   const reviewFallback = overrides.reviewFallback ?? settings.reviewFallback ?? 'source-only';
   const quality = s.quality ?? 'professional';
   const multi = s.strategy ? s.strategy === 'multi-pass' : quality !== 'draft';
-  const on = (key: AnimatedOptionalStage, def = false) => stages[key] ?? def;
+  const on = (key: AnimatedOptionalStage, def = false) => stages[key] ?? (s.adaptive&&['anatomy','environmentMaterials','lighting','texture'].includes(key)?false:def);
   const has = (name: 'character' | 'environment' | 'dialogue' | 'camera') => s[name] ?? (name === 'character' || name === 'environment');
   const dialogueCues = readTimedMouthCues(o.dialogueCues, scene.duration);
   if (dialogueCues?.length && !has('dialogue')) throw new EngineError('VALIDATION', 'Enable dialogue motion before supplying timed mouth cues.');
@@ -467,6 +471,7 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
     const operation = async () => {
       const output = await provider.generateText({
         model, prompt: request, signal: opSignal, tools: '',
+        workflowStage:({baseArtwork:'artwork',motion:'animation',artDirection:'visualDirection',composition:'visualDirection',anatomy:'minorCorrection',lighting:'minorCorrection',texture:'minorCorrection',environmentMaterials:'minorCorrection',targetedCorrections:'complexCorrection',animationPreparation:'motionPlanning'} as Record<string,WorkflowStage>)[stage??'']??'inspection',
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(o.onTokenUsage ? { onUsage: (usage: LLMTokenUsage) => o.onTokenUsage?.(label, usage) } : {}),
       });
@@ -624,11 +629,12 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
     });
     const drawArtwork = async (prompt: string) => {
       const candidate = parseArtwork(await send('baseArtwork', 'Layered vector artwork', prompt));
-      try { return materialize(candidate); }
+      try { const fixed=repairGenerated(candidate,'svg',materialize);if(fixed.repaired)record('deterministic-artwork-repair','complete',fixed.changes.join('; '));return fixed.value; }
       catch (error) {
         const malformedXml = error instanceof EngineError && error.code === 'VALIDATION' && error.message === 'Invalid SVG XML.';
         const invalidIds = error instanceof EngineError && error.code === 'VALIDATION' && error.message === 'SVG layer IDs must be valid and unique.';
         if (svgValidationRepairUsed || (!malformedXml && !invalidIds)) throw error;
+        if(!s.allowAIRepair)throw new EngineError('AI_REPAIR_REQUIRED','Local syntax repair could not validate this artwork. Explicitly enable AI repair or edit/import it locally; no AI repair request was sent.');
         svgValidationRepairUsed = true;
         step(0.28, invalidIds ? 'Repairing invalid SVG layer IDs' : 'Repairing malformed SVG markup');
         const idProblems = invalidIds ? svgIdProblems(candidate) : { duplicates: [], invalid: [] };

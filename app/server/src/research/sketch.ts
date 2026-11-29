@@ -1,3 +1,4 @@
+import { repairGenerated } from '../local-repair.ts';
 import type { TextLLMProvider } from '../providers/llm/types.ts';
 import { professionalIllustrationGuidance } from '../animation/generate.ts';
 // Storyboard sketch frames: Claude (with no tools) draws one vector illustration per scene. The vector file is untrusted
@@ -335,12 +336,14 @@ export class SketchArtist {
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
     let call = 0;
-    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => active.generateText({ prompt: instructions, model, signal: o.signal }));
+    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => active.generateText({ prompt: instructions, workflowStage:'artwork',model, signal: o.signal }));
     let svg: string;
     try {
-      svg = checkSvg(await generate(prompt), size);
+      const repaired=repairGenerated(await generate(prompt),'svg',text=>checkSvg(text,size));
+      svg=repaired.value;if(repaired.repaired)ctx.log('Local artwork repair: '+repaired.changes.join('; '));
     } catch (error) {
       if ((error as Error).message !== 'The drawing is not well-formed SVG XML') throw error;
+      if(!this.s.ai.settings || !this.s.ai.settings.providers[active.id]?.profiles[this.s.ai.settings.providers[active.id].active]?.allowAIRepair)throw new EngineError('AI_REPAIR_REQUIRED','Local SVG repair could not validate the output. Explicitly enable AI repair or edit/import the SVG locally.');
       svg = checkSvg(await generate(`${prompt}\n\nThe previous drawing had invalid SVG XML. Redraw it from scratch. Quote every attribute value, close every element, and use valid XML entities. Return only the complete SVG.`), size);
     }
     ctx.signal.throwIfAborted();

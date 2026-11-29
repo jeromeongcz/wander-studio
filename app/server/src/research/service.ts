@@ -231,7 +231,7 @@ export class ResearchService {
         ctx.log(`Asking ${active.name} for ${want} topic(s)`);
         const avoid = [...existing, ...found.map((t) => t.title)];
         const prompt = buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid });
-        const request = () => active.generateText({ prompt, tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
+        const request = () => active.generateText({ workflowStage:'research',prompt, tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
         const text = ctx.checkpoint ? await ctx.checkpoint(`research:response:${i}`, { provider: active.id, model: model ?? null, prompt }, request) : await request();
         try {
           const v = validateTopics(parseModelJson(text), { max: want, avoid });
