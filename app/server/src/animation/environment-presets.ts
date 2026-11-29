@@ -15,7 +15,7 @@ const name = (v: unknown, what: string): string => (typeof v === 'string' && v.l
 const round = (x: number) => Number(x.toFixed(4));
 
 type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'opacity' | 'visibility'; pivot?: Point; keys: { time: number; value: number | Point | string; ease?: string }[] };
-export const ENVIRONMENT_KINDS = ['sway', 'water', 'clouds', 'fog', 'fire', 'fall', 'rise', 'creature', 'creatures', 'glow', 'daylight'] as const;
+export const ENVIRONMENT_KINDS = ['sway', 'water', 'clouds', 'fog', 'fire', 'fall', 'rise', 'creature', 'creatures', 'glow', 'daylight', 'chain', 'particles'] as const;
 const SAMPLES = 8; // keys per cycle for a smooth sine
 const MAX_KEYS = 78;
 
@@ -65,8 +65,9 @@ export function compileEnvironment(value: unknown, duration: number): Track[] {
     const e = record(raw, 'An environment effect');
     const kind = e.kind;
     if (typeof kind !== 'string' || !(ENVIRONMENT_KINDS as readonly string[]).includes(kind)) bad(`An effect is one of: ${ENVIRONMENT_KINDS.join(', ')}.`);
-    const target = kind === 'creatures' ? '' : name(e.target, 'The effect target'); // a crowd names its members instead
-    if (kind !== 'creatures') {
+    const multi = kind === 'creatures' || kind === 'chain' || kind === 'particles';
+    const target = multi ? '' : name(e.target, 'The effect target'); // a crowd, a chain or a swarm names its members instead
+    if (!multi) {
       const key = `${kind}|${target}`;
       if (used.has(key)) bad(`${target} already has a ${kind} effect.`);
       used.add(key);
@@ -130,6 +131,49 @@ export function compileEnvironment(value: unknown, duration: number): Track[] {
           used.add(k);
           const mr = seeded(Math.floor(num(e.seed ?? 1, 0, 2 ** 31, 'effect seed')) * 7919 + i * 104729);
           out.push(...creatureTracks(duration, { ...e, target: member }, mr, wanted(8) * (0.7 + 0.6 * mr()), 0.7 + 0.6 * mr()));
+        });
+        break;
+      }
+      case 'chain': {
+        // a wave travelling down a chain of segments (a tentacle, tail, rope, long hair): each segment turns about its own joint, a
+        // little later than the one before it and a little further, which reads as bending along its length. Segment art is nested or not.
+        const segs: unknown[] = Array.isArray(e.targets) && e.targets.length >= 2 && e.targets.length <= 12 ? e.targets : bad('Give 2–12 segment groups, from the root to the tip.');
+        const joints: unknown[] = Array.isArray(e.pivots) && e.pivots.length === segs.length ? e.pivots : bad('Give one pivot per segment.');
+        const degrees = num(e.degrees ?? 8, 0.5, 40, 'chain bend');
+        const lag = num(e.lag ?? 0.12, 0, 0.5, 'chain lag');
+        const grow = num(e.grow ?? 0.25, 0, 1, 'chain growth');
+        segs.forEach((t, i) => {
+          const seg = name(t, 'A chain segment');
+          const k = `sway|${seg}`;
+          if (used.has(k)) bad(`${seg} already has a turning effect.`);
+          used.add(k);
+          out.push({ target: seg, property: 'rotate', pivot: pair(joints[i], 'chain pivot'), keys: sine(duration, wanted(2.4), phase - i * lag, (v) => round(degrees * (1 + grow * i) * v)) });
+        });
+        break;
+      }
+      case 'particles': {
+        // fireflies, sparks, dust motes: each named group wanders on its own small loop and twinkles. Seeded, so repeatable; a whole
+        // number of cycles per clip, so the clip loops. Needs one drawn group per particle.
+        const swarm: unknown[] = Array.isArray(e.targets) && e.targets.length >= 1 && e.targets.length <= 24 ? e.targets : bad('Give 1–24 particle groups.');
+        const op = Array.isArray(e.opacity) ? e.opacity : [];
+        const reach = num(e.reach ?? 24, 1, 400, 'particle reach');
+        const lo = num(op[0] ?? 0.25, 0, 1, 'particle opacity'), hi = num(op[1] ?? 1, 0, 1, 'particle opacity');
+        if (lo > hi) bad('Particle opacity needs the lower value first.');
+        swarm.forEach((t, i) => {
+          const p = name(t, 'A particle');
+          for (const prop of ['translate', 'opacity']) { const k = `${prop}|${p}`; if (used.has(k)) bad(`${p} already has a ${prop} effect.`); used.add(k); }
+          const pr = seeded(Math.floor(num(e.seed ?? 1, 0, 2 ** 31, 'effect seed')) * 6151 + i * 7727);
+          const ph1 = pr(), ph2 = pr(), ax = reach * (0.5 + 0.5 * pr()), ay = reach * (0.5 + 0.5 * pr());
+          const per = wanted(6) * (0.7 + 0.6 * pr());
+          const { period, cycles } = loopPeriod(duration, per);
+          const keys: Track['keys'] = [];
+          for (let j = 0; j <= cycles * SAMPLES; j++) {
+            const a = 2 * Math.PI * (j / SAMPLES);
+            keys.push({ time: round(Math.min(duration, (j * period) / SAMPLES)), value: [round(ax * Math.sin(a + 2 * Math.PI * ph1)), round(ay * Math.sin(2 * a + 2 * Math.PI * ph2))] as Point, ease: 'smooth' });
+          }
+          keys[keys.length - 1].time = duration;
+          out.push({ target: p, property: 'translate', keys });
+          out.push({ target: p, property: 'opacity', keys: sine(duration, per * 0.5, pr(), (v) => round(lo + ((hi - lo) * (v + 1)) / 2)) });
         });
         break;
       }

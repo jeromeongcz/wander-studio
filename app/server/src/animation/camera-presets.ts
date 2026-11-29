@@ -31,6 +31,8 @@ const DIRECTIONS = ['left_to_right', 'right_to_left', 'up', 'down'] as const;
  *   depth: 'background' | 'middle' | 'foreground' or a number from 0 (far) to 1 (near)
  *   travel: share of the picture's width (or height for up/down) the nearest layer moves
  *   zoom:   how much the nearest layer grows (negative shrinks), about the centre of the picture
+ *   path:   [{ time, x, y? }] a camera that follows a curve instead of a straight slide: where the camera is at each time,
+ *           as a share of the picture (x to the right, y down) from where it starts; the nearest layer moves that far the other way
  */
 export function compileCamera(value: unknown, duration: number, drawing: Drawing): Track[] {
   if (value === undefined) return [];
@@ -46,7 +48,23 @@ export function compileCamera(value: unknown, duration: number, drawing: Drawing
   const easing = p.easing === 'linear' ? 'linear' : p.easing === undefined || p.easing === 'smooth' ? 'smooth' : bad('Easing is smooth or linear.');
   const shake = num(p.shake ?? rules?.shake ?? 0, 0, 20, 'shake');
   const seed = Math.floor(num(p.seed ?? 1, 0, 2 ** 31, 'shake seed'));
-  if (travel === 0 && zoom === 0 && shake === 0) bad('Choose some travel, zoom or shake.');
+  let path: { time: number; x: number; y: number }[] | undefined;
+  if (p.path !== undefined) {
+    if (!Array.isArray(p.path) || p.path.length < 2 || p.path.length > 12) bad('A camera path has 2–12 points.');
+    let last = -1;
+    path = (p.path as unknown[]).map((raw) => {
+      const q = record(raw, 'A camera path point');
+      const time = num(q.time, 0, duration, 'path time');
+      if (time <= last) bad('Camera path times must increase.');
+      last = time;
+      return { time: round(time), x: num(q.x ?? 0, -1, 1, 'path x'), y: num(q.y ?? 0, -1, 1, 'path y') };
+    });
+    if (path[0].time > 0) path.unshift({ time: 0, x: path[0].x, y: path[0].y });
+    if (path.at(-1)!.time < duration) path.push({ time: duration, x: path.at(-1)!.x, y: path.at(-1)!.y });
+    if (path.every((q) => q.x === path![0].x && q.y === path![0].y)) bad('A camera path must move somewhere.');
+  }
+  if (path && shake > 0) bad('A camera path cannot also shake; use a shot with shake or a path.');
+  if (travel === 0 && zoom === 0 && shake === 0 && !path) bad('Choose some travel, zoom, shake or a path.');
   const axisX = direction === 'left_to_right' || direction === 'right_to_left';
   const sign = direction === 'left_to_right' || direction === 'up' ? -1 : 1; // the world slides against the camera
   const seen = new Set<string>();
@@ -62,7 +80,11 @@ export function compileCamera(value: unknown, duration: number, drawing: Drawing
     const depth = typeof l.depth === 'number' ? num(l.depth, 0, 1, 'layer depth') : typeof l.depth === 'string' && l.depth in DEPTHS ? DEPTHS[l.depth as keyof typeof DEPTHS] : bad('A layer depth is background, middle, foreground or a number from 0 to 1.');
     const dist = travel * (axisX ? w : h) * depth * sign;
     const move = (f: number): Point => (axisX ? [round(dist * f), 0] : [0, round(dist * f)]);
-    if (travel > 0) out.push({ target, property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: duration, value: move(1), ease: easing }] });
+    if (path) {
+      // the camera moves along the path, the world the other way, more for near layers
+      const x0 = path[0].x, y0 = path[0].y;
+      out.push({ target, property: 'translate', keys: path.map((q, i) => ({ time: q.time, value: [round(-(q.x - x0) * w * depth), round(-(q.y - y0) * h * depth)] as Point, ...(i ? { ease: easing } : {}) })) });
+    } else if (travel > 0) out.push({ target, property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: duration, value: move(1), ease: easing }] });
     if (zoom !== 0) {
       const z = 1 + zoom * depth;
       out.push({ target, property: 'scale', pivot: [round(w / 2), round(h / 2)], keys: [{ time: 0, value: [1, 1] }, { time: duration, value: [round(z), round(z)], ease: easing }] });

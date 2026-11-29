@@ -171,3 +171,38 @@ test('lamp glow flickers and returns to full; daylight darkens and lightens once
   assert.ok(Math.abs(op(4) - 0.6) < 0.01, `darkest at the middle: ${op(4)}`);
   assert.throws(() => readMotion({ duration: 8, environment: { effects: [{ kind: 'daylight', target: 'shade', opacity: [0.9, 0.1] }] } }, creatureArt), /lower value first/);
 });
+
+const tentacle = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+  <g id="t1"><rect x="100" y="100" width="12" height="40"/><g id="t2"><rect x="100" y="140" width="10" height="40"/><g id="t3"><rect x="100" y="180" width="8" height="40"/></g></g></g>
+  <g id="f1"><circle cx="300" cy="100" r="3"/></g><g id="f2"><circle cx="320" cy="120" r="3"/></g><g id="f3"><circle cx="340" cy="90" r="3"/></g></svg>`);
+const rotAt = (m: ReturnType<typeof readMotion>, id: string, t: number) => Number(/rotate\(([-\d.]+)/.exec(parseArtwork(drawFrame(tentacle, m, t, 400, 400)).ids.get(id)?.attr.transform ?? '')?.[1] ?? 0);
+
+test('a chain bends along its length: each segment is later and wider than the one before, and the clip loops', () => {
+  const chain = { effects: [{ kind: 'chain', targets: ['t1', 't2', 't3'], pivots: [[106, 100], [105, 140], [104, 180]], degrees: 10, lag: 0.15, period: 2 }] };
+  const m = readMotion({ duration: 6, environment: chain }, tentacle);
+  assert.equal(m.tracks.length, 3);
+  const peak = (id: string) => Math.max(...Array.from({ length: 60 }, (_, i) => Math.abs(rotAt(m, id, i / 10))));
+  assert.ok(peak('t3') > peak('t2') && peak('t2') > peak('t1'), `tip swings widest: ${peak('t1')} ${peak('t2')} ${peak('t3')}`);
+  const firstPeak = (id: string) => { let best = 0, at = 0; for (let i = 0; i <= 20; i++) { const v = Math.abs(rotAt(m, id, i / 10)); if (v > best) { best = v; at = i; } } return at; };
+  assert.ok(firstPeak('t2') !== firstPeak('t1') || firstPeak('t3') !== firstPeak('t2'), 'the segments are out of step with each other');
+  assert.equal(rotAt(m, 't2', 0), rotAt(m, 't2', 6), 'the first and last frames match, so it loops');
+  assert.deepEqual(readMotion({ duration: 6, environment: chain }, tentacle), m, 'deterministic');
+  assert.throws(() => readMotion({ duration: 6, environment: { effects: [{ kind: 'chain', targets: ['t1', 't2'], pivots: [[0, 0]] }] } }, tentacle), /one pivot per segment/);
+  assert.throws(() => readMotion({ duration: 6, environment: { effects: [{ kind: 'chain', targets: ['t1'], pivots: [[0, 0]] }] } }, tentacle), /2–12/);
+});
+
+test('particles each wander on their own loop and twinkle; the same seed gives the same swarm', () => {
+  const swarm = (seed: number) => readMotion({ duration: 8, environment: { effects: [{ kind: 'particles', targets: ['f1', 'f2', 'f3'], reach: 30, opacity: [0.2, 1], seed }] } }, tentacle);
+  const a = swarm(5);
+  assert.equal(a.tracks.length, 6, 'a position track and a twinkle track for each');
+  const pos = (m: ReturnType<typeof readMotion>, id: string) => m.tracks.find((t) => t.target === id && t.property === 'translate')!.keys.map((k) => JSON.stringify(k.value)).join();
+  assert.notEqual(pos(a, 'f1'), pos(a, 'f2'), 'each moves differently');
+  assert.deepEqual(swarm(5), a);
+  assert.notEqual(pos(swarm(6), 'f1'), pos(a, 'f1'), 'another seed, another swarm');
+  const tw = a.tracks.find((t) => t.target === 'f1' && t.property === 'opacity')!.keys.map((k) => k.value as number);
+  assert.ok(Math.min(...tw) >= 0.2 - 1e-6 && Math.max(...tw) <= 1 + 1e-6 && Math.max(...tw) - Math.min(...tw) > 0.5, 'twinkles between its limits');
+  const t0 = a.tracks.find((t) => t.target === 'f1' && t.property === 'translate')!.keys;
+  assert.deepEqual(t0[0].value, t0.at(-1)!.value, 'returns to where it began');
+  assert.ok(t0.every((k) => Math.abs((k.value as number[])[0]) <= 30.01 && Math.abs((k.value as number[])[1]) <= 30.01), 'stays within its reach');
+  assert.throws(() => readMotion({ duration: 8, environment: { effects: [{ kind: 'particles', targets: [] }] } }, tentacle), /1–24/);
+});

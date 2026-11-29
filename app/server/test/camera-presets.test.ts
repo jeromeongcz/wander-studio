@@ -70,7 +70,7 @@ test('bad camera specs are refused clearly', () => {
   refuses({ parallax: { shot: 'crash_zoom', layers } }, /one of/);
   refuses({ parallax: { layers, travel: 0.9 } }, /parallax travel/);
   refuses({ parallax: { layers, direction: 'sideways' } }, /direction is/);
-  refuses({ parallax: { layers, travel: 0 } }, /some travel, zoom or shake/);
+  refuses({ parallax: { layers, travel: 0 } }, /some travel, zoom, shake or a path/);
   refuses({ parallax: { layers, easing: 'bounce' } }, /Easing/);
   assert.deepEqual(compileCamera(undefined, 5, art), []);
 });
@@ -80,4 +80,17 @@ test('depth parallax coexists with other motion on different parts', () => {
   const both = readMotion({ duration, tracks: base.tracks, camera: { parallax: { layers, travel: 0.1 } } }, art);
   assert.equal(both.tracks.length, base.tracks.length + 3);
   assert.deepEqual(both.tracks[0], base.tracks[0]);
+});
+
+test('a camera path follows a curve: layers move with the path, more for near layers, and come back when the path does', () => {
+  const path = [{ time: 0, x: 0, y: 0 }, { time: 2, x: 0.2, y: 0.05 }, { time: 4, x: 0.2, y: -0.05 }, { time: 5, x: 0, y: 0 }];
+  const m = readMotion({ duration, camera: { parallax: { layers, path } } }, art);
+  const ty = (id: string, t: number) => Number(/translate\([-\d.]+[ ,]+([-\d.]+)/.exec(parseArtwork(drawFrame(art, m, t, 400, 600)).ids.get(id)?.attr.transform ?? '')?.[1] ?? 0);
+  assert.ok(Math.abs(tx(m, 'grass', 2) - -400 * 0.2) < 0.5, 'the nearest layer moves the whole way at the first bend');
+  assert.ok(Math.abs(tx(m, 'sky', 2) - -400 * 0.2 * DEPTHS.background) < 0.5, 'a far layer a fraction of it');
+  assert.ok(ty('grass', 2) < 0 && ty('grass', 4) > 0, 'it curves: down first, then up');
+  assert.equal(tx(m, 'grass', 5), 0, 'and ends where it began');
+  assert.throws(() => readMotion({ duration, camera: { parallax: { layers, path: [{ time: 0, x: 0 }, { time: 1, x: 0 }] } } }, art), /must move somewhere/);
+  assert.throws(() => readMotion({ duration, camera: { parallax: { layers, path: [{ time: 2, x: 0 }, { time: 1, x: 0.1 }] } } }, art), /times must increase/);
+  assert.throws(() => readMotion({ duration, camera: { parallax: { layers, path, shake: 3 } } }, art), /cannot also shake/);
 });
