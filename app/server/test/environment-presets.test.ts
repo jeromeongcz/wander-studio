@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { drawFrame, parseArtwork, readMotion } from '../src/animation/model.ts';
+import { compileEnvironment, loopPeriod } from '../src/animation/environment-presets.ts';
+
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600">
+  <g id="sky"><g id="clouds"><path d="M20 40h80v20h-80z" fill="#fff"/></g></g>
+  <g id="trees"><g id="oak"><path d="M180 300h20v200h-20z" fill="#352"/></g><g id="grass"><path d="M0 500h400v100H0z" fill="#3a3"/></g></g>
+  <g id="river"><path d="M0 420h400v60H0z" fill="#38c"/></g><g id="fog"><path d="M0 300h400v120H0z" fill="#ddd"/></g>
+  <g id="flame"><path d="M300 440l10-40 10 40z" fill="#f90"/></g><g id="rain"><path d="M50 0v1200" stroke="#9cf"/></g><g id="smoke"><path d="M320 380h20v40h-20z" fill="#999"/></g>
+</svg>`;
+const art = parseArtwork(svg);
+const duration = 6;
+const spec = (over: Record<string, unknown> = {}) => ({
+  wind: { strength: 0.8, direction: 1 },
+  effects: [
+    { kind: 'sway', target: 'oak', pivot: [190, 500], degrees: 5, seed: 1 },
+    { kind: 'sway', target: 'grass', pivot: [200, 600], degrees: 2, seed: 2, wind: 0.3 },
+    { kind: 'water', target: 'river', flow: 8, ripple: 0.03, pivot: [200, 420], seed: 3 },
+    { kind: 'clouds', target: 'clouds', travel: 60, seed: 4 },
+    { kind: 'fog', target: 'fog', seed: 5 },
+    { kind: 'fire', target: 'flame', pivot: [310, 440], seed: 6 },
+    { kind: 'fall', target: 'rain', tile: 120 },
+    { kind: 'rise', target: 'smoke', tile: 90, opacity: 0.7 },
+  ],
+  ...over,
+});
+const tracks = () => compileEnvironment(spec(), duration);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+test('every effect loops seamlessly: first and last keys match (or differ by exactly one pattern tile) and the whole clip loops', () => {
+  for (const t of tracks()) {
+    const first = t.keys[0].value, last = t.keys.at(-1)!.value;
+    const tiled = t.target === 'rain' || t.target === 'smoke'; // sawtooth effects: each cycle restarts where the last one ended, hidden by the pattern repeating (smoke is fully faded then)
+    if (t.target === 'smoke' && t.property === 'opacity') assert.equal(t.keys.at(-1)!.value, 0, 'smoke has faded out exactly when its cycle restarts');
+    if (!tiled) assert.ok(same(first, last), `${t.target} ${t.property}: ${JSON.stringify(first)} vs ${JSON.stringify(last)}`);
+    assert.equal(t.keys[0].time, 0);
+    assert.equal(t.keys.at(-1)!.time, duration);
+    assert.ok(t.keys.length <= 80, `${t.target} stays within the key limit: ${t.keys.length}`);
+    assert.ok(t.keys.every((k, i, all) => i === 0 || k.time > all[i - 1].time), `${t.target} keys strictly increase`);
+  }
+  const m = readMotion({ duration, environment: spec() }, art);
+  const at = (t: number) => drawFrame(art, m, t, 400, 600);
+  // untiled effects look identical at the start and end of the clip; tiled ones differ by exactly a tile, which the pattern repeats
+  const strip = (s: string) => s.replace(/<g id="(rain|smoke)"[^>]*>/g, '<g id="$1">');
+  assert.equal(strip(at(0)), strip(at(duration)));
+});
+
+test('a falling pattern slides exactly one tile per cycle, so each cycle ends where it began', () => {
+  const rain = tracks().find((t) => t.target === 'rain')!;
+  const { cycles } = loopPeriod(duration, 1.4, 2);
+  assert.equal(rain.keys.length, cycles * 2);
+  const ends = rain.keys.filter((_, i) => i % 2 === 1).map((k) => (k.value as number[])[1]);
+  assert.ok(ends.every((v) => v === 120));
+  assert.equal((rain.keys[0].value as number[])[1], 0);
+  assert.ok((tracks().find((t) => t.target === 'smoke' && t.property === 'translate')!.keys.at(-1)!.value as number[])[1] === -90, 'smoke rises');
+});
+
+test('effects are independent and repeatable: same seed, same tracks; another seed shifts only that effect', () => {
+  assert.ok(same(tracks(), tracks()));
+  const other = compileEnvironment(spec({ effects: spec().effects.map((e) => (e.target === 'oak' ? { ...e, seed: 99 } : e)) }), duration);
+  const a = tracks();
+  const changed = a.filter((t, i) => !same(t, other[i])).map((t) => t.target);
+  assert.deepEqual(changed, ['oak']);
+  // two trees with different seeds do not sway in lockstep
+  const pair = compileEnvironment({ effects: [{ kind: 'sway', target: 'oak', pivot: [0, 0], seed: 1 }, { kind: 'sway', target: 'grass', pivot: [0, 0], seed: 2 }] }, duration);
+  assert.notDeepEqual(pair[0].keys.map((k) => k.value), pair[1].keys.map((k) => k.value));
+});
+
+test('wind drives sway: stronger wind moves more and leans downwind; weight 0 means a calm tree', () => {
+  const amp = (strength: number, weight = 1, direction = 1) => {
+    const t = compileEnvironment({ wind: { strength, direction }, effects: [{ kind: 'sway', target: 'oak', pivot: [190, 500], degrees: 6, wind: weight, seed: 1 }] }, duration)[0];
+    const v = t.keys.map((k) => k.value as number);
+    return { span: Math.max(...v) - Math.min(...v), mean: v.reduce((n, x) => n + x, 0) / v.length };
+  };
+  assert.ok(amp(1).span > amp(0.2).span * 1.8, 'a gale sways more than a breeze');
+  assert.ok(amp(1, 0).span < amp(1, 1).span, 'a sheltered tree sways less');
+  assert.ok(amp(1, 1, 1).mean > 0 && amp(1, 1, -1).mean < 0, 'it leans the way the wind blows');
+});
+
+test('periods are fitted to the clip, including long clips, so loops stay seamless and within limits', () => {
+  assert.deepEqual(loopPeriod(6, 3.2), { period: 3, cycles: 2 });
+  const long = loopPeriod(60, 1);
+  assert.ok(long.cycles * 8 + 1 <= 78 && Math.abs(long.period * long.cycles - 60) < 1e-9);
+  const m = readMotion({ duration: 60, environment: { effects: [{ kind: 'sway', target: 'oak', pivot: [190, 500], period: 0.5 }] } }, art);
+  assert.ok(m.tracks[0].keys.length <= 80);
+});
+
+test('effects play in real frames: sway rotates, clouds move, fog fades, fire changes height', () => {
+  const m = readMotion({ duration, environment: spec() }, art);
+  const t = (id: string, time: number) => parseArtwork(drawFrame(art, m, time, 400, 600)).ids.get(id)?.attr;
+  const rot = (time: number) => Number(/rotate\(([-\d.]+)/.exec(t('oak', time)!.transform ?? '')?.[1] ?? 0);
+  assert.ok(new Set([0.5, 1, 1.5, 2, 2.5].map(rot).map((v) => v.toFixed(2))).size > 2, 'the tree moves over time');
+  assert.notEqual(t('clouds', 1)?.transform, t('clouds', 4)?.transform);
+  assert.notEqual(t('fog', 0.4)?.opacity, t('fog', 2.2)?.opacity);
+  assert.notEqual(t('flame', 0.5)?.transform, t('flame', 1.7)?.transform);
+});
+
+test('bad specs are refused clearly', () => {
+  const refuses = (environment: unknown, re: RegExp) => assert.throws(() => readMotion({ duration, environment }, art), re);
+  refuses({ effects: [] }, /1–24/);
+  refuses({ effects: [{ kind: 'tornado', target: 'oak' }] }, /one of/);
+  refuses({ effects: [{ kind: 'sway', target: 'oak' }] }, /pivot/);
+  refuses({ effects: [{ kind: 'sway', target: 'oak', pivot: [0, 0], degrees: 90 }] }, /sway angle/);
+  refuses({ effects: [{ kind: 'sway', target: 'ghost', pivot: [0, 0] }] }, /./);
+  refuses({ effects: [{ kind: 'sway', target: 'oak', pivot: [0, 0] }, { kind: 'sway', target: 'oak', pivot: [0, 0] }] }, /already has/);
+  refuses({ effects: [{ kind: 'fall', target: 'rain' }] }, /tile/);
+  refuses({ effects: [{ kind: 'fog', target: 'fog', opacity: [0.9, 0.2] }] }, /lower value first/);
+  refuses({ wind: { strength: 3 }, effects: [{ kind: 'clouds', target: 'clouds' }] }, /wind strength/);
+  assert.deepEqual(compileEnvironment(undefined, 5), []);
+});
+
+test('environment effects coexist with character presets and other motion without disturbing them', () => {
+  const base = readMotion({ duration, cycles: [{ target: 'oak', property: 'opacity', from: 1, to: 0.9, period: 2 }] }, art);
+  const both = readMotion({ duration, cycles: [{ target: 'oak', property: 'opacity', from: 1, to: 0.9, period: 2 }], environment: { effects: [{ kind: 'clouds', target: 'clouds' }] } }, art);
+  assert.equal(both.tracks.length, base.tracks.length + 1);
+  assert.deepEqual(both.tracks.find((x) => x.target === 'oak'), base.tracks.find((x) => x.target === 'oak'));
+});

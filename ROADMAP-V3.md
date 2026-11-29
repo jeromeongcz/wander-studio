@@ -39,7 +39,7 @@ Current main defines six steps in app/web/src/pipeline.ts. Split Storyboard & vi
 - [ ] V3-CHAR-03: Hair/clothing secondary motion and multi-character interactions; deterministic presets with manual overrides.
 
 ### Phase 3C — Living environments
-- [ ] V3-ENV-01: Independent wind, tree/grass sway, flowing water/ripples, clouds, fog, weather, fire/smoke and particles.
+- [ ] V3-ENV-01: Independent wind, tree/grass sway, flowing water/ripples, clouds, fog, weather, fire/smoke and particles. *Progress (tested through real frames; deterministic, CPU-light, no AI): `animation/environment-presets.ts` compiles `environment` specs into ordinary motion tracks: wind-driven tree/grass sway (strength, direction, per-effect weight; leans downwind), flowing water with an optional ripple swell, clouds, fog (drift and thicken), fire flicker (seeded), and falling/rising tiled patterns for rain, snow and smoke. Every effect loops seamlessly (periods fitted to the clip, equal first/last keys, sawtooth effects restart at a hidden boundary; frames at the start and end of a clip are identical), is independent (own seed, phase and wind weight; changing one seed changes only that effect) and stays within the 80-key track limit even for 60 s clips. Open: no editor UI (spec/JSON and AI motion output only), falling patterns need artwork drawn as a repeating tile, no automatic mapping from the Animation Direction environment_motion text to these effects, particles beyond tiled patterns.*
 - [ ] V3-ENV-02: Background creatures, procedural variation, seamless loops, dynamic lighting, shadows and reflections with CPU-friendly approximations.
 
 ### Phase 3D — Physics and interactions
@@ -299,3 +299,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 ## Phase 4 CAM slice handoff
 - Done: `camera-framing.ts` (`easeAt`, `windowAt`, `inspectFraming`, `suggestTracking`), `cameraFraming` service method + route, panel UI, `camera-framing.test.ts` (5). Found and fixed a rounding-outside-the-picture bug in the first draft of `suggestTracking`.
 - Next: environment motion (V3-ENV-01) or the DEP/UI-05 leftovers.
+
+## Phase 3C ENV slice handoff
+- Done: `environment-presets.ts` (`compileEnvironment`, `loopPeriod`), hook in `readMotion`, `environment-presets.test.ts` (8).
+- Next: V3-PHY-01 lightweight physics (springs, gravity, ground contact, attachments) on the same track model; then ENV-02 (creatures, lighting, shadows), UI for presets, DEP/UI-05 leftovers.
