@@ -310,7 +310,7 @@ test('text adapters send output token limits and return provider-reported usage'
   const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
   const reports: unknown[] = [];
   const openAIResponse = { choices: [{ message: { content: 'answer' } }], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 } };
-  const chatFetch = fakeFetch({ '/chat/completions': (req) => {
+  const chatFetch = fakeFetch({ '/models': () => Response.json({ data: [{ id: 'test', pricing: { prompt: 0, completion: 0 } }] }), '/chat/completions': (req) => {
     assert.equal(JSON.parse(String(req.body)).max_tokens, 80);
     return Response.json(openAIResponse);
   } });
@@ -330,4 +330,63 @@ test('text adapters send output token limits and return provider-reported usage'
     { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
     { inputTokens: 9, outputTokens: 2 },
   ]);
+});
+
+
+// ---- OpenRouter free-only enforcement at dispatch (AI-DEF-06) ----
+const catalogue = (extra: Record<string, unknown> = {}) => Response.json({ data: [
+  { id: 'vendor/free-one:free', pricing: { prompt: '0', completion: '0' } },
+  { id: 'vendor/paid-one', pricing: { prompt: '0.000001', completion: '0.000002' } },
+  { id: 'vendor/half-free', pricing: { prompt: '0', completion: '0.000002' } },
+  { id: 'vendor/no-price' },
+  ...Object.entries(extra).map(([id, pricing]) => ({ id, pricing })),
+] });
+
+test('openrouter refuses any model that is not verifiably free, before anything is sent', async () => {
+  const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
+  const sent: string[] = [];
+  const f = fakeFetch({ '/models': () => catalogue(), '/chat/completions': (req) => { sent.push(String(req.body)); return Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
+  const p = openRouterProvider({ apiKey: 'k', fetchFn: f });
+  assert.equal(await p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), 'ok');
+  assert.equal(JSON.parse(sent[0]).provider.allow_fallbacks, false, 'no routing to another endpoint');
+  for (const [model, why] of [['vendor/paid-one', /not free/], ['vendor/half-free', /not free/], ['vendor/no-price', /not free/], ['vendor/unknown', /not in OpenRouter's current model list/]] as const) {
+    await assert.rejects(p.generateText({ prompt: 'hi', model }), (e: Error) => why.test(e.message) && /Nothing was sent/.test(e.message), model);
+  }
+  assert.equal(sent.length, 1, 'only the free request was ever sent');
+});
+
+test('openrouter fails closed when pricing cannot be checked, and re-checks after the catalogue expires', async () => {
+  const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
+  let down = true, chats = 0, lists = 0;
+  const f = fakeFetch({ '/models': () => { lists++; return down ? new Response('no', { status: 500 }) : catalogue(); }, '/chat/completions': () => { chats++; return Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
+  const p = openRouterProvider({ apiKey: 'k', fetchFn: f, catalogueMs: 0 });
+  await assert.rejects(p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), /Could not verify/);
+  assert.equal(chats, 0);
+  down = false;
+  await p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' });
+  await p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' });
+  assert.equal(lists, 3, 'with an expired catalogue every request re-checks the price (stale pricing is never trusted)');
+  // a model that turns paid between requests is caught
+  let paid = false;
+  const g = openRouterProvider({ apiKey: 'k', catalogueMs: 0, fetchFn: fakeFetch({ '/models': () => (paid ? catalogue() : catalogue({ 'vendor/flip': { prompt: 0, completion: 0 } })), '/chat/completions': () => Response.json({ choices: [{ message: { content: 'ok' } }] }) }) });
+  await g.generateText({ prompt: 'hi', model: 'vendor/flip' });
+  paid = true;
+  await assert.rejects(g.generateText({ prompt: 'hi', model: 'vendor/flip' }), /not in OpenRouter's current model list|not free/);
+});
+
+test('openrouter rate limits: bounded waits and retries of the same free model, then an actionable stop', async () => {
+  const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
+  const waits: number[] = [];
+  let calls = 0, limitFor = 2;
+  const f = fakeFetch({ '/models': () => catalogue(), '/chat/completions': () => { calls++; return calls <= limitFor ? new Response('slow down', { status: 429, headers: { 'retry-after': '3' } }) : Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
+  const p = openRouterProvider({ apiKey: 'k', fetchFn: f, sleep: async (ms) => { waits.push(ms); } });
+  assert.equal(await p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), 'ok');
+  assert.deepEqual(waits, [3000, 3000], 'waits as long as asked');
+  calls = 0; limitFor = 99; waits.length = 0;
+  await assert.rejects(p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), (e: Error & { code?: string }) => e.code === 'RATE_LIMITED' && /will not switch to a paid one/.test(e.message));
+  assert.equal(calls, 3, 'one try and two retries, never more');
+  const long = openRouterProvider({ apiKey: 'k', fetchFn: fakeFetch({ '/models': () => catalogue(), '/chat/completions': () => new Response('x', { status: 429, headers: { 'retry-after': '3600' } }) }), sleep: async (ms) => { waits.push(ms); } });
+  waits.length = 0;
+  await assert.rejects(long.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), /rate-limiting/);
+  assert.ok(waits.every((w) => w <= 15_000), 'an hour-long request is capped at 15 s');
 });

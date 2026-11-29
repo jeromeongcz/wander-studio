@@ -8,7 +8,13 @@ interface OpenRouterOptions {
   apiKey?: string;
   model?: string;
   fetchFn?: typeof fetch;
+  /** test hooks: how long a catalogue answer stays valid, and how a rate-limit wait is slept */
+  catalogueMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/** Rate-limit waits are bounded: at most this many retries, each at most this long. After that the request stops with an actionable error. */
+const RETRIES = 2, MAX_WAIT_MS = 15_000;
 
 function sseStreamText(res: Response, onChunk?: (chunk: string) => void): Promise<string> {
   if (!res.body || !onChunk) {
@@ -53,6 +59,25 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
   const base = BASE_URL.replace(/\/+$/, '');
   const chatUrl = `${base}/chat/completions`;
   const hasKey = !!opts.apiKey;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // Free-only enforcement at dispatch (AI-DEF-06): the model must be listed by OpenRouter right now with a zero price for both
+  // prompt and completion. An unlisted, paid, unknown-priced or unverifiable model is refused: never sent, never retried elsewhere.
+  let catalogue: { at: number; free: Map<string, boolean> } | null = null;
+  async function assertFree(model: string, signal?: AbortSignal): Promise<void> {
+    if (!catalogue || Date.now() - catalogue.at >= (opts.catalogueMs ?? 10 * 60_000)) {
+      let res: Response;
+      try { res = await (opts.fetchFn ?? (fetch as typeof fetch))(`${base}/models`, { method: 'GET', signal, headers: { ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}) } }); }
+      catch (e) { throw new LLMProviderError('PROVIDER_ERROR', `Could not verify that "${model}" is free (${(e as Error).message}). Nothing was sent. Try again when OpenRouter is reachable.`); }
+      if (!res.ok) throw new LLMProviderError('PROVIDER_ERROR', `Could not verify that "${model}" is free (OpenRouter answered HTTP ${res.status}). Nothing was sent.`);
+      const j = await res.json() as { data?: { id?: string; pricing?: { prompt?: number | string; completion?: number | string; request?: number | string; image?: number | string } }[] };
+      const free = new Map<string, boolean>();
+      for (const m of j.data ?? []) if (m.id) free.set(m.id, [m.pricing?.prompt, m.pricing?.completion, m.pricing?.request ?? 0, m.pricing?.image ?? 0].every((v) => v !== undefined && Number(v) === 0));
+      catalogue = { at: Date.now(), free };
+    }
+    const verdict = catalogue.free.get(model);
+    if (verdict === undefined) throw new LLMProviderError('VALIDATION', `"${model}" is not in OpenRouter's current model list, so it cannot be confirmed free. Nothing was sent. Choose a model from the free list in Settings.`);
+    if (!verdict) throw new LLMProviderError('VALIDATION', `"${model}" is not free on OpenRouter right now. This app never uses paid models and does not fall back to one. Nothing was sent. Choose a free model in Settings.`);
+  }
   const terms: LLMProviderTerms = {
     freeTier: 'Free models via OpenRouter; no direct charge from this app',
     requiresKey: hasKey,
@@ -152,21 +177,34 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
       signal?.throwIfAborted();
       const usedModel = model ?? opts.model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'No model configured for OpenRouter');
+      await assertFree(usedModel, signal);
       const start = Date.now();
       try {
         const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(chatUrl, {
+        const send = () => f(chatUrl, {
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json', ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}) },
           body: JSON.stringify({
             model: usedModel,
+            // only this model: no routing to another one, and no provider fallbacks that could land on a paid endpoint
+            provider: { allow_fallbacks: false },
             messages: [{ role: 'user', content: prompt }],
             stream: !!onChunk,
             ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),
             ...(temperature !== undefined ? { temperature } : {}),
           }),
         });
+        let res = await send();
+        // rate limits: a bounded wait and retry of the SAME free model, then stop
+        for (let attempt = 0; attempt < RETRIES && (res.status === 429 || res.status === 503); attempt++) {
+          const asked = Number(res.headers.get('retry-after'));
+          const wait = Math.min(MAX_WAIT_MS, Number.isFinite(asked) && asked > 0 ? asked * 1000 : 2000 * (attempt + 1));
+          await sleep(wait);
+          signal?.throwIfAborted();
+          res = await send();
+        }
+        if (res.status === 429 || res.status === 503) throw new LLMProviderError('RATE_LIMITED', `OpenRouter is rate-limiting "${usedModel}" (HTTP ${res.status}) after ${RETRIES} bounded retries. Wait a few minutes or choose another free model; the app will not switch to a paid one.`);
         if (!res.ok) {
           let detail = `OpenRouter returned HTTP ${res.status}`;
           try { const j = await res.json() as { error?: { message?: string } }; if (j.error?.message) detail = j.error.message; } catch { /* ignore */ }
