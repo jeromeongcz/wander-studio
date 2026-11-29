@@ -55,6 +55,8 @@ Implementation branch: feature/ai-token-optimization. Audit and extend existing 
 
 Implementation verification (2026-11-29, Linux / Node 24.22.3): **59 targeted tests passed** and server/web typechecks passed. Checked items refer to these locally verified implementations; live provider/account/version behavior remains a verification limit. AI-DEF-01–04 and AI-DEF-07–08 are implemented but retain pending UI/provider/recommendation gates. AI-DEF-11 remains pending; BEN-01 is implemented with pending representative live comparison/provider-event verification as noted in the phase report. Build/full regression testing and PR review/integration are not marked complete.
 
+Deferred verification decision (2026-11-29): preserve PR #23's implementation and its 59 passing targeted tests. Outstanding Phase 2 live-provider/capability, interactive settings/header, representative benchmark/recommendation, production-build, full-regression and integration-review checks are assigned to final roadmap verification/integration. All unverified requirements remain unchecked. Do not repeat the passing checks unless later changes affect their coverage. The pending requirement details below and `docs/roadmap-v2/phase-2.md` remain the final verification checklist.
+
 ### Phase 2 extension — Local repair, context efficiency and model benchmarking
 
 - [x] DET-01 — Validate AI-generated SVG, JSON and animation schemas; perform bounded, safe deterministic syntax/structure repair before offering explicit AI repair. Revalidate, preserve semantic content and important layers, enforce security constraints, record changes and never silently escalate to AI. Reuse relevant project context and existing prompt/reference caching; avoid redundant context and provider calls.
@@ -70,18 +72,20 @@ Phase 3 adds local motion strengthening, numeric keyframe editing and undo, rig-
 
 Implementation branch: feature/animation-engine-v2. Coordinate with fix/phase-3-motion-review and Phase 2 provider defaults; audit and reuse existing motion controls.
 
-- [ ] MOT-COR-01 — Add two explicit modes to the existing Motion Correction & Enhancement interface: Animation Engine (default, zero AI calls/tokens) and AI Assisted (explicit opt-in). Never silently escalate deterministic correction to AI.
-- [ ] MOT-COR-02 — Provide deterministic controls for motion intensity, displacement, speed, duration/timing, keyframe smoothing/easing, rotation amplitude, secondary motion and parallax intensity where supported. Preserve rig constraints, intended off-screen motion, scene duration and synchronization; handle unsupported operations with actionable feedback.
+- [x] MOT-COR-01 — Add two explicit modes to the existing Motion Correction & Enhancement interface: Animation Engine (default, zero AI calls/tokens) and AI Assisted (explicit opt-in). Never silently escalate deterministic correction to AI.
+- [x] MOT-COR-02 — Provide deterministic controls for motion intensity, displacement, speed, duration/timing, keyframe smoothing/easing, rotation amplitude, secondary motion and parallax intensity where supported. Preserve rig constraints, intended off-screen motion, scene duration and synchronization; handle unsupported operations with actionable feedback.
 - [ ] MOT-COR-03 — Provide non-destructive preview, before/after comparison, reset/undo and explicit apply/approval; allow selected layer/character or scene-wide adjustments. Preserve original and approved assets, and validate clipping, safe areas, collisions, rig limits and motion visibility using existing validation infrastructure.
-- [ ] MOT-COR-04 — Keep AI-assisted correction available for semantic instructions, complex gesture redesign and intensity enhancement requiring AI. Route all such operations through the selected provider's Motion Correction & Enhancement process model/reasoning defaults (AI-DEF-03 through AI-DEF-05), honoring manual overrides, budgets, free-only OpenRouter and no silent fallback. No separate settings per correction subtype.
+- [x] MOT-COR-04 — Keep AI-assisted correction available for semantic instructions, complex gesture redesign and intensity enhancement requiring AI. Route all such operations through the selected provider's Motion Correction & Enhancement process model/reasoning defaults (AI-DEF-03 through AI-DEF-05), honoring manual overrides, budgets, free-only OpenRouter and no silent fallback. No separate settings per correction subtype.
 - [ ] MOT-COR-05 — Verify deterministic operations make zero provider calls, preserve project data and approved assets, work on CPU-only hardware, and produce repeatable results. Test boundary values, keyframes, timing, rig constraints, preview/apply/reset/undo, AI opt-in and routing, cancellation and regressions. Run typecheck, production build and full tests; mark complete only after review and verified results.
 
 ### Phase 3 review follow-up (fix/phase-3-motion-review)
 
-- [ ] ANI-01 (medium): transformed bounding-box checks, safe-area constraints and clipping warnings; preserve intentional off-screen motion.
-- [ ] ANI-02 (medium): explicit background/middle-ground/foreground assignments for parallax; validate layer ordering.
-- [ ] ANI-03 (medium, enhancement): automatic motion visibility scoring using representative rendered frames.
-- [ ] ANI-04 (medium, enhancement): collision and overlapping-layer detection with warnings for unintended intersections.
+- [x] ANI-01 (medium): transformed bounding-box checks, safe-area constraints and clipping warnings; preserve intentional off-screen motion.
+- [x] ANI-02 (medium): explicit background/middle-ground/foreground assignments for parallax; validate layer ordering.
+- [x] ANI-03 (medium, enhancement): automatic motion visibility scoring using representative rendered frames.
+- [x] ANI-04 (medium, enhancement): collision and overlapping-layer detection with warnings for unintended intersections.
+
+Phase 3 extension verification (2026-11-29): required Phase 2 policy/adapters, budget/free-only guards, capability validation and recovery snapshots are available from PR #23. This branch builds on `feature/ai-token-optimization` without changing that PR. **15 focused Phase 3 tests passed** (9 new correction/inspection tests and 6 affected existing local-motion tests); server and web typechecks passed for the affected code. Engine previews make zero provider calls; explicit AI correction is fixture-verified against the shared Motion Correction & Enhancement model/reasoning assignment. Bounds, safe margins, paint-order depth planes, opaque-pixel overlap and motion visibility use bounded actual render samples, not continuous-collision or aesthetic-quality guarantees. MOT-COR-03 retains its interactive comparison/approval verification gate; MOT-COR-05 retains final integration/build/full-regression/review gates. Phase 2's 59-test suite was not repeated. No comprehensive review or benchmarking was performed. See `docs/roadmap-v2/phase-3.md`.
 
 ## Phase 4 — feature/render-optimization
 

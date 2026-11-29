@@ -32,3 +32,10 @@ Branch: `feature/ai-token-optimization`, based on `main` (`91bac51`). PR targets
 Targeted verification: **59 tests passed, 0 failed** across workflow policies, adapters, generation and the added recovery check. Server/web typechecks passed. No production build or full regression suite was run for this change. No live paid provider generation was used. Phase 3 and later work was not initiated.
 
 Provider references checked during implementation: [OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection), [Ollama thinking discovery](https://docs.ollama.com/capabilities/thinking), [Claude Code model configuration](https://code.claude.com/docs/en/model-config), and the installed Codex ACP adapter metadata implementation. These verify interface choices, not availability in a particular signed-in account.
+
+
+## Deferred to final roadmap verification/integration
+
+PR #23 remains the preserved Phase 2 implementation. Its 59 targeted tests and completed typechecks are not rerun solely to close a roadmap checkbox. Current Phase 3 work consumes the implementation and checks only affected Phase 3 paths.
+
+Final verification must cover the pending requirement details in ROADMAP-V2.md: real provider/account/catalog/version/reasoning compatibility (AI-DEF-02–05), initial and measured recommendations (AI-DEF-04/BEN-01), live free-only endpoint/pricing/rate-limit behavior (AI-DEF-06), responsive/keyboard settings and header state, concurrent jobs and unsaved-draft synchronization (AI-DEF-01/03/07–09), exposed versus unavailable streaming/vision/CLI usage/cost and event attribution (AI-DEF-10/BEN-01), representative opt-in comparisons and repair/provenance integration (BEN-01/DET-01), then production build, full regressions, review and integration (AI-DEF-11). Existing checked items reflect fixture-verified portions; remaining unchecked items stay unchecked until the corresponding checks are completed. Do not initiate paid/live comparisons just to change a checkbox without the required opt-in.
