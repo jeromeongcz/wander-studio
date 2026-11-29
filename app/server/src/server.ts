@@ -54,6 +54,7 @@ llm.applySettings({
 
 const config = {
   root,
+  workflow:settings.workflow,
   activeLLMProvider: llm.activeIdOrNull(),
   fallbackLLMProvider: llm.fallbackIdOrNull(),
   defaultToFreeFirst: settings.defaultToFreeFirst ?? false,

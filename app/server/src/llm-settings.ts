@@ -1,3 +1,4 @@
+import { validateWorkflow } from './workflow.ts';
 import { mkdir, readFile, open, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
@@ -34,7 +35,7 @@ export function isProviderEndpoint(value: unknown): value is string {
 
 function parseSettings(value: unknown): LLMSettings {
   const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
-    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider']);
+    'workflow', 'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider']);
   for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel', 'videoModelsProvider']) {
     if (record[key] !== null) strings(record, [key]);
   }
@@ -54,6 +55,7 @@ function parseSettings(value: unknown): LLMSettings {
     const stages = ['research', 'script', 'storyboard'];
     strings(fields(record.videoModels, stages), stages);
   }
+  if(record.workflow!==undefined)record.workflow=validateWorkflow(record.workflow);
   return { ...DEFAULTS, ...record };
 }
 

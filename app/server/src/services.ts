@@ -1,3 +1,5 @@
+import { AIRuntime } from './ai-runtime.ts';
+import type { WorkflowStage } from './workflow.ts';
 import { requireJobResources } from './job-resources.ts';
 import { createHash } from 'node:crypto';
 import { redact } from './redact.ts';
@@ -86,6 +88,7 @@ function recordOrigins(before: StoryboardContent | null, after: StoryboardConten
 
 /** Studio service layer: kind-specific validation on top of the generic engine. */
 export class Studio {
+  ai: AIRuntime;
   engine: Engine;
   config: AppConfig;
   assets: AssetService;
@@ -105,6 +108,8 @@ export class Studio {
     this.engine = engine;
     this.config = resolveConfig(config);
     this.llm = llm ?? new LLMProviderRegistry();
+    this.ai=new AIRuntime(engine);this.ai.settings=this.config.workflow;
+    this.llm.intercept=p=>this.ai.wrap(p);
     this.assets = new AssetService(engine, this.config);
     this.audio = new AudioService(engine, this.config);
     this.render = new RenderService(engine, this.assets, this.audio, this.config);
@@ -131,10 +136,15 @@ export class Studio {
     if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
     const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
     const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
-    return { provider: provider.id, model, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+    return { provider: provider.id, model, ...(this.ai.settings?{workflow:structuredClone(this.ai.settings),stage:stage??'research'}:{}), configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
   }
 
   resolvePinnedAI(snapshot: unknown, stage?: 'research' | 'script' | 'storyboard') {
+    const pin=snapshot as ReturnType<Studio['pinAI']>|null;
+    if(pin && 'workflow' in pin){
+      const p=this.llm.text(pin.provider);
+      return {provider:this.ai.wrap(p,stage??'research',pin.workflow),model:pin.model??undefined};
+    }
     const selection = this.pinAI(stage);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
     return { provider: this.llm.active()!, model: selection.model ?? undefined };
