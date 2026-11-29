@@ -752,11 +752,13 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             </details>
             <details className="stack">
               <summary>Add local secondary motion</summary>
-              <Field label="Preset" hint={motionPreset === 'parallax' ? 'Select top-level groups back to front. Leave extra artwork beyond the edges of the frame.' : 'Use layers such as leaves, fabric, or props. Sway needs a rig joint for its pivot.'}>
+              <Field label="Preset" hint={motionPreset === 'parallax' ? 'Select top-level groups back to front. Leave extra artwork beyond the edges of the frame.' : 'Use layers such as leaves, fabric, or props. Sway, breathing and blinking need a rig joint for their pivot.'}>
                 <select value={motionPreset} onChange={e => { setMotionPreset(e.target.value); setPresetTargets([]); }}>
                   <option value="float">Gentle float</option>
                   <option value="sway">Rigged sway</option>
                   <option value="parallax">Sideways parallax</option>
+                  <option value="breathing">Breathing (rig joint)</option>
+                  <option value="blink">Blinking (rig joint)</option>
                 </select>
               </Field>
               <div className="row gap wrap">

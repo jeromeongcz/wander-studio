@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { compileCharacter } from './character-presets.ts';
 import { bad, drawingTarget, readMotion, readRig } from './model.ts';
 import type { Drawing, DrawingElement, Motion, MotionTrack, Rig } from './model.ts';
 
@@ -128,11 +130,12 @@ export function editMotionKey(drawing: Drawing, input: Motion, rig: Rig | undefi
 }
 
 export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, preset: unknown, selection: unknown): Motion {
-  if (preset !== 'float' && preset !== 'sway' && preset !== 'parallax') return bad('Choose a local motion preset.');
+  if (preset !== 'float' && preset !== 'sway' && preset !== 'parallax' && preset !== 'breathing' && preset !== 'blink') return bad('Choose a local motion preset.');
+  const character = preset === 'breathing' || preset === 'blink';
   const base = input ?? { duration, tracks: [] };
   const protectedTargets = protectedMotionTargets(drawing, base);
   const targets = targetIds(drawing, selection);
-  const property = preset === 'sway' ? 'rotate' : 'translate';
+  const property = preset === 'sway' ? 'rotate' : character ? 'scale' : 'translate';
   if (preset === 'parallax' && targets.length < 2) return bad('Select at least two layers in order from back to front.');
   if (preset === 'parallax' && targets.some(id => drawing.ids.get(id)?.parent !== drawing.root || drawing.ids.get(id)?.tag !== 'g')) {
     return bad('Parallax layers must be top-level SVG groups.');
@@ -140,6 +143,16 @@ export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig
   const tracks = targets.map((target, i): MotionTrack => {
     if (protectedTargets.has(target) || base.tracks.some(t => t.target === target && t.property === property)) {
       return bad(`${target} already has a ${property} track or solved rig motion. Pick a separate secondary layer.`);
+    }
+    if (character) {
+      // deterministic character motion (V3-CHAR-02): the rig joint supplies where the part turns; blink timing is seeded by the target
+      const joint = rig?.joints.find(j => j.target === target);
+      if (!joint) return bad(`${preset === 'blink' ? 'Blinking' : 'Breathing'} needs a rig joint on ${target} to supply its pivot.`);
+      const seed = parseInt(createHash('sha256').update(target).digest('hex').slice(0, 6), 16);
+      const spec = preset === 'breathing'
+        ? { breathing: { target, pivot: joint.pivot, period: Math.min(3.6, base.duration) } }
+        : { blink: { target, pivot: joint.pivot, interval: Math.min(3.5, Math.max(1, base.duration / 2)), seed } };
+      return compileCharacter(spec, base.duration)[0] as MotionTrack;
     }
     if (preset === 'sway' && !rig?.joints.some(j => j.target === target)) return bad('Sway needs a rig joint to supply its pivot.');
     const value = preset === 'float' ? [0, -drawing.size[1] * 0.018] as [number,number]
