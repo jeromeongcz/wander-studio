@@ -100,7 +100,7 @@ export class ResearchService {
   }
 
   private finish(batchId: string, state: string, message: string, rejected: unknown[] = []) {
-    this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, message, JSON.stringify(rejected), now(), batchId);
+    this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, this.s.diagnostic(message), JSON.stringify(this.s.diagnostic(rejected)), now(), batchId);
   }
 
   /** Queue an automatic research run (a background job). */
@@ -120,7 +120,7 @@ export class ResearchService {
     const ctl = new AbortController();
     const ctx: JobCtx = {
       signal: ctl.signal,
-      progress: (_p: number, message?: string) => { if (message) this.db.prepare('UPDATE topic_batches SET message = ? WHERE id = ?').run(message, batchId); },
+      progress: (_p: number, message?: string) => { if (message) this.db.prepare('UPDATE topic_batches SET message = ? WHERE id = ?').run(this.s.diagnostic(message), batchId); },
       log: () => {},
       params: { batchId },
     } as unknown as JobCtx;
@@ -221,7 +221,8 @@ export class ResearchService {
   batch(id: string) {
     const r = this.db.prepare('SELECT * FROM topic_batches WHERE id = ?').get(id) as any;
     if (!r) throw new EngineError('NOT_FOUND', `Research batch ${id} not found`);
-    return { ...r, rejected: JSON.parse(r.rejected_json) as { title: string; reason: string }[] };
+    const rejected = this.s.diagnostic(JSON.parse(r.rejected_json)) as { title: string; reason: string }[];
+    return { ...r, message: this.s.diagnostic(r.message), rejected_json: JSON.stringify(rejected), rejected };
   }
 
   list(scope: string | null) {

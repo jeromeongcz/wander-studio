@@ -111,10 +111,14 @@ export class Studio {
     this.cache = new CacheService(this.config);
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => redact(value, [this.config.openaiCompatible?.apiKey ?? '', this.config.openrouter?.apiKey ?? '']));
+    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value));
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+  }
+
+  diagnostic(value: unknown) {
+    return redact(value, [this.config.openaiCompatible?.apiKey ?? '', this.config.openrouter?.apiKey ?? '']);
   }
 
   estimateScript(sc: ScriptContent): number {

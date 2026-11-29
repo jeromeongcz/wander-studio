@@ -43,10 +43,10 @@ const RECOVERY: Record<string, string> = {
 
 const now = () => new Date().toISOString();
 
-function rowToJob(r: any): Job {
+function rowToJob(r: any, sanitize: (value: unknown) => any): Job {
   return {
-    id: r.id, project_id: r.project_id, artifact_id: r.artifact_id, kind: r.kind, state: r.state, progress: r.progress, message: r.message,
-    error: r.error ? JSON.parse(r.error) : null, params: JSON.parse(r.params_json), result: r.result_json ? JSON.parse(r.result_json) : null, log: JSON.parse(r.log_json),
+    id: r.id, project_id: r.project_id, artifact_id: r.artifact_id, kind: r.kind, state: r.state, progress: r.progress, message: sanitize(r.message),
+    error: r.error ? sanitize(JSON.parse(r.error)) : null, params: JSON.parse(r.params_json), result: r.result_json ? JSON.parse(r.result_json) : null, log: sanitize(JSON.parse(r.log_json)),
     attempts: r.attempts, retry_of: r.retry_of, created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at,
   };
 }
@@ -72,7 +72,7 @@ export class JobRunner {
   get(id: string): Job {
     const r = this.engine.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
     if (!r) throw new EngineError('NOT_FOUND', `Job ${id} not found`);
-    return rowToJob(r);
+    return rowToJob(r, this.sanitize);
   }
 
   list(projectId?: string, state?: string): Job[] {
@@ -80,7 +80,7 @@ export class JobRunner {
     const args: string[] = [];
     if (projectId) (where.push('project_id = ?'), args.push(projectId));
     if (state) (where.push('state = ?'), args.push(state));
-    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map(rowToJob);
+    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map((row) => rowToJob(row, this.sanitize));
   }
 
   enqueue(kind: string, opts: { projectId: string; artifactId?: string; params?: Record<string, unknown>; retryOf?: string }): Job {
@@ -158,7 +158,7 @@ export class JobRunner {
       job,
       params: job.params,
       signal: ac.signal,
-      progress: (pct, message) => this.patch(id, { progress: Math.max(0, Math.min(1, pct)), ...(message ? { message } : {}) }),
+      progress: (pct, message) => this.patch(id, { progress: Math.max(0, Math.min(1, pct)), ...(message !== undefined ? { message: this.sanitize(message) } : {}) }),
       log: (msg, level = 'info') => {
         log.push({ t: now(), level, msg: this.sanitize(msg) });
         flush();

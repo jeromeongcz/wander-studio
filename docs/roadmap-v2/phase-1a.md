@@ -32,3 +32,11 @@ Status: implemented and locally verified; integration review pending.
 ## Limits
 
 POSIX permissions protect local credentials from other OS users; they do not defend against a process running as the same user. Windows permission behavior needs verification on Windows. Settings have a single-server-process writer contract. Test-only injected HTTP transports own their DNS/network behavior; production uses the pinned socket implementation. Full real macOS narration acceptance and sandboxed Chromium rendering still require their respective capabilities.
+
+## Credential storage evaluation (SEC-04)
+
+The server runs both interactively and headless. A native backend would use a generic password item in macOS Keychain, a per-user generic credential in Windows Credential Manager, or an unlocked Secret Service collection on Linux. Packaging currently ships no native credential adapter. A missing desktop session, locked collection or denied OS prompt must leave explicit provider selection and the existing key intact.
+
+For a future opt-in migration, identify the item by application, provider and normalized endpoint origin. Write the existing key through the OS API, read it back and compare in memory, then atomically replace the file key with its reference. Repeating an interrupted migration must reuse the same item and verify it again. After a reference has been committed, a missing or locked item should pause that provider and offer explicit recovery. Never silently copy a retrieved credential back into a file. Changing endpoint origin requires a new key. Avoid passing credentials in command-line arguments and exclude the settings file from shared project exports.
+
+The current fallback keeps a single local writer, an owner-only temporary file and atomic replacement. Keep the data directory under a private OS account. POSIX mode 0600 is covered by automated tests; Windows requires an owner-restricted directory ACL and a Windows verification run. The file contains plaintext readable by the account. Operators requiring native protection should leave the saved key unset until a native backend is available. No production keychain migration or native-platform run is claimed.
