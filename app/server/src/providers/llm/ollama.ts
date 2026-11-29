@@ -122,13 +122,17 @@ export function ollamaProvider(fetchFn: typeof fetch = fetch, host = DEFAULT_HOS
       try {
         const res = await request('/api/tags');
         const j = await res.json() as { models?: Array<{ name?: string; model?: string }> };
-        return (j.models ?? []).map((m) => ({ id: m.model ?? m.name ?? '', name: m.name ?? m.model ?? '' })).filter((m) => m.id);
+        return await Promise.all((j.models??[]).map(async m=>{
+          const id=m.model??m.name??'';let info:any={};
+          try{info=await (await fetchFn(`${baseUrl(host)}/api/show`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:id})})).json();}catch{}
+          return {id,name:m.name??id,reasoning:Array.isArray(info.thinking?.values)?info.thinking.values.map(String):[],vision:info.capabilities?.includes('vision')??false,source:'Installed Ollama /api/tags and /api/show',discoveredAt:new Date().toISOString()};
+        }));
       } catch {
         return [];
       }
     },
     supportsTextTokenLimit: true,
-    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage }) {
+    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage, reasoning }) {
       signal?.throwIfAborted();
       const usedModel = model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'Ollama requires a model; pick one from the model list');
@@ -138,7 +142,7 @@ export function ollamaProvider(fetchFn: typeof fetch = fetch, host = DEFAULT_HOS
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: usedModel, prompt, stream: !!onChunk, ...(temperature !== undefined || maxOutputTokens !== undefined ? { options: { temperature, num_predict: maxOutputTokens } } : {}) }),
+          body: JSON.stringify({ model: usedModel, prompt,...(reasoning&&reasoning!=='default'?{think:reasoning==='true'?true:reasoning==='false'?false:reasoning}:{}), stream: !!onChunk, ...(temperature !== undefined || maxOutputTokens !== undefined ? { options: { temperature, num_predict: maxOutputTokens } } : {}) }),
         });
         if (!res.ok) throw new LLMProviderError('PROVIDER_ERROR', `Ollama generate returned HTTP ${res.status}`);
         const text = await readStreamBody(res, onChunk);

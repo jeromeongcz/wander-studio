@@ -1,3 +1,4 @@
+import { freeTextModel,verifyFreeRoute,freeRequest } from './free-only.ts';
 import { readTokenUsage } from './token-usage.ts';
 import type { TextLLMProvider, LLMProviderTerms, LLMHealthStatus } from './types.ts';
 import { LLMProviderError } from './types.ts';
@@ -87,66 +88,13 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
       return health();
     },
     async listModels() {
-      // Only return live free models from OpenRouter API. No static fallback.
-      // Strictly free: pricing.prompt === 0 AND pricing.completion === 0
-      if (!opts.apiKey) return [];
-      try {
-        const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(`${base}/models`, {
-          method: 'GET',
-          headers: { authorization: `Bearer ${opts.apiKey}` },
-        });
-        if (!res.ok) return [];
-        const j = await res.json() as { data?: Array<{ id?: string; name?: string; pricing?: { prompt?: number | string; completion?: number | string }; architecture?: { output_modalities?: string[]; input_modalities?: string[] } }> };
-        return (j.data ?? [])
-          .filter((m) => {
-            const promptPrice = Number(m.pricing?.prompt ?? 1);
-            const completionPrice = Number(m.pricing?.completion ?? 1);
-            return promptPrice === 0 && completionPrice === 0;
-          })
-          // text/chat only: must accept text input and produce text output (excludes image/audio/music models)
-          .filter((m) => {
-            const out = m.architecture?.output_modalities;
-            const inp = m.architecture?.input_modalities;
-            if (out && !out.includes('text')) return false;
-            if (inp && !inp.includes('text')) return false;
-            return true;
-          })
-          .map((m) => ({ id: m.id ?? '', name: m.name ?? m.id ?? '' }))
-          .filter((m) => m.id);
-      } catch {
-        return [];
-      }
+      const f=opts.fetchFn??fetch;
+      const res=await f(`${base}/models`,{headers:{...(opts.apiKey?{authorization:`Bearer ${opts.apiKey}`}:{})},cache:'no-store'});
+      if(!res.ok)throw new LLMProviderError('PROVIDER_ERROR','OpenRouter catalog unavailable');
+      const json=await res.json() as any;
+      return (json.data??[]).filter(freeTextModel).map((m:any)=>({id:m.id,name:m.name??m.id,reasoning:[],free:true,source:'OpenRouter live catalog',discoveredAt:new Date().toISOString()}));
     },
-    async listImageModels() {
-      // Only return live free IMAGE models from OpenRouter API. No static fallback.
-      // Strictly free: pricing.prompt === 0 AND pricing.completion === 0
-      if (!opts.apiKey) return [];
-      try {
-        const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(`${base}/models`, {
-          method: 'GET',
-          headers: { authorization: `Bearer ${opts.apiKey}` },
-        });
-        if (!res.ok) return [];
-        const j = await res.json() as { data?: Array<{ id?: string; name?: string; pricing?: { prompt?: number | string; completion?: number | string }; architecture?: { output_modalities?: string[]; input_modalities?: string[] } }> };
-        return (j.data ?? [])
-          .filter((m) => {
-            const promptPrice = Number(m.pricing?.prompt ?? 1);
-            const completionPrice = Number(m.pricing?.completion ?? 1);
-            return promptPrice === 0 && completionPrice === 0;
-          })
-          // image models: must produce image output
-          .filter((m) => {
-            const out = m.architecture?.output_modalities;
-            return out && out.includes('image');
-          })
-          .map((m) => ({ id: m.id ?? '', name: m.name ?? m.id ?? '' }))
-          .filter((m) => m.id);
-      } catch {
-        return [];
-      }
-    },
+    async listImageModels(){ return []; },
     supportsTextTokenLimit: true,
     async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage }) {
       signal?.throwIfAborted();
@@ -155,12 +103,15 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
       const start = Date.now();
       try {
         const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(chatUrl, {
+        const headers={ 'content-type':'application/json', ...(opts.apiKey?{authorization:`Bearer ${opts.apiKey}`}:{}) };
+        const route=await verifyFreeRoute(f,base,usedModel,headers,signal);
+        const res = await freeRequest(f,chatUrl, {
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json', ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}) },
           body: JSON.stringify({
             model: usedModel,
+            provider:route,
             messages: [{ role: 'user', content: prompt }],
             stream: !!onChunk,
             ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),
