@@ -42,7 +42,7 @@ const KINDS: Kind[] = [
  * Builds the specs for deterministic character, environment and physics motion from plain fields and hands them to the
  * motion editor. Nothing here calls an AI; the result is a new draft revision of the same artwork that you review and approve.
  */
-export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds: string[]; joints: Joint[]; busy: boolean; onApply: (edit: Record<string, unknown>) => void }) {
+export function ProceduralMotion({ layerIds, joints, busy, onApply, onSavePreset }: { layerIds: string[]; joints: Joint[]; busy: boolean; onApply: (edit: Record<string, unknown>) => void; onSavePreset?: (edit: Record<string, unknown>) => void }) {
   const [kind, setKind] = useState(KINDS[0].id);
   const [values, setValues] = useState<Record<string, string>>({});
   const k = KINDS.find((x) => x.id === kind)!;
@@ -116,7 +116,7 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds
         ))}
       </div>
       <p className="muted small" style={{ margin: 0 }}>{k.hint}</p>
-      <div><Btn small kind="primary" disabled={busy || !ready} onClick={() => onApply(build())}>Add {k.label.toLowerCase()}</Btn></div>
+      <div className="row gap wrap"><Btn small kind="primary" disabled={busy || !ready} onClick={() => onApply(build())}>Add {k.label.toLowerCase()}</Btn>{onSavePreset && <Btn small disabled={busy || !ready} onClick={() => onSavePreset(build())} title="Keep these settings in the preset library to reuse on other scenes">Save as preset…</Btn>}</div>
     </details>
   );
 }

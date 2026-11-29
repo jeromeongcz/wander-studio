@@ -123,3 +123,26 @@ test('timing reconciliation lines up plan, motion and narration for every scene,
   assert.equal(after.animation_state, 'draft', 'the person approves the retimed motion again');
   assert.ok(rev);
 });
+
+test('a saved motion preset is stored without its revision and applies to another scene through the normal editor', async () => {
+  const w = world(() => '{}');
+  const rev = await ready(w);
+  const edit = { operation: 'procedural', environment: { effects: [{ kind: 'glow', target: 'actor' }] }, revision: 'old-revision' };
+  assert.equal((await w.app.inject({ method: 'POST', url: '/motion-presets', payload: { name: '', edit } })).statusCode, 422);
+  assert.equal((await w.app.inject({ method: 'POST', url: '/motion-presets', payload: { name: 'Bad', edit: { operation: 'undo' } } })).statusCode, 422);
+  const saved = await w.app.inject({ method: 'POST', url: '/motion-presets', payload: { name: 'Cloth glow', edit } });
+  assert.equal(saved.statusCode, 201, saved.body);
+  const list = (await w.app.inject({ url: '/motion-presets' })).json();
+  assert.equal(list.length, 1);
+  assert.equal('revision' in list[0].edit, false, 'a preset never carries the revision it was made on');
+  // another scene in another project: the same preset, validated against that artwork
+  const other = world(() => '{}');
+  const rev2 = await ready(other);
+  other.engine.db.prepare('INSERT INTO motion_presets (id, name, kind, edit_json, created_at) VALUES (?,?,?,?,?)').run('p1', 'Cloth glow', 'procedural', JSON.stringify(list[0].edit), new Date().toISOString());
+  const applied = await other.post('/0/motion/edit', { ...list[0].edit, revision: rev2 });
+  assert.equal(applied.statusCode, 200, applied.body);
+  assert.ok((await record(other)).animation.tracks.some((t: { target: string; property: string }) => t.target === 'actor' && t.property === 'opacity'));
+  assert.equal((await w.app.inject({ method: 'DELETE', url: `/motion-presets/${list[0].id}` })).statusCode, 200);
+  assert.equal((await w.app.inject({ method: 'DELETE', url: `/motion-presets/${list[0].id}` })).statusCode, 404);
+  assert.ok(rev);
+});

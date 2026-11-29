@@ -225,6 +225,13 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   type Framing = { findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string }[]; passed: boolean; worst_margin: number };
   const [framing, setFraming] = useState<{ joint: string; current: { camera: { movement: string }; report: Framing }; suggested: { camera: Record<string, unknown>; report: Framing } } | null>(null);
   const [framingBusy, setFramingBusy] = useState(false);
+  const presets = useAsync(() => api.get<{ id: string; name: string; kind: string; edit: Record<string, unknown> }[]>('/motion-presets'), []);
+  const [presetId, setPresetId] = useState('');
+  const savePreset = async (edit: Record<string, unknown>) => {
+    const name = window.prompt('Name this preset (for example “Windy tree sway”). It is kept on this computer and can be applied to any scene whose artwork has the same group names.');
+    if (!name?.trim()) return;
+    try { await api.post('/motion-presets', { name: name.trim(), edit }); presets.reload(); push('ok', `Saved the preset “${name.trim()}”.`); } catch (e) { fail(e); }
+  };
   const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
   const [aiFixBusy, setAiFixBusy] = useState(false);
@@ -798,7 +805,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <Btn disabled={working || motionEditBusy || presetTargets.length < (motionPreset === 'parallax' ? 2 : 1)}
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
-            {record.artworkApproved && <ProceduralMotion layerIds={layerIds} joints={((record.rig as { joints?: { id: string; target: string; pivot: [number, number] }[] } | undefined)?.joints) ?? []} busy={working || motionEditBusy} onApply={edit => localMotion(edit)} />}
+            {record.artworkApproved && <ProceduralMotion onSavePreset={savePreset} layerIds={layerIds} joints={((record.rig as { joints?: { id: string; target: string; pivot: [number, number] }[] } | undefined)?.joints) ?? []} busy={working || motionEditBusy} onApply={edit => localMotion(edit)} />}
             {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} />}
             {record.artworkApproved && <div className="stack" aria-label="Rig coverage">
               <div className="row gap wrap">
@@ -816,6 +823,17 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <Btn small disabled={aiFixBusy || working || motionEditBusy || aiFix.trim().length < 4 || !provider.data?.active} onClick={correctWithAI}>{aiFixBusy ? 'Working out the edits…' : 'Correct with AI…'}</Btn>
                 <span className="muted small">{provider.data?.active ? 'The AI can only choose from the local edits above (strengthen, smooth, limit, retime, presets, one keyframe, procedural, physics); every one is checked against this artwork and rig, and if any fails nothing is saved.' : 'Choose an AI provider in Settings first.'}</span>
               </div>
+            </div>}
+            {record.artworkApproved && (presets.data?.length ?? 0) > 0 && <div className="row gap wrap" aria-label="Preset library">
+              <label className="small">Preset library
+                <select value={presetId} onChange={e => setPresetId(e.target.value)} aria-label="Saved motion preset">
+                  <option value="">Choose a saved preset…</option>
+                  {presets.data!.map(p => <option key={p.id} value={p.id}>{p.name} ({p.kind})</option>)}
+                </select>
+              </label>
+              <Btn small kind="primary" disabled={!presetId || working || motionEditBusy} onClick={() => { const p = presets.data!.find(x => x.id === presetId); if (p) localMotion(p.edit); }}>Apply preset</Btn>
+              <Btn small kind="danger" disabled={!presetId} onClick={async () => { if (!confirm('Delete this preset from the library? Scenes it was applied to keep their motion.')) return; try { await api.del(`/motion-presets/${presetId}`); setPresetId(''); presets.reload(); } catch (e) { fail(e); } }}>Delete</Btn>
+              <span className="muted small">Applying runs the normal motion editor on this artwork, so a preset that names groups this scene does not have is refused with a reason.</span>
             </div>}
             {record.artworkApproved && <div className="stack" aria-label="Motion from the plan">
               <div className="row gap wrap">

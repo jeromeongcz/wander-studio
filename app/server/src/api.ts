@@ -371,6 +371,28 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const {id,i}=sceneAnimation(req);
     return studio.animation.editMotion(id,i,body(req));
   });
+  // Motion preset library: saved local edits to reuse on other scenes. The edit is validated again by the motion editor when applied.
+  const PRESET_OPS = ['procedural', 'physics', 'interactions', 'characters'];
+  app.get('/motion-presets', async () => studio.engine.db.prepare('SELECT id, name, kind, edit_json, created_at FROM motion_presets ORDER BY created_at DESC').all().map((r) => ({ id: r.id, name: r.name, kind: r.kind, edit: JSON.parse(String(r.edit_json)), created_at: r.created_at })));
+  app.post('/motion-presets', async (req, reply) => {
+    const b = body(req);
+    const name = typeof b.name === 'string' ? b.name.trim() : '';
+    if (name.length < 1 || name.length > 60) throw new EngineError('VALIDATION', 'Name the preset in 1 to 60 characters.');
+    const edit = b.edit && typeof b.edit === 'object' && !Array.isArray(b.edit) ? (b.edit as Record<string, unknown>) : null;
+    if (!edit || !PRESET_OPS.includes(String(edit.operation))) throw new EngineError('VALIDATION', `A preset is one of these edits: ${PRESET_OPS.join(', ')}.`);
+    const { revision: _r, ...clean } = edit; // a preset never carries the revision it was made on
+    const json = JSON.stringify(clean);
+    if (json.length > 20_000) throw new EngineError('VALIDATION', 'That preset is too large.');
+    if ((studio.engine.db.prepare('SELECT COUNT(*) AS n FROM motion_presets').get() as { n: number }).n >= 200) throw new EngineError('VALIDATION', 'The preset library holds at most 200 presets. Delete some first.');
+    const id = ulid();
+    studio.engine.db.prepare('INSERT INTO motion_presets (id, name, kind, edit_json, created_at) VALUES (?,?,?,?,?)').run(id, name, String(clean.operation), json, new Date().toISOString());
+    return reply.status(201).send({ id, name, kind: clean.operation, edit: clean });
+  });
+  app.delete('/motion-presets/:id', async (req) => {
+    const r = studio.engine.db.prepare('DELETE FROM motion_presets WHERE id = ?').run((req.params as { id: string }).id);
+    if (!r.changes) throw new EngineError('NOT_FOUND', 'Preset not found.');
+    return { ok: true };
+  });
   app.post('/artifacts/:id/animated-svg/:index/motion/ai-correct', async (req, reply) => {
     const {id,i}=sceneAnimation(req);
     return reply.status(202).send(studio.animation.startAiCorrection(id,i,body(req)));
