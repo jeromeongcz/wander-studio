@@ -20,7 +20,7 @@ import { validateCameraOverride, validateTransitionOverride } from './render/res
 import { validateLook } from './render/styles.ts';
 import { validateCinematic } from './studios/direction.ts';
 import { addScene, migrateProjectsToDirection } from './pipeline.ts';
-import { validateDirectionShape, directionReadiness } from './studios/animation-direction.ts';
+import { validateDirectionShape, directionReadiness, diffDirection } from './studios/animation-direction.ts';
 import { AssetService } from './assets.ts';
 import { resolveConfig } from './config.ts';
 import { AudioService, validateNarrationShape } from './audio/service.ts';
@@ -281,8 +281,42 @@ export class Studio {
       const actor = opts.actor ?? 'user';
       this.validateShape(a, content, actor);
       // A refused or failing save rolls back everything, including scene-artifact sync.
+      if (a.kind === 'animation_direction') return this.saveDirection(a, content, { ...opts, actor });
       const toSave = a.kind === 'storyboard' ? this.prepareStoryboard(a, content, actor) : content;
       return this.engine.saveVersion(id, toSave, { ...opts, actor });
+    });
+  }
+
+  /**
+   * Saves a direction and marks only the scenes it really changed for revision (with their compositions), not every
+   * scene. Unchanged scenes keep their approvals; motion-only edits are labelled so the artwork is not redone.
+   */
+  private saveDirection(a: Artifact, content: unknown, opts: { actor: Actor; reopen?: boolean }) {
+    const next = validateDirectionShape(content);
+    const prev = a.current_version_id ? (this.engine.getContent(a.id) as ReturnType<typeof validateDirectionShape>) : null;
+    const r = this.engine.saveVersion(a.id, next, { ...opts, invalidate: false });
+    if (!r.changed) return r;
+    const invalidated: string[] = [];
+    const assets = this.engine.list(a.project_id, { kind: 'scene_asset' });
+    for (const hit of diffDirection(prev, next)) {
+      if (!hit.artwork && !hit.motion) continue;
+      const asset = assets.find((x) => x.scene_id === hit.scene_id);
+      if (asset) invalidated.push(...this.engine.invalidate(asset.id, `Animation direction changed (${hit.changes.join(', ')}); ${hit.artwork ? 'artwork and motion' : 'motion only, artwork kept'}`));
+    }
+    return { ...r, invalidated };
+  }
+
+  /** Preview of what saving this direction would mark for revision, so the person can decide first. */
+  directionImpact(id: string, content: unknown) {
+    const a = this.engine.get(id);
+    if (a.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
+    const next = validateDirectionShape(content);
+    const prev = a.current_version_id ? (this.engine.getContent(a.id) as ReturnType<typeof validateDirectionShape>) : null;
+    const assets = this.engine.list(a.project_id, { kind: 'scene_asset' });
+    return diffDirection(prev, next).map((h) => {
+      const asset = assets.find((x) => x.scene_id === h.scene_id);
+      const workExists = !!asset && (asset.state === 'approved' || asset.state === 'awaiting_review');
+      return { ...h, asset_state: asset?.state ?? null, would_revise: workExists && (h.artwork || h.motion), approved_asset_affected: asset?.state === 'approved' && (h.artwork || h.motion) };
     });
   }
 

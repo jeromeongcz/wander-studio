@@ -716,3 +716,4 @@ textarea.vis { min-height: 0; field-sizing: content; }
 }
 @media (max-width: 480px) { .animated-svg-studio { grid-template-columns: 1fr; } .animated-svg-studio > .tabs { grid-column: 1; grid-row: auto; flex-direction: row; overflow-x: auto; } .animated-svg-studio > .tabs button { justify-content: center; width: auto; flex: 1 0 auto; } .animated-studio-main { grid-column: 1; } }
 .vector-library-card { overflow-wrap: anywhere; }
+.dir-row > input, .dir-row > select { flex: 1 1 140px; width: auto; min-width: 0; }

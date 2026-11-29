@@ -206,6 +206,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const b = body(req);
     return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true });
   });
+  app.post('/artifacts/:id/direction-impact', async (req) => ({ scenes: studio.directionImpact((req.params as { id: string }).id, body(req).content) }));
   app.post('/artifacts/:id/submit', async (req) => studio.submit((req.params as { id: string }).id, 'user'));
   app.post('/artifacts/:id/approve', async (req) => {
     studio.approve((req.params as { id: string }).id, body(req).note);

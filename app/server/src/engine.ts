@@ -261,7 +261,7 @@ export class Engine {
    * Save new content as a new immutable version. Approved artifacts are protected:
    * editing one requires `reopen: true`. Unchanged content is a no-op (no invalidation).
    */
-  saveVersion(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean } = {}): { versionId: string; changed: boolean; invalidated: string[] } {
+  saveVersion(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean; invalidate?: boolean } = {}): { versionId: string; changed: boolean; invalidated: string[] } {
     return this.tx(() => {
       const a = this.get(id);
       const actor = opts.actor ?? 'user';
@@ -288,7 +288,7 @@ export class Engine {
       if (fresh.state !== 'in_progress') this.transition(fresh, 'in_progress', actor, { versionId, note: `Saved version ${seq}` });
       // The first version of an artifact cannot change work that was built before it had content (for example a
       // migrated project whose scenes were approved before Animation Direction existed), so nothing is invalidated.
-      const invalidated = a.current_version_id ? this.invalidateDownstream(id) : [];
+      const invalidated = a.current_version_id && opts.invalidate !== false ? this.invalidateDownstream(id) : [];
       return { versionId, changed: true, invalidated };
     });
   }
