@@ -71,6 +71,15 @@ export class AnimatedSvgStudio {
     const row=this.s.engine.db.prepare('SELECT package_json FROM animated_svg_scenes WHERE storyboard_id=? AND scene_id=?').get(k.a.id,k.sceneId) as {package_json:string}|undefined;
     return row?JSON.parse(row.package_json) as Stored:null;
   }
+  /** Fingerprints of a scene's saved rig and motion (null when it has no animation), for dependency tracking. Read-only. */
+  fingerprints(storyboardId:string,sceneId:string):{rig:string;motion:string}|null{
+    const row=this.s.engine.db.prepare('SELECT package_json FROM animated_svg_scenes WHERE storyboard_id=? AND scene_id=?').get(storyboardId,sceneId) as {package_json:string}|undefined;
+    if(!row)return null;
+    const e=JSON.parse(row.package_json) as Stored;
+    if(!e.animation)return null;
+    const hash=(v:unknown)=>createHash('sha256').update(canonical(v??null)).digest('hex');
+    return {rig:hash(e.rig),motion:hash(e.animation)};
+  }
   list(id:string){
     const a=this.s.engine.get(id);if(a.kind!=='storyboard')throw new EngineError('NOT_FOUND','Storyboard not found.');
     const c=this.s.engine.getContent(id) as StoryboardContent|null;

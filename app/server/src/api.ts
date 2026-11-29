@@ -802,7 +802,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const has = !!content && content.version === 1;
     return { has_timeline: has, stale: has ? studio.render.isStale(id) : true, duration: has ? content!.duration : null, scenes: has ? content!.scenes?.length : 0, captions: has ? !!content!.captions?.enabled : false };
   });
-  app.get('/projects/:id/scene-status', async (req) => ({ scenes: sceneStatus(studio.engine, (req.params as { id: string }).id) }));
+  app.get('/projects/:id/scene-status', async (req) => ({ scenes: sceneStatus(studio.engine, (req.params as { id: string }).id, studio.animation) }));
   app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
   app.get('/artifacts/:id/timeline-findings', async (req) => {
     const a = studio.engine.get((req.params as { id: string }).id);

@@ -418,6 +418,12 @@ const MIGRATIONS: string[] = [
     job_id TEXT
   );`,
 
+  // What a scene was approved against beyond its plan: the saved animation's rig and motion, and the measured narration
+  // timing. Nullable: scenes approved before these were recorded are simply not compared on them.
+  `ALTER TABLE scene_basis ADD COLUMN anim_rig_fp TEXT;
+   ALTER TABLE scene_basis ADD COLUMN anim_motion_fp TEXT;
+   ALTER TABLE scene_basis ADD COLUMN audio_fp TEXT;`,
+
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

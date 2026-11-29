@@ -133,3 +133,69 @@ test('changing the AI provider or model never changes any artifact state', async
   await app.close();
   rmSync(root, { recursive: true, force: true });
 });
+
+import type { AnimationSource } from '../src/scene-status.ts';
+const source = (rig: string | null, motion = 'm1'): AnimationSource & { set: (r: string | null, m?: string) => void } => {
+  let cur = rig === null ? null : { rig, motion };
+  return { fingerprints: () => cur, set: (r, m = 'm1') => { cur = r === null ? null : { rig: r, motion: m }; } };
+};
+const timing = (s: ReturnType<typeof setup>, seconds: number | null) => {
+  s.engine.db.prepare("DELETE FROM scene_timing WHERE scene_id = 'A'").run();
+  if (seconds !== null) s.engine.db.prepare("INSERT INTO scene_timing (scene_id, lang_code, audio_seconds, updated_at) VALUES ('A', 'en', ?, ?)").run(seconds, new Date().toISOString());
+};
+
+test('rig, saved motion and narration timing are recorded at approval and reported precisely when they change', () => {
+  const s = setup();
+  const anim = source('rigA', 'motionA');
+  timing(s, 5.0);
+  s.studio.save(s.dir.id, dirOf());
+  s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id IN (?,?)").run(s.sb.id, s.dir.id);
+  s.engine.saveVersion(s.a, { file: 'x.png' }, { actor: 'system' });
+  s.engine.submitForReview(s.a);
+  s.studio.approve(s.a);
+  recordBasis(s.engine, s.engine.get(s.a), anim); // the animation service is wired into Studio.approve; here it is passed explicitly
+  assert.deepEqual(sceneStatus(s.engine, s.p, anim)[0].stale, [], 'in step right after approval');
+  anim.set('rigB', 'motionA');
+  assert.deepEqual(sceneStatus(s.engine, s.p, anim)[0].stale, ['The rig changed since this scene was approved']);
+  anim.set('rigA', 'motionB');
+  assert.deepEqual(sceneStatus(s.engine, s.p, anim)[0].stale, ['The saved motion changed since this scene was approved']);
+  anim.set('rigA', 'motionA');
+  timing(s, 5.02);
+  assert.deepEqual(sceneStatus(s.engine, s.p, anim)[0].stale, [], 'rounding noise under a twentieth of a second is not a change');
+  timing(s, 6.4);
+  const r = sceneStatus(s.engine, s.p, anim)[0];
+  assert.deepEqual(r.stale, ['The narration timing changed since this scene was approved; the motion may need retiming']);
+  assert.equal(r.artwork_kept, true, 'a timing change never means the artwork must be redrawn');
+  anim.set('rigB', 'motionB');
+  assert.equal(sceneStatus(s.engine, s.p, anim)[0].stale.length, 3, 'all three are reported together');
+});
+
+test('scenes approved before these were recorded are not reported as stale for lacking them, and backfill fills them once', () => {
+  const s = setup();
+  s.studio.save(s.dir.id, dirOf());
+  s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id = ?").run(s.a);
+  recordBasis(s.engine, s.engine.get(s.a)); // no animation source and no timing: nothing extra recorded
+  const row = () => s.engine.db.prepare('SELECT anim_rig_fp, anim_motion_fp, audio_fp FROM scene_basis WHERE artifact_id = ?').get(s.a) as { anim_rig_fp: string | null; anim_motion_fp: string | null; audio_fp: string | null };
+  assert.deepEqual({ ...row() }, { anim_rig_fp: null, anim_motion_fp: null, audio_fp: null });
+  const anim = source('rigA');
+  timing(s, 4);
+  assert.deepEqual(sceneStatus(s.engine, s.p, anim)[0].stale, [], 'unrecorded means not compared');
+  backfillSceneBasis(s.engine, anim);
+  assert.ok(row().anim_rig_fp && row().anim_motion_fp && row().audio_fp, 'today becomes the basis');
+  const filled = JSON.stringify(row());
+  anim.set('rigZ');
+  backfillSceneBasis(s.engine, anim);
+  assert.equal(JSON.stringify(row()), filled, 'and only once: a later change is not absorbed');
+  assert.ok(sceneStatus(s.engine, s.p, anim)[0].stale.length > 0, 'so it is reported');
+});
+
+test('a scene with no animation is unaffected by the animation source', () => {
+  const s = setup();
+  const anim = source(null);
+  s.studio.save(s.dir.id, dirOf());
+  s.engine.db.prepare("UPDATE artifacts SET state='approved' WHERE id IN (?,?)").run(s.sb.id, s.dir.id);
+  s.engine.saveVersion(s.b, { file: 'y.png' }, { actor: 'system' });
+  s.engine.submitForReview(s.b);
+  s.studio.approve(s.b);
+  assert.deepEqual(sceneStatus(s.engine, s.p, anim)[1].stale, []);
+});

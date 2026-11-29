@@ -119,7 +119,7 @@ export class Studio {
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
-    backfillSceneBasis(engine); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
+    backfillSceneBasis(engine, this.animation); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
     migrateProjectsToDirection(engine); // projects made before the eight-step workflow gain an (unapproved) Animation Direction
   }
 
@@ -739,7 +739,7 @@ export class Studio {
   approve(id: string, note?: string) {
     const a = this.engine.get(id);
     this.engine.approve(id, { actor: 'user', note });
-    if (a.kind === 'scene_asset') recordBasis(this.engine, this.engine.get(id));
+    if (a.kind === 'scene_asset') recordBasis(this.engine, this.engine.get(id), this.animation);
     if (a.kind === 'audio' || a.kind === 'caption') this.anchorScenes(a.project_id, a.lang_code!);
     if (a.kind === 'audio') this.calibrateFromAudio(a);
   }
