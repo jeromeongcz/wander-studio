@@ -14,6 +14,7 @@ import { generateAnimatedArtwork, generateAnimatedScene, type GenerateAnimatedSc
 import { buildAnimatedSketchPrompt } from './prompts.ts';
 import { combineCharacterRigs, extractCharacter, placeCharacter, selectCharacterRig } from './character-rig.ts';
 import { bindMotionClip, exportMotionClip } from './motion-clip.ts';
+import { inspectMotion } from './pose.ts';
 import { addMotionPreset, amplifyMotion, editMotionKey } from './motion-editor.ts';
 import { suggestDialogueCues } from './dialogue-timing.ts';
 import { ANIMATED_OPTIONAL_STAGES, readAnimatedGenerationControls, readTimedMouthCues } from './generation-controls.ts';
@@ -180,6 +181,13 @@ export class AnimatedSvgStudio {
     const animation=bindMotionClip(typeof b.libraryClipId==='string'?this.motionLibraryClip(b.libraryClipId):b.clip,drawing,{bindings:b.bindings,duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),translationScale:b.translationScale});
     return this.savePackage(k,{svg:e.svg,animation,rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
       artworkSource:e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash??createHash('sha256').update(e.svg).digest('hex')}});
+  }
+  /** Measure the saved motion of a scene (foot sliding, balance, leaving the picture). Read-only; nothing is stored or generated. */
+  inspectMotion(id:string,index:number,options:{fps?:number;feet?:string[];hip?:string}={}) {
+    const k=this.locate(id,index),e=this.get(k);
+    if(!e?.animation)return bad('This scene has no saved animation to inspect yet.');
+    const drawing=parseArtwork(e.svg),motion=readMotion(e.animation,drawing);
+    return inspectMotion(drawing,motion,readRig(e.rig,drawing,motion),options);
   }
   editMotion(id:string, index:number, request:Record<string,unknown>) {
     const key = this.locate(id,index);

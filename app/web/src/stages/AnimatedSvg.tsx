@@ -218,6 +218,8 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [motionVisibility, setMotionVisibility] = useState(1.5);
   const [motionPreset, setMotionPreset] = useState('float');
   const [presetTargets, setPresetTargets] = useState<string[]>([]);
+  const [inspection, setInspection] = useState<{ findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number }[]; passed: boolean; max_slip_px: number; max_balance_ratio: number | null; feet: string[]; sampled: number } | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [motionEditBusy, setMotionEditBusy] = useState(false);
   const [keyEdit, setKeyEdit] = useState<{revision:string; trackId:string; keyIndex:number; time:string; value:string; ease:string}>();
   useEffect(() => {
@@ -774,6 +776,17 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <Btn disabled={working || motionEditBusy || presetTargets.length < (motionPreset === 'parallax' ? 2 : 1)}
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
+            {record.animation && <div className="stack" aria-label="Motion inspection">
+              <div className="row gap wrap">
+                <Btn small disabled={inspecting || working} onClick={async () => { setInspecting(true); try { setInspection(await api.get(`${path}/inspect-motion`)); } catch (e) { fail(e); } finally { setInspecting(false); } }}>{inspecting ? 'Inspecting…' : 'Inspect motion'}</Btn>
+                {inspection && <Pill tone={inspection.passed ? (inspection.findings.some(f => f.severity === 'warn') ? 'warn' : 'good') : 'bad'}>{inspection.passed ? (inspection.findings.some(f => f.severity === 'warn') ? 'Passed with notes' : 'Passed') : 'Problems found'}</Pill>}
+                <span className="muted small">Measures the saved motion locally: feet sliding on the ground, balance over the feet, parts leaving the picture. Nothing is changed.</span>
+              </div>
+              {inspection && <ul className="te-findings">
+                {inspection.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}
+                {!inspection.findings.length && <li className="muted small">{inspection.feet.length ? `${inspection.sampled} frames checked: feet hold their ground (largest slip ${inspection.max_slip_px} px) and the weight stays supported.` : 'No problems found.'}</li>}
+              </ul>}
+            </div>}
             {record.animation && tracks.length > 0 && <fieldset className="choices">
               <legend>Refine selected motion targets only</legend>
               <Field label="Motion visibility" hint="Runs locally. Rig constraints can reduce the selected strength.">

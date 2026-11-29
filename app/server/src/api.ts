@@ -306,6 +306,11 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     if (!/^\d+$/.test(index)) throw new EngineError('VALIDATION','Unknown scene index.');
     return {id,i:Number(index)};
   };
+  app.get('/artifacts/:id/animated-svg/:index/inspect-motion', async (req) => {
+    const {id,i}=sceneAnimation(req);
+    const q=req.query as {fps?:string;feet?:string;hip?:string};
+    return studio.animation.inspectMotion(id,i,{fps:q.fps===undefined?undefined:Number(q.fps),feet:q.feet?q.feet.split(',').filter(Boolean):undefined,hip:q.hip||undefined});
+  });
   app.get('/artifacts/:id/animated-svg/:index/prompt/:stage', async (req,reply) => {
     const {id,i}=sceneAnimation(req);
     const {stage}=req.params as {stage:string};
