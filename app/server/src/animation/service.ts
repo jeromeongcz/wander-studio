@@ -285,9 +285,10 @@ export class AnimatedSvgStudio {
     const focal={x:subject[0].x,y:subject[0].y};
     const suggested=suggestTracking(subject,motion.duration,options.zoom);
     const margin=options.margin??0.1;
+    const captions={top:0.8,severity:(k.project.settings.reserve_caption_space===true?'warn':'info') as 'warn'|'info'};
     return {joint:joint.id,duration:motion.duration,subject:{start:subject[0],end:subject.at(-1)!},
-      current:{camera,report:inspectFraming(camera,camera.focal??focal,subject,motion.duration,margin)},
-      suggested:{camera:suggested,report:inspectFraming(suggested,suggested.focal??focal,subject,motion.duration,margin)}};
+      current:{camera,report:inspectFraming(camera,camera.focal??focal,subject,motion.duration,margin,captions)},
+      suggested:{camera:suggested,report:inspectFraming(suggested,suggested.focal??focal,subject,motion.duration,margin,captions)}};
   }
   /** The scene's motion laid out on shared lanes with its plan, camera and narration. Read-only. */
   motionTimeline(id:string,index:number){

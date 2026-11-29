@@ -115,3 +115,17 @@ test('a drop still in the air when the clip ends stops there instead of snapping
   const last = tracks[0].keys.at(-1)!.value as number[];
   assert.ok(last[1] < -300 && last[1] > -490, `still falling at 0.5 s: ${last[1]}`);
 });
+
+test('wind moves a spring-driven part even when its driver is still; stronger wind moves it further; same seed, same gusts', () => {
+  const still = readMotion({ duration, tracks: [{ target: 'body', property: 'rotate', pivot: [200, 400], keys: [{ time: 0, value: 0 }, { time: duration, value: 0 }] }] }, art);
+  const run = (wind?: Record<string, unknown>) => simulatePhysics(art, still, [{ kind: 'spring', target: 'cape', follow: { target: 'body' }, ...(wind ? { wind } : {}) }]).tracks[0].keys.map((k) => k.value as number);
+  const calm = run(), breeze = run({ strength: 0.3, seed: 4 }), gale = run({ strength: 1, seed: 4 });
+  assert.ok(Math.max(...calm.map(Math.abs)) < 0.001, 'no wind and a still driver: no movement');
+  const mean = (a: number[]) => a.slice(Math.floor(a.length / 2)).reduce((x, y) => x + y, 0) / (a.length - Math.floor(a.length / 2));
+  assert.ok(mean(breeze) > 1, `a steady lean downwind once it settles: ${mean(breeze)}`);
+  assert.ok(mean(gale) > mean(breeze) * 2, 'a stronger wind leans further');
+  assert.deepEqual(run({ strength: 0.3, seed: 4 }), breeze, 'deterministic');
+  assert.notDeepEqual(run({ strength: 0.3, seed: 5 }), breeze, 'a different seed gives different gusts');
+  assert.ok(run({ strength: 0.3, direction: -1 }).every((v) => v <= 0.01) || mean(run({ strength: 0.3, direction: -1 })) < -1, 'the other direction leans the other way');
+  assert.throws(() => run({ strength: 2 }), /wind strength/);
+});

@@ -68,3 +68,16 @@ test('a subject near the edge is a warning, not an error', () => {
   assert.equal(r.passed, true);
   assert.deepEqual(r.findings.map((f) => f.id), ['near-edge']);
 });
+
+test('a subject that sits in the caption band is reported, as a warning when space was reserved', async () => {
+  const { inspectFraming } = await import('../src/render/camera-framing.ts');
+  const cam = { movement: 'static' as const };
+  const high = [{ t: 0, x: 0.5, y: 0.4 }, { t: 1, x: 0.5, y: 0.5 }];
+  const low = [{ t: 0, x: 0.5, y: 0.5 }, { t: 1, x: 0.5, y: 0.84 }];
+  assert.deepEqual(inspectFraming(cam, { x: 0.5, y: 0.5 }, high, 1, 0.1, { top: 0.8, severity: 'warn' }).findings, []);
+  const r = inspectFraming(cam, { x: 0.5, y: 0.5 }, low, 1, 0.1, { top: 0.8, severity: 'warn' });
+  assert.deepEqual(r.findings.map((f) => [f.id, f.severity, f.at]), [['under-captions', 'warn', 1]]);
+  assert.equal(r.passed, true, 'a warning does not fail the check');
+  assert.equal(inspectFraming(cam, { x: 0.5, y: 0.5 }, low, 1, 0.1).findings.length, 0, 'not asked, not reported');
+  assert.equal(inspectFraming(cam, { x: 0.5, y: 0.5 }, low, 1, 0.1, { top: 0.8, severity: 'info' }).findings[0].severity, 'info');
+});

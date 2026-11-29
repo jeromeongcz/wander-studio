@@ -3,6 +3,7 @@
 // named groups. Fixed rules only, no AI. A suggestion is only a proposal; applying it is an ordinary motion edit that creates
 // a new draft revision. Anything that cannot be matched, or needs a pivot only the person can place, is listed, not guessed.
 import type { Drawing } from './model.ts';
+import { groupBounds } from './bounds.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -29,7 +30,7 @@ export function matchGroup(drawing: Drawing, word: string, topLevel = false): st
 }
 
 const KIND_WORDS: [RegExp, string][] = [
-  [/cloud/, 'clouds'], [/fog|mist|haze/, 'fog'], [/river|water|stream|pond|lake|ripple|wave|sea|ocean/, 'water'],
+  [/fire|flame|campfire|bonfire/, 'fire'], [/cloud/, 'clouds'], [/fog|mist|haze/, 'fog'], [/river|water|stream|pond|lake|ripple|wave|sea|ocean/, 'water'],
   [/glow|flicker|lamp|lantern|candle|window|torch/, 'glow'], [/sway|rustle|wind|blow|swing|tree|grass|leaf|leaves|bush|reed/, 'sway'],
 ];
 
@@ -47,7 +48,14 @@ export function suggestFromPlan(drawing: Drawing, plan: SceneDirection | undefin
     if (!kind) { out.unmatched.push(`${label} (no environment effect matches these words)`); continue; }
     if (used.has(`${kind}:${target}`)) continue;
     used.add(`${kind}:${target}`);
-    if (kind === 'sway') { out.needs_pivot.push({ target, why: `${label}: swaying turns about the base, so place the pivot at the base of "${target}" in Procedural motion` }); continue; }
+    if (kind === 'sway' || kind === 'fire') {
+      // these turn or stretch about the base: the bottom centre of the group's own shapes, when it can be measured
+      const box = groupBounds(drawing, target);
+      if (!box) { out.needs_pivot.push({ target, why: `${label}: this turns about its base, but the shapes in "${target}" cannot be measured (rotations, arcs or text), so place the pivot at its base in Procedural motion` }); continue; }
+      effects.push({ kind, target, pivot: [Math.round((box.x0 + box.x1) / 2), Math.round(box.y1)] });
+      out.applied.push(`${label} → ${kind} on "${target}", pivot at its base`);
+      continue;
+    }
     effects.push(kind === 'water' ? { kind, target } : kind === 'glow' ? { kind, target } : { kind, target });
     out.applied.push(`${label} → ${kind} on "${target}"`);
   }

@@ -30,9 +30,10 @@ test('environment motion, wind and depth layers become specs the motion compiler
     physics: { wind: 0.7 }, camera: { movement: 'pan', intensity: 'subtle' },
     layers: [{ name: 'hills_far', depth: 'background' }, { name: 'river', depth: 'middle' }, { name: 'foreground', depth: 'foreground' }, { name: 'ghost', depth: 'middle' }],
   }));
-  assert.deepEqual(s.environment!.effects.map((e) => `${e.kind}:${e.target}`), ['clouds:clouds', 'water:river', 'glow:lantern_glow']);
+  assert.deepEqual(s.environment!.effects.map((e) => `${e.kind}:${e.target}`), ['clouds:clouds', 'water:river', 'glow:lantern_glow', 'sway:oak1']);
   assert.equal(s.environment!.wind!.strength, 0.7);
-  assert.deepEqual(s.needs_pivot.map((n) => n.target), ['oak1'], 'sway needs a base pivot only a person can place');
+  assert.deepEqual(s.needs_pivot, [], 'the base pivot is read from the group');
+  assert.deepEqual(s.environment!.effects.find((e) => e.kind === 'sway'), { kind: 'sway', target: 'oak1', pivot: [105, 210] }, 'bottom centre of the 100..110 x 120..210 trunk');
   assert.equal(s.unmatched.length, 4, 'dragon, the twinkling sky, the missing ghost layer and the river (already flowing) are listed, not guessed');
   assert.equal(s.camera!.parallax.layers.length, 2);
   assert.equal(s.camera!.parallax.travel, 0.05);
@@ -48,4 +49,21 @@ test('still scenes and static cameras suggest nothing they should not', () => {
   const s = suggestFromPlan(d, plan({ camera: { movement: 'static' }, layers: [{ name: 'river', depth: 'middle' }] }));
   assert.equal(s.camera, undefined);
   assert.ok(s.unmatched.some((u) => /camera is static/.test(u)));
+});
+
+test('group bounds: shapes, translates, paths, and honest nulls', async () => {
+  const { groupBounds } = await import('../src/animation/bounds.ts');
+  const d = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+    <g id="a"><rect x="10" y="20" width="30" height="40"/><circle cx="100" cy="50" r="10"/></g>
+    <g id="b" transform="translate(5 7)"><path d="M0 0 L20 0 l0 30 h-10 v10 z"/></g>
+    <g id="c"><g transform="translate(10,10)"><ellipse cx="20" cy="20" rx="5" ry="3"/></g></g>
+    <g id="turned"><rect width="10" height="10" transform="rotate(30)"/></g>
+    <g id="arc"><path d="M0 0 A10 10 0 0 1 20 0"/></g><g id="empty"></g></svg>`);
+  assert.deepEqual(groupBounds(d, 'a'), { x0: 10, y0: 20, x1: 110, y1: 60 });
+  assert.deepEqual(groupBounds(d, 'b'), { x0: 5, y0: 7, x1: 25, y1: 47 });
+  assert.deepEqual(groupBounds(d, 'c'), { x0: 25, y0: 27, x1: 35, y1: 33 });
+  assert.equal(groupBounds(d, 'turned'), null, 'a rotation is not guessed');
+  assert.equal(groupBounds(d, 'arc'), null, 'arcs are not approximated');
+  assert.equal(groupBounds(d, 'empty'), null);
+  assert.equal(groupBounds(d, 'nope'), null);
 });

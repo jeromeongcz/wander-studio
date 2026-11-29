@@ -45,7 +45,7 @@ function sampleKeys(duration: number, extra: number[] = []): number[] {
 
 /**
  * spec = [
- *   { kind: 'spring', target, property?: 'rotate'|'translate', follow: { target, property? }, pivot?, stiffness?, damping?, gain?, limit? }
+ *   { kind: 'spring', target, property?: 'rotate'|'translate', follow: { target, property? }, pivot?, stiffness?, damping?, gain?, limit?, wind?: { strength?, period?, reach?, direction?, seed? } }
  *       // follow-through: the part lags its driver, overshoots and settles (hair, a cape, an antenna, a hanging lantern)
  *   { kind: 'drop', target, from, start?, gravity?, restitution?, ground? }
  *       // falls from `from` px above where it rests, lands on the ground at 0, bounces with `restitution`, comes to rest
@@ -82,7 +82,19 @@ export function simulatePhysics(drawing: Drawing, motion: Motion, spec: unknown)
       const gain = num(e.gain ?? 1, 0, 3, 'spring gain');
       const limit = num(e.limit ?? (property === 'rotate' ? 45 : 60), 0.1, 360, 'spring limit');
       claim(target, property);
-      const sim = simulateSpring(driver.at, duration, omega, zeta);
+      // optional wind: a steady push with gusts (two incommensurate sines, a seeded phase) that the spring answers, so a cape or
+      // hair moves in the breeze even when its driver is still. Deterministic; `strength` 0..1 scales `reach` degrees (or pixels)
+      let gust: (t: number) => number = () => 0;
+      if (e.wind !== undefined) {
+        const w = record(e.wind, 'The spring wind');
+        const strength = num(w.strength ?? 0.5, 0, 1, 'wind strength');
+        const period = num(w.period ?? 3, 0.5, 20, 'gust period');
+        const reach = num(w.reach ?? (property === 'rotate' ? 10 : 14), 0.1, 90, 'wind reach');
+        const dir = w.direction === -1 ? -1 : 1;
+        const phase = 2 * Math.PI * ((Math.floor(num(w.seed ?? 1, 0, 2 ** 31, 'wind seed')) * 2654435761 % 4294967296) / 4294967296);
+        gust = (t) => dir * strength * reach * (0.55 + 0.3 * Math.sin((2 * Math.PI * t) / period + phase) + 0.15 * Math.sin((2 * Math.PI * t) / (period * 0.37) + 2 * phase));
+      }
+      const sim = simulateSpring((t) => driver.at(t) + gust(t), duration, omega, zeta);
       // the part trails its driver: the difference between where the spring is and where the driver is
       const lag = (t: number) => Math.max(-limit, Math.min(limit, gain * (sim[Math.min(sim.length - 1, Math.round(t / DT))] - driver.at(t))));
       const times = sampleKeys(duration);

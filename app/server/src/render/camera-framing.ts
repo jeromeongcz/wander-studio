@@ -42,8 +42,9 @@ export function windowAt(cam: Camera, focal: { x: number; y: number }, duration:
  * Check a subject's path against the camera. `margin` is the share of the window kept clear on each side (0.1 = the
  * subject should stay in the inner 80%). Leaving the window is an error; leaving the safe inner area is a warning.
  */
-export function inspectFraming(cam: Camera, focal: { x: number; y: number }, subject: SubjectPoint[], duration: number, margin = 0.1): FramingReport {
+export function inspectFraming(cam: Camera, focal: { x: number; y: number }, subject: SubjectPoint[], duration: number, margin = 0.1, captions?: { top: number; severity: 'warn' | 'info' }): FramingReport {
   const findings: FramingFinding[] = [];
+  let captionAt: number | undefined;
   let worst = 1;
   let outAt: number | undefined, edgeAt: number | undefined;
   for (const s of subject) {
@@ -54,9 +55,12 @@ export function inspectFraming(cam: Camera, focal: { x: number; y: number }, sub
     if (edge < worst) worst = edge;
     if (edge < 0 && outAt === undefined) outAt = s.t;
     else if (edge < margin && edgeAt === undefined) edgeAt = s.t;
+    // where the subject lands on the screen: captions sit in the band below `top` (a share of the frame height)
+    if (captions && captionAt === undefined && edge >= 0 && 0.5 + (s.y - w.cy) / (2 * w.half) > captions.top) captionAt = s.t;
   }
   if (outAt !== undefined) findings.push({ id: 'out-of-frame', severity: 'error', at: round(outAt), message: `The subject leaves the camera frame at ${outAt.toFixed(1)}s.` });
   if (edgeAt !== undefined && outAt === undefined) findings.push({ id: 'near-edge', severity: 'warn', at: round(edgeAt), message: `The subject comes within ${(margin * 100).toFixed(0)}% of the frame edge at ${edgeAt.toFixed(1)}s.` });
+  if (captions && captionAt !== undefined) findings.push({ id: 'under-captions', severity: captions.severity, at: round(captionAt), message: `The subject is in the caption band (the bottom ${Math.round((1 - captions.top) * 100)}% of the frame) at ${captionAt.toFixed(1)}s, so subtitles will cover it.` });
   return { samples: subject.length, worst_margin: round(worst), findings, passed: !findings.some((f) => f.severity === 'error') };
 }
 

@@ -33,7 +33,7 @@ const KINDS: Kind[] = [
     { key: 'shot', label: 'Shot', kind: 'choice', optional: true, options: [['', 'Custom (set travel below)'], ['establishing', 'Establishing — slow wide drift'], ['push_in', 'Push in'], ['pull_back', 'Pull back'], ['handheld', 'Handheld']] },
     N('travel', 'Travel (share of the picture)', 0, 0.5, 0.1, 0.01),
     { key: 'direction', label: 'Direction', kind: 'choice', optional: true, options: [['left_to_right', 'Left to right'], ['right_to_left', 'Right to left'], ['up', 'Up'], ['down', 'Down']] }] },
-  { id: 'spring', group: 'Physics', label: 'Follow-through spring', hint: 'A part trails its driver, overshoots and settles (hair, a cape). The driver must already turn.', fields: [T('Trailing part'), { key: 'follow', label: 'Driver (already turning)', kind: 'target2' }, N('stiffness', 'Stiffness', 2, 40, 14, 1), N('damping', 'Damping', 0.05, 1.5, 0.35, 0.05), N('gain', 'Gain', 0, 3, 1)] },
+  { id: 'spring', group: 'Physics', label: 'Follow-through spring', hint: 'A part trails its driver, overshoots and settles (hair, a cape). The driver must already turn.', fields: [T('Trailing part'), { key: 'follow', label: 'Driver (already turning)', kind: 'target2' }, N('stiffness', 'Stiffness', 2, 40, 14, 1), N('damping', 'Damping', 0.05, 1.5, 0.35, 0.05), N('gain', 'Gain', 0, 3, 1), N('windStrength', 'Wind (0 = none)', 0, 1, 0, 0.1)] },
   { id: 'drop', group: 'Physics', label: 'Drop and bounce', hint: 'Falls under gravity, lands, bounces lower each time and rests.', fields: [T('Falling part'), { key: 'from', label: 'Height (px)', kind: 'num', min: 1, max: 4000, step: 1, fallback: 300 }, N('start', 'Starts at (s)', 0, 60, 0), N('restitution', 'Bounciness', 0, 0.9, 0.45, 0.05)] },
   { id: 'attach', group: 'Physics', label: 'Attach to a moving part', hint: 'A held prop repeats its driver’s turning and moving exactly.', fields: [T('Held part'), { key: 'to', label: 'Driver (already moving)', kind: 'target2' }] },
 ];
@@ -78,7 +78,7 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply }: { layerIds
     if (k.id === 'cast_shadow') return { operation: 'interactions', interactions: { cast_shadow: { target, source: values.source, offset: [base.ox ?? 12, base.oy ?? 6] } } };
     if (k.group === 'Contact') return { operation: 'interactions', interactions: k.id === 'vegetation' ? { vegetation: [base] } : { [k.id]: base } };
     if (k.group === 'Environment') return { operation: 'procedural', environment: { effects: [{ kind: k.id, ...base }] } };
-    if (k.id === 'spring') { const { target: t, ...rest } = base; return { operation: 'physics', physics: [{ kind: 'spring', target: t, follow: { target: values.follow }, ...rest }] }; }
+    if (k.id === 'spring') { const { target: t, windStrength, ...rest } = base as Record<string, unknown>; return { operation: 'physics', physics: [{ kind: 'spring', target: t, follow: { target: values.follow }, ...rest, ...(typeof windStrength === 'number' && windStrength > 0 ? { wind: { strength: windStrength } } : {}) }] }; }
     if (k.id === 'attach') return { operation: 'physics', physics: [{ kind: 'attach', target, to: values.to }] };
     return { operation: 'physics', physics: [{ kind: 'drop', ...base }] };
   };
