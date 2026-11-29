@@ -252,7 +252,7 @@ export function SettingsPage() {
     } catch { /* ignore */ }
   };
 
-  const [limitStage, setLimitStage] = useState<'research' | 'script' | 'storyboard' | 'direction' | 'motion'>('direction');
+  const [limitStage, setLimitStage] = useState<'research' | 'script' | 'storyboard' | 'direction' | 'motion' | 'animation'>('direction');
   const [allLimits, setAllLimits] = useState<any>({ aiBudgets: {}, aiReasoning: {} });
   const dirLimits = { reasoning: allLimits.aiReasoning?.[limitStage] ?? '', calls: String(allLimits.aiBudgets?.[limitStage]?.max_calls ?? ''), seconds: String(allLimits.aiBudgets?.[limitStage]?.max_seconds ?? '') };
   const [draftLimits, setDraftLimits] = useState<{ reasoning?: string; calls?: string; seconds?: string }>({});
@@ -260,6 +260,17 @@ export function SettingsPage() {
   const setDirLimits = (v: { reasoning: string; calls: string; seconds: string }) => setDraftLimits(v);
   const [aiUsage, setAiUsage] = useState<{ summary: { calls: number; failed: number; calls_without_tokens: number; input_tokens: number; output_tokens: number; by_stage: { stage: string; provider: string; model: string | null; calls: number; failed: number }[] } } | null>(null);
   const [limitsMsg, setLimitsMsg] = useState('');
+  const [assign, setAssign] = useState<{ profile: string; profiles: { id: string; label: string; summary: string; stages: { stage: string; reasoning: string | null; why: string }[] }[]; stages: { stage: string; model: string | null; model_source: string; reasoning: string | null; reasoning_source: string }[]; notes: string[]; discovery?: { note: string } } | null>(null);
+  const loadAssign = () => api.get<any>('/ai/assignments').then(setAssign).catch(() => {});
+  useEffect(() => { loadAssign(); }, [activeLLM.data?.active, limitsMsg]);
+  const setProfile = async (profile: string, clearStages = false) => {
+    try {
+      await api.put('/llm/config', { aiProfile: profile, ...(clearStages ? { aiReasoning: Object.fromEntries(['research', 'script', 'storyboard', 'direction', 'motion', 'animation'].map((x) => [x, null])) } : {}) });
+      setLimitsMsg(clearStages ? 'Applied the profile and cleared the per-stage effort settings.' : 'Profile saved.');
+      const c = await api.get<any>('/llm/config'); setAllLimits({ aiBudgets: c.aiBudgets ?? {}, aiReasoning: c.aiReasoning ?? {} }); setDraftLimits({});
+      window.dispatchEvent(new Event('wander-llm-changed'));
+    } catch (e) { setLimitsMsg(e instanceof Error ? e.message : 'Could not save'); }
+  };
   useEffect(() => {
     api.get<any>('/llm/config').then((c) => setAllLimits({ aiBudgets: c.aiBudgets ?? {}, aiReasoning: c.aiReasoning ?? {} })).catch(() => {});
     api.get<any>('/ai/usage').then(setAiUsage).catch(() => {});
@@ -832,10 +843,40 @@ export function SettingsPage() {
               {activeLLM.data?.active && (
                 <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
                   <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
-                    <strong style={{ fontSize: 15 }}>AI limits</strong>
-                    <select aria-label="Limits for" value={limitStage} onChange={(e) => { setLimitStage(e.target.value as typeof limitStage); setDraftLimits({}); }}><option value="research">Research</option><option value="script">Script</option><option value="storyboard">Storyboard and artwork</option><option value="direction">Animation Direction</option><option value="motion">Motion correction</option></select>
+                    <strong style={{ fontSize: 15 }}>Workflow model &amp; reasoning defaults, and limits</strong>
+                    <select aria-label="Limits for" value={limitStage} onChange={(e) => { setLimitStage(e.target.value as typeof limitStage); setDraftLimits({}); }}><option value="research">Research</option><option value="script">Script</option><option value="storyboard">Storyboard and artwork</option><option value="direction">Animation Direction</option><option value="motion">Motion correction</option><option value="animation">Animated artwork and motion</option></select>
                     <span className="muted small">Per project and stage. The work stops with a message when a limit is reached; it never switches provider.</span>
                   </div>
+                  {assign && (
+                    <div className="stack" aria-label="Workflow profile" style={{ marginBottom: 12 }}>
+                      <div className="row gap wrap" role="radiogroup" aria-label="Optimization profile">
+                        {assign.profiles.map((p) => (
+                          <label key={p.id} className="row gap" title={p.summary}><input type="radio" name="ai-profile" checked={assign.profile === p.id} onChange={() => setProfile(p.id)} /> {p.label}</label>
+                        ))}
+                      </div>
+                      <p className="muted small" style={{ margin: 0 }}>{assign.profiles.find((p) => p.id === assign.profile)?.summary}</p>
+                      <div className="row gap wrap">
+                        <Btn small onClick={() => setProfile(assign.profile, true)} title="Use the profile's effort for every stage (clears the per-stage effort settings)">Apply recommended defaults</Btn>
+                        <Btn small kind="ghost" onClick={() => setProfile('balanced', true)} title="Back to Balanced with no per-stage effort settings">Restore recommended defaults</Btn>
+                      </div>
+                      <div style={{ overflowX: 'auto' }}>
+                        <table className="table" aria-label="What each stage uses now">
+                          <thead><tr><th>Stage</th><th>Model</th><th>Reasoning effort</th></tr></thead>
+                          <tbody>
+                            {assign.stages.map((r) => (
+                              <tr key={r.stage}>
+                                <td>{({ research: 'Research and fact-checking', script: 'Script writing', storyboard: 'Scene breakdown, storyboard and pictures', direction: 'Animation direction', motion: 'Motion correction', animation: 'Animated artwork and motion' } as Record<string, string>)[r.stage] ?? r.stage}</td>
+                                <td>{r.model ?? 'provider default'} <span className="muted small">({r.model_source})</span></td>
+                                <td>{r.reasoning ?? 'provider default'} <span className="muted small">({r.reasoning_source})</span></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {assign.discovery && <p className="muted small" style={{ margin: 0 }}>{assign.discovery.note}</p>}
+                      {assign.notes.map((n) => <p key={n} className="muted small" style={{ margin: 0 }}>{n}</p>)}
+                    </div>
+                  )}
                   <div className="form">
                     <Field label="Reasoning effort" hint="Sent only to providers that support it (Claude Code does). Blank uses the provider default.">
                       <select aria-label="Reasoning effort" value={shown.reasoning} onChange={(e) => setDirLimits({ ...shown, reasoning: e.target.value })}>

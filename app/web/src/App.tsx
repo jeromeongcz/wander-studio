@@ -7,6 +7,7 @@ import { ProjectPage } from './pages/Project';
 import { SettingsPage } from './pages/Settings';
 import { Notifications } from './Notifications';
 import { SceneStatus } from './SceneStatus';
+import { AiStatus } from './AiStatus';
 import { CodexModelMenu } from './CodexModelMenu';
 import { Icon, Btn, Modal } from './ui';
 import { api } from './api';
@@ -173,7 +174,7 @@ export function App() {
               {activeAI.id}{activeAI.model ? ` · ${activeAI.model}` : ''}
             </button>
           ) : (
-            <span className="ai-label" title={`Active AI: ${activeAI.id}`}>{activeAI.id}</span>
+            <AiStatus provider={activeAI.id} model={activeAI.model ?? null} />
           ))}
           {routePath.startsWith('/p/') && projectId && <SceneStatus projectId={projectId} />}
           <Notifications />

@@ -3,6 +3,7 @@
 // counts bounded, impossible times removed, any field that still fails validation removed) and only then merged. A draft
 // is a proposal saved as an ordinary unapproved version: nothing is approved, scenes that already have your plan are kept
 // unless you ask to overwrite them, and approved work needs the usual reopen. Only scene text is ever sent.
+import { overrideOf } from '../animation/service.ts';
 import { createHash } from 'node:crypto';
 import { requireBudget } from '../ai-budget.ts';
 import { EngineError } from '../engine.ts';
@@ -196,7 +197,7 @@ export class DirectionWriter {
   }
 
   /** Queue a draft for the chosen scenes (default: the ones with no plan yet). Needs a selected AI provider; nothing is sent until the job runs. */
-  start(directionId: string, o: { sceneIds?: unknown; overwrite?: boolean; reopen?: boolean; fresh?: boolean } = {}) {
+  start(directionId: string, o: { sceneIds?: unknown; overwrite?: boolean; reopen?: boolean; fresh?: boolean; ai?: unknown } = {}) {
     const dir = this.s.engine.get(directionId);
     if (dir.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
     const { scenes } = this.storyboard(dir.project_id);
@@ -212,7 +213,7 @@ export class DirectionWriter {
     if (dir.state === 'approved' && !o.reopen) throw new EngineError('PROTECTED', `${dir.label} is approved; pass reopen to change it (the approved version stays in history)`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'draft_direction' AND state IN ('queued','running')").get(dir.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'A plan is already being drafted. Wait for it or cancel it.');
-    const ai = this.s.pinAI('direction');
+    const ai = this.s.pinAI('direction', overrideOf(o.ai));
     const t = this.triage(dir.project_id, ids, ai, o.fresh === true);
     const requests = Math.ceil(t.ask.length / MAX_BATCH);
     if (requests) requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction, requests);

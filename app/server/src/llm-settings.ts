@@ -32,7 +32,8 @@ export function isProviderEndpoint(value: unknown): value is string {
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
 }
 
-export const AI_STAGES = ['research', 'script', 'storyboard', 'direction', 'motion'];
+export const AI_STAGES = ['research', 'script', 'storyboard', 'direction', 'motion', 'animation'];
+export const AI_PROFILES = ['economy', 'balanced', 'quality', 'custom'] as const;
 export const REASONING = ['low', 'medium', 'high', 'xhigh', 'max'];
 export function checkBudgets(value: unknown): void {
   const map = fields(value, AI_STAGES);
@@ -48,7 +49,7 @@ export function checkReasoning(value: unknown): void {
 
 function parseSettings(value: unknown): LLMSettings {
   const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
-    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider', 'aiBudgets', 'aiReasoning']);
+    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider', 'aiBudgets', 'aiReasoning', 'aiProfile']);
   for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel', 'videoModelsProvider']) {
     if (record[key] !== null) strings(record, [key]);
   }
@@ -65,11 +66,12 @@ function parseSettings(value: unknown): LLMSettings {
     strings(config, ['apiKey', 'imageModel']);
   }
   if (record.videoModels !== undefined) {
-    const stages = ['research', 'script', 'storyboard', 'direction', 'motion'];
+    const stages = AI_STAGES;
     strings(fields(record.videoModels, stages), stages);
   }
   if (record.aiBudgets !== undefined) checkBudgets(record.aiBudgets);
   if (record.aiReasoning !== undefined) checkReasoning(record.aiReasoning);
+  if (record.aiProfile !== undefined && !(AI_PROFILES as readonly unknown[]).includes(record.aiProfile)) throw new Error('Invalid AI profile');
   return { ...DEFAULTS, ...record };
 }
 

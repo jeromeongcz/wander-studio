@@ -17,7 +17,8 @@ import { ollamaProvider } from './providers/llm/ollama.ts';
 import { startOllama, stopOllama, ollamaProcessRunning, ollamaProcPid, isOllamaInstalled, installOllama, resolveOllamaBin } from './providers/llm/ollama-process.ts';
 import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
-import { isProviderEndpoint, writeLLMSettings, checkBudgets, checkReasoning } from './llm-settings.ts';
+import { isProviderEndpoint, writeLLMSettings, checkBudgets, checkReasoning, AI_PROFILES, AI_STAGES } from './llm-settings.ts';
+import { PROFILE_INFO, profileRecommendation } from './ai-profiles.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 import { inspectTimeline } from './render/inspect.ts';
 import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequirements, planFingerprint, planReviewed } from './studios/animation-direction.ts';
@@ -220,7 +221,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   // Ask the selected AI provider to draft plans for some scenes. A background job: cancellable, bounded, validated, never approves.
   app.post('/artifacts/:id/direction/draft', async (req, reply) => {
     const b = body(req);
-    return reply.status(202).send(studio.directionWriter.start((req.params as { id: string }).id, { sceneIds: b.scene_ids, overwrite: b.overwrite === true, reopen: b.reopen === true, fresh: b.fresh === true }));
+    return reply.status(202).send(studio.directionWriter.start((req.params as { id: string }).id, { sceneIds: b.scene_ids, overwrite: b.overwrite === true, reopen: b.reopen === true, fresh: b.fresh === true, ai: b.ai }));
   });
   app.post('/artifacts/:id/direction-requirements', async (req) => {
     const a = studio.engine.get((req.params as { id: string }).id);
@@ -655,6 +656,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     selectedModel: config.selectedLLMModel ?? null,
     aiBudgets: config.aiBudgets ?? {},
     aiReasoning: config.aiReasoning ?? {},
+    aiProfile: config.aiProfile ?? 'balanced',
   });
   app.put('/llm/config', async (req) => {
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');
@@ -693,12 +695,16 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
       if (b.videoModels !== undefined) {
         const vm = record(b.videoModels, 'videoModels');
         for (const [key, value] of Object.entries(vm)) {
-          if (!['research', 'script', 'storyboard', 'direction', 'motion'].includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
+          if (!AI_STAGES.includes(key) || typeof value !== 'string') throw new EngineError('VALIDATION', 'Invalid video model override');
         }
         const provider = llm.activeIdOrNull();
         const previous = config.videoModelsProvider === undefined || config.videoModelsProvider === provider ? config.videoModels : undefined;
         settings.videoModels = { ...previous, ...vm };
         settings.videoModelsProvider = provider;
+      }
+      if (b.aiProfile !== undefined) {
+        if (typeof b.aiProfile !== 'string' || !(AI_PROFILES as readonly string[]).includes(b.aiProfile)) throw new EngineError('VALIDATION', `A profile is one of: ${AI_PROFILES.join(', ')}.`);
+        settings.aiProfile = b.aiProfile;
       }
       // Budgets and reasoning are replaced per stage; null clears a stage.
       for (const key of ['aiBudgets', 'aiReasoning'] as const) {
@@ -879,8 +885,16 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     const project = String((req.query as { project_id?: string }).project_id ?? '');
     if (!project) throw new EngineError('VALIDATION', 'project_id is required');
     studio.engine.getProject(project);
-    return { stages: ['research', 'script', 'storyboard', 'direction', 'motion'].map((st) => ({ ...budgetStatus(studio.engine, st, project, config.aiBudgets?.[st]), reasoning: config.aiReasoning?.[st] ?? null })) };
+    return { stages: AI_STAGES.map((st) => ({ ...budgetStatus(studio.engine, st, project, config.aiBudgets?.[st]), reasoning: config.aiReasoning?.[st] ?? null })) };
   });
+  // What every stage will use right now, where each setting comes from, and what each profile would recommend (AI-DEF-03/04/05).
+  app.get('/ai/assignments', async () => ({
+    profile: config.aiProfile ?? 'balanced',
+    profiles: Object.entries(PROFILE_INFO).map(([id, v]) => ({ id, ...v, stages: AI_STAGES.map((stage) => ({ stage, ...profileRecommendation(id, stage) })) })),
+    stages: studio.assignments(),
+    discovery: (() => { const p = llm?.active(); return { provider: p?.id ?? null, can_list_models: !!p && 'listModels' in p, note: !p ? 'No provider selected.' : 'listModels' in p ? 'This provider can list its available models: use Refresh available models in Settings.' : `${p.name} does not offer a model list this app can read, so there is no verified catalogue: type the model name the provider accepts, or leave it blank to use the provider's own default. Exact versions are therefore not discovered.` }; })(),
+    notes: ['Reasoning effort is sent only to providers that support it (Claude Code does); the others ignore it.', 'Models are never recommended here: the app has no verified cost or quality data for them. Set a model per stage yourself, or leave it to the provider’s own default.'],
+  }));
   app.get('/ai/usage', async (req) => summarizeUsage(studio.engine, { project_id: (req.query as { project_id?: string }).project_id || undefined, stage: (req.query as { stage?: string }).stage || undefined }));
   app.get('/artifacts/:id/impact', async (req) => ({ dependents: artifactImpact(studio.engine, (req.params as { id: string }).id) }));
   app.get('/artifacts/:id/timeline-findings', async (req) => {

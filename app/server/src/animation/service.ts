@@ -86,9 +86,17 @@ export function applyEditOp(drawing:ReturnType<typeof parseArtwork>,current:Retu
   }
 }
 
+/** A per-generation override from a request: only a model and/or a reasoning effort, nothing else. */
+export function overrideOf(v:unknown):{model?:string;reasoning?:string}|undefined{
+  if(v===undefined||v===null)return undefined;
+  if(typeof v!=='object'||Array.isArray(v))return bad('An AI override is {model, reasoning}.');
+  const o=v as Record<string,unknown>;
+  if(Object.keys(o).some(x=>x!=='model'&&x!=='reasoning'))return bad('An AI override can only set a model and a reasoning effort.');
+  return {...(o.model!==undefined?{model:o.model as string}:{}),...(o.reasoning!==undefined?{reasoning:o.reasoning as string}:{})};
+}
 export class AnimatedSvgStudio {
   private s:Studio;
-  private referenceBatches=new Map<string,{provider:TextLLMProvider;model?:string;images:ImageReference[];settings:ReturnType<typeof readSettings>}>();
+  private referenceBatches=new Map<string,{provider:TextLLMProvider;model?:string;reasoning?:string;images:ImageReference[];settings:ReturnType<typeof readSettings>}>();
   private verifiedFiles=new Map<string,{stamp:string;confirmed:Promise<string>}>();
   private previews=new Map<string,{bytes:Buffer;until:number}>();
   private cueAnalysisActive=false;
@@ -377,7 +385,7 @@ export class AnimatedSvgStudio {
     const busy=this.s.engine.db.prepare("SELECT 1 FROM jobs WHERE project_id=? AND kind='ai_correct_motion' AND state IN ('queued','running') LIMIT 1").get(key.project.id);
     if(busy)throw new EngineError('BUSY','A correction is already being worked out. Wait for it or cancel it.');
     requireBudget(this.s.engine,'motion',key.project.id,this.s.config.aiBudgets?.motion,1);
-    const job=this.s.jobs.enqueue('ai_correct_motion',{projectId:key.project.id,artifactId:key.a.id,params:{ai:this.s.pinAI('motion'),storyboardId:key.a.id,index,revision:source.revision,instruction}});
+    const job=this.s.jobs.enqueue('ai_correct_motion',{projectId:key.project.id,artifactId:key.a.id,params:{ai:this.s.pinAI('motion',overrideOf(request.ai)),storyboardId:key.a.id,index,revision:source.revision,instruction}});
     return {job};
   }
   async runAiCorrection(ctx:JobCtx){
@@ -450,7 +458,9 @@ export class AnimatedSvgStudio {
       const provider=this.s.llm.active();
       if(!provider)throw new EngineError('PROVIDER_ERROR','Choose an AI provider in Settings first.');
       if(b.expectedProvider!==undefined&&b.expectedProvider!==provider.id)throw new EngineError('STALE','The active provider changed. Review its name and confirm again.');
-      const model=this.s.modelForStage('storyboard');
+      const model=this.s.modelForStage('animation');
+      const reasoning=this.s.pinAI('animation').reasoning;
+      requireBudget(this.s.engine,'animation',k.project.id,this.s.config.aiBudgets?.animation,1);
       const targetLayerIds=b.targetLayerIds;
       const artworkStrategy=b.artworkStrategy;
       if(artworkStrategy!==undefined&&(
@@ -501,7 +511,7 @@ export class AnimatedSvgStudio {
       const dialogueCues=readTimedMouthCues(b.dialogueCues,Math.min(60,Math.max(0.1,k.scene.target_duration??5)));
       if(dialogueCues?.length&&(operation!=='motion'||!settings.dialogue))return bad('Enable dialogue and request motion before supplying timed mouth cues.');
       const params={id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e?.revision,provider:provider.id,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,referenceBatch,
-        resumeFingerprint:createHash('sha256').update(canonical({provider:this.s.pinAI(),model,settings,storyboardVersion:k.a.current_version_id,scene:k.scene,revision:e?.revision,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,images:images.map(ref=>({label:ref.label,mime:ref.mime,hash:createHash('sha256').update(ref.bytes).digest('hex')}))})).digest('hex')};
+        resumeFingerprint:createHash('sha256').update(canonical({provider:this.s.pinAI('animation'),model,settings,storyboardVersion:k.a.current_version_id,scene:k.scene,revision:e?.revision,brief,referenceNotes,targetLayerIds,reuseLayer,libraryReuse,analyzeVision,reviewVision,operation,artworkStrategy,dialogueCues,images:images.map(ref=>({label:ref.label,mime:ref.mime,hash:createHash('sha256').update(ref.bytes).digest('hex')}))})).digest('hex')};
       let retryOf:string|undefined;
       if(b.resumeJobId!==undefined){
         if(typeof b.resumeJobId!=='string')return bad('Choose a failed generation job to resume.');
@@ -510,7 +520,7 @@ export class AnimatedSvgStudio {
           throw new EngineError('STALE_CHECKPOINT','The scene, provider, settings or reference inputs changed. Restore them or start a new confirmed job.');
         retryOf=source.id;
       }
-      this.referenceBatches.set(referenceBatch,{provider,model,images,settings});
+      this.referenceBatches.set(referenceBatch,{provider,model,images,settings,reasoning});
       setTimeout(()=>this.referenceBatches.delete(referenceBatch),60*60*1000).unref();
       try{return {job:this.s.jobs.enqueue(kind,{projectId:k.project.id,artifactId:id,params,retryOf,fromStage:typeof b.fromStage==='string'?b.fromStage:undefined})};}
       catch(error){this.referenceBatches.delete(referenceBatch);throw error;}
@@ -634,7 +644,8 @@ export class AnimatedSvgStudio {
     const pinned=this.referenceBatches.get(p.referenceBatch);
     this.referenceBatches.delete(p.referenceBatch);
     if(!pinned)return bad('Provider selection expired. Choose Generate again to confirm the current provider.');
-    const {provider,model,images,settings}=pinned;
+    const {provider:rawProvider,model,reasoning,images,settings}=pinned;
+    const provider=this.s.meter(rawProvider,{stage:'animation',project_id:k.project.id,job_id:ctx.job.id,model,reasoning});
     const artOnly=operation==='artwork'||(operation==='scene'&&!!e&&!e.animation);
     const baseArtworkPrompt=buildAnimatedSketchPrompt(k.scene,{
       size:k.size,category:k.project.category??undefined,number:k.index+1,total:k.total,
@@ -666,7 +677,7 @@ export class AnimatedSvgStudio {
     const opts:GenerateAnimatedSceneOptions={
       onTokenUsage: (stage, usage) => ctx.log(`Token usage · ${stage}: ${Object.entries(usage).map(([key, count]) => `${key}=${count}`).join(', ')}`),
       checkpoint:(stage,input,operation)=>ctx.checkpoint(stage,input,operation),
-      provider,model,settings:{...settings,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
+      provider,model,reasoning,beforeRequest:()=>{requireBudget(this.s.engine,'animation',k.project.id,this.s.config.aiBudgets?.animation);},settings:{...settings,reuseApproved:settings.reuseApproved||!!p.reuseLayer||!!p.libraryReuse,stages:{...stageDefaults,...settings.stages}},
       baseArtworkPrompt:additionalArt?baseArtworkPrompt+'\nAdditional scene artwork direction: '+additionalArt:baseArtworkPrompt,
       dialogueCues:p.dialogueCues,
       scene:{id:k.sceneId,visualDescription:[k.scene.visual_description,p.brief].filter(Boolean).join('\n'),duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),width:k.size.w,height:k.size.h,context:k.scene.animation_plan?JSON.stringify(k.scene.animation_plan):undefined},

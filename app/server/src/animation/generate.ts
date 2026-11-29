@@ -83,6 +83,10 @@ export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls
   /** Scope the model to already named selected layers and merge only validated track changes. */
   refineMotion?: { svg: string; animation: unknown; rig?: unknown; scene?: unknown; notes: string; targetLayerIds: string[] };
   onTokenUsage?: (stage: string, usage: LLMTokenUsage) => void;
+  /** reasoning effort for this workflow stage, sent to providers that support it */
+  reasoning?: string;
+  /** called before every provider request (budget checks); may throw to stop */
+  beforeRequest?: () => void;
   checkpoint?: (stage: string, input: unknown, operation: () => Promise<string>) => Promise<string>;
   signal?: AbortSignal;
   onProgress?: (value: number, message: string) => void;
@@ -465,8 +469,9 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
     const request = generationRequestPrompt(label, prompt);
     if (stage === 'baseArtwork' || stage === 'motion') o.onPromptRequest?.(stage, request);
     const operation = async () => {
+      o.beforeRequest?.();
       const output = await provider.generateText({
-        model, prompt: request, signal: opSignal, tools: '',
+        model, prompt: request, signal: opSignal, tools: '', ...(o.reasoning ? { reasoning: o.reasoning } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(o.onTokenUsage ? { onUsage: (usage: LLMTokenUsage) => o.onTokenUsage?.(label, usage) } : {}),
       });

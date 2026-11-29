@@ -64,6 +64,7 @@ const config = {
   videoModels: settings.videoModels ?? undefined,
   aiBudgets: settings.aiBudgets ?? undefined,
   aiReasoning: settings.aiReasoning ?? undefined,
+  aiProfile: settings.aiProfile ?? undefined,
   videoModelsProvider: settings.videoModelsProvider === undefined ? settings.activeProvider : settings.videoModelsProvider,
 };
 

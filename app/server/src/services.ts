@@ -1,4 +1,6 @@
 import { requireJobResources } from './job-resources.ts';
+import { AI_STAGES, REASONING } from './llm-settings.ts';
+import { profileReasoning } from './ai-profiles.ts';
 import { createHash } from 'node:crypto';
 import { redact } from './redact.ts';
 import { AnimatedSvgStudio } from './animation/service.ts';
@@ -91,7 +93,7 @@ function recordOrigins(before: StoryboardContent | null, after: StoryboardConten
 
 /** Studio service layer: kind-specific validation on top of the generic engine. */
 /** The workflow stages that have their own model setting and usage record. */
-export type AIStage = 'research' | 'script' | 'storyboard' | 'direction' | 'motion';
+export type AIStage = 'research' | 'script' | 'storyboard' | 'direction' | 'motion' | 'animation';
 
 export class Studio {
   engine: Engine;
@@ -134,21 +136,43 @@ export class Studio {
   /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */
   modelForStage(stage: AIStage) {
     const owner = this.config.videoModelsProvider;
-    const override = owner === undefined || owner === this.llm.activeIdOrNull() ? this.config.videoModels?.[stage] : undefined;
+    const mine = owner === undefined || owner === this.llm.activeIdOrNull() ? this.config.videoModels : undefined;
+    // animated artwork and motion generation used the storyboard stage's model before it had its own setting, so that still applies
+    const override = mine?.[stage] ?? (stage === 'animation' ? mine?.storyboard : undefined);
     return override?.trim() || this.config.selectedLLMModel?.trim() || undefined;
   }
 
-  pinAI(stage?: AIStage) {
+  /** Where each stage's model and reasoning effort come from right now: explicit stage setting, profile, or the provider's own default. */
+  assignments() {
+    const provider = this.llm.activeIdOrNull();
+    return AI_STAGES.map((stage) => {
+      const stageModel = (this.config.videoModelsProvider === undefined || this.config.videoModelsProvider === provider ? this.config.videoModels?.[stage as AIStage] : undefined)?.trim();
+      const model = this.modelForStage(stage as AIStage) ?? null;
+      const explicit = this.config.aiReasoning?.[stage];
+      const fromProfile = profileReasoning(this.config.aiProfile ?? 'balanced', stage);
+      return { stage, provider, model, model_source: stageModel ? 'stage setting' : model ? 'global selected model' : 'provider default', reasoning: explicit ?? fromProfile ?? null, reasoning_source: explicit ? 'stage setting' : fromProfile ? `${this.config.aiProfile ?? 'balanced'} profile` : 'provider default' };
+    });
+  }
+
+  /**
+   * Precedence: this generation's explicit override, then the stage's own setting, then the profile (reasoning only), then the provider's
+   * default. An override is recorded in the pin, so the job runs with exactly what was asked and is refused if anything else changed.
+   */
+  pinAI(stage?: AIStage, override?: { model?: string; reasoning?: string }) {
     const provider = this.llm.active();
     if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
-    const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
+    if (override?.reasoning !== undefined && !REASONING.includes(override.reasoning)) throw new EngineError('VALIDATION', `Reasoning effort is one of: ${REASONING.join(', ')}.`);
+    if (override?.model !== undefined && (typeof override.model !== 'string' || !override.model.trim() || override.model.length > 200)) throw new EngineError('VALIDATION', 'Name the model to use for this generation.');
+    const model = override?.model?.trim() || ((stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null);
     const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
-    const reasoning = stage ? this.config.aiReasoning?.[stage] ?? null : null;
-    return { provider: provider.id, model, ...(reasoning ? { reasoning } : {}), configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+    const reasoning = override?.reasoning ?? (stage ? this.config.aiReasoning?.[stage] ?? profileReasoning(this.config.aiProfile, stage) ?? null : null);
+    const only = override && (override.model || override.reasoning) ? { override: { ...(override.model ? { model: override.model.trim() } : {}), ...(override.reasoning ? { reasoning: override.reasoning } : {}) } } : {};
+    return { provider: provider.id, model, ...(reasoning ? { reasoning } : {}), ...only, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
   }
 
   resolvePinnedAI(snapshot: unknown, stage?: AIStage) {
-    const selection = this.pinAI(stage);
+    const pinned = (snapshot && typeof snapshot === 'object' ? (snapshot as { override?: { model?: string; reasoning?: string } }).override : undefined);
+    const selection = this.pinAI(stage, pinned);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
     return { provider: this.llm.active()!, model: selection.model ?? undefined, reasoning: selection.reasoning ?? undefined };
   }
