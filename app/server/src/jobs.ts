@@ -1,3 +1,4 @@
+import { nullLogger, type Logger } from './logger.ts';
 import { JobCheckpoints, classifyJobError, type CheckpointOptions, type StageCheckpoint } from './job-checkpoints.ts';
 import { redact } from './redact.ts';
 import { Engine, EngineError } from './engine.ts';
@@ -84,6 +85,8 @@ export class JobRunner {
   private coolingUntil = 0;
   private coolTimer: ReturnType<typeof setTimeout> | null = null;
   private sanitize: (value: unknown) => any;
+  /** Structured log of job state changes (ids, kind, state, error code only; no params or results). */
+  logger: Logger = nullLogger;
   private waiters: (() => void)[] = [];
 
   constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact, options: { stallTimeoutMs?: number; beforeStart?: (job: Job) => Promise<void>; /** how many jobs may run at once (1 = strictly one at a time, the default) */ parallel?: () => number; /** kinds that use the CPU hard (renders, encodes): at most one of these runs at a time */ heavy?: (kind: string) => boolean; /** how long AI jobs wait after a provider rate limit */ cooldownMs?: number } = {}) {
@@ -224,6 +227,12 @@ export class JobRunner {
 
   private patch(id: string, p: Record<string, unknown>) {
     const keys = Object.keys(p);
+    if (typeof p.state === 'string') {
+      const row = this.engine.db.prepare('SELECT kind, project_id FROM jobs WHERE id = ?').get(id) as { kind: string; project_id: string | null } | undefined;
+      let code: string | undefined;
+      try { code = typeof p.error === 'string' ? JSON.parse(p.error).code : undefined; } catch { /* not JSON */ }
+      this.logger[p.state === 'failed' ? 'warn' : 'info']('job.state', { job: id, kind: row?.kind, project: row?.project_id ?? undefined, state: p.state, code });
+    }
     const update = () => {
       this.engine.db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(keys.map((k) => p[k]) as never[]), now(), id);
     };

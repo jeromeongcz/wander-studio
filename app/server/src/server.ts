@@ -11,6 +11,7 @@ import { codexProvider } from './providers/llm/codex.ts';
 import { ollamaProvider } from './providers/llm/ollama.ts';
 import { openAICompatibleProvider } from './providers/llm/openai-compatible.ts';
 import { openRouterProvider } from './providers/llm/openrouter.ts';
+import { createLogger, fileSink, type LogLevel } from './logger.ts';
 import { readLLMSettings } from './llm-settings.ts';
 
 const appRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -68,7 +69,10 @@ const config = {
   videoModelsProvider: settings.videoModelsProvider === undefined ? settings.activeProvider : settings.videoModelsProvider,
 };
 
-const app = buildApi(new Engine(openDb(dbPath)), config, llm, process.env.WANDER_ALLOWED_HOST?.trim() || undefined);
+const logLevel = (['debug', 'info', 'warn', 'error'].includes(process.env.WANDER_LOG_LEVEL ?? '') ? process.env.WANDER_LOG_LEVEL : 'info') as LogLevel;
+const logger = createLogger(fileSink(join(root, 'data', 'logs', 'wander.jsonl')), { level: logLevel });
+process.on('unhandledRejection', (reason) => logger.error('process.unhandledRejection', { error: reason }));
+const app = buildApi(new Engine(openDb(dbPath)), config, llm, process.env.WANDER_ALLOWED_HOST?.trim() || undefined, logger);
 
 // Serve the built web UI (app/web/dist) when it exists. API routes live at /api/* (and, for tools, at the root).
 const dist = join(appRoot, 'app', 'web', 'dist', 'ui');
@@ -85,5 +89,6 @@ if (existsSync(join(dist, 'index.html'))) {
 // Bind to loopback only: this is a local-first app with no authentication.
 await app.listen({ host: '127.0.0.1', port });
 console.log(`Wander AI Director API on http://127.0.0.1:${port} (db: ${dbPath})`);
+logger.info('server.start', { port });
 console.log(`Active AI provider: ${llm.activeIdOrNull() ?? '(none selected)'}`);
 console.log(`Fallback AI provider: ${llm.fallbackIdOrNull() ?? '(none)'}`);

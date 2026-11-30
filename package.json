@@ -15,7 +15,8 @@
     "dev:web": "npm run dev -w @wander/web",
     "seed:demo": "node scripts/seed-demo.mjs",
     "start": "npm run build:web && npm run dev:server",
-    "smoke:animated-svg": "node scripts/animated-svg-smoke.mjs"
+    "smoke:animated-svg": "node scripts/animated-svg-smoke.mjs",
+    "test:a11y": "node app/web/test/a11y-browser.mjs"
   },
   "engines": {
     "node": "^22.18.0 || >=24.0.0"

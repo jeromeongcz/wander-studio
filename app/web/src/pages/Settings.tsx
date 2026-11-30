@@ -594,6 +594,7 @@ export function SettingsPage() {
   return (
     <>
       <div style={{ paddingBlock: 24 }}>
+        <h1 style={{ marginBottom: 16 }}>Settings</h1>
         <Tabs
           items={[
             { id: 'ai-provider', label: 'AI Provider' },

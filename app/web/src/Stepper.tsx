@@ -18,7 +18,7 @@ export function Stepper({ items, current, title, blurb }: { items: StepItem[]; c
     <>
       {title && (
         <div className="step-title">
-          <h2>{title}</h2>
+          <h1>{title}</h1>
           {blurb && <p className="muted">{blurb}</p>}
         </div>
       )}

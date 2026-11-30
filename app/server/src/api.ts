@@ -1,3 +1,4 @@
+import { nullLogger, type Logger } from './logger.ts';
 import { publicProviderConfig } from './redact.ts';
 import Fastify from 'fastify';
 import { createReadStream, existsSync } from 'node:fs';
@@ -79,7 +80,7 @@ const body = (req: { body: unknown }): Record<string, any> => (req.body && typeo
  * created by internal provider code calling the service layer with actor 'ai', never via
  * these routes, so approval can never be performed by a provider.
  */
-export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: LLMProviderRegistry, allowedHost?: string): FastifyInstance {
+export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: LLMProviderRegistry, allowedHost?: string, logger: Logger = nullLogger): FastifyInstance {
   // Backward compatibility: when no registry is supplied (e.g. tests), default to Claude
   // so research/script/storyboard keep working through your own sign-in.
   const registry = llm ?? (() => {
@@ -90,6 +91,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   })();
   const studio = new Studio(engine, config, registry);
   const assets = studio.assets;
+  studio.jobs.logger = logger;
   // The UI calls /api/...; strip the prefix so every route works with or without it.
   const app = Fastify({ logger: false, rewriteUrl: (req) => (req.url?.startsWith('/api/') ? req.url.slice(4) : (req.url ?? '/')) });
 
@@ -120,7 +122,15 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return payload;
   });
 
-  app.setErrorHandler((err, _req, reply) => {
+  // One line per request: method, route pattern, status, duration. Never the body, query string or headers.
+  app.addHook('onResponse', async (req, reply) => {
+    const route = req.routeOptions.url ?? 'unmatched';
+    if (route === '/health') return;
+    logger[reply.statusCode >= 500 ? 'error' : reply.statusCode >= 400 ? 'warn' : 'debug']('http', { method: req.method, route, status: reply.statusCode, ms: Math.round(reply.elapsedTime) });
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    if (!(err instanceof EngineError)) logger.error('http.error', { method: req.method, route: req.routeOptions.url, error: err });
     if (err instanceof EngineError) {
       return reply.status(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message, details: err.details } });
     }
