@@ -44,6 +44,33 @@ export function inspectTimeline(t: Timeline): Finding[] {
     if (!words.length) add({ id: 'captions-empty', severity: 'error', track: 'captions', at: 0, message: 'Captions are on but there are no caption words.', fix: { kind: 'stage', stage: 'captions', label: 'Align captions' } });
   }
 
+  // ---- readability, pacing, transitions and platform guidance (QC-01); each is measured from the timeline itself ----
+  if (t.captions?.enabled) {
+    const st = t.captions.style;
+    if (st && st.font_scale < 0.6) add({ id: 'captions-small', severity: 'warn', track: 'captions', at: 0, message: `Captions are set to ${Math.round(st.font_scale * 100)}% of the standard size, which is hard to read on a phone.`, fix: { kind: 'stage', stage: 'captions', label: 'Make captions larger' } });
+    if (st && !st.pill?.enabled) {
+      const lum = (hex: string) => { const n = /^#?([0-9a-f]{6})$/i.exec(hex)?.[1]; if (!n) return null; const c = [0, 2, 4].map((i) => { const v = parseInt(n.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+      const a = lum(st.color), b = lum(st.stroke_color);
+      if (a !== null && b !== null && st.stroke_width > 0) { const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); if (ratio < 3) add({ id: 'captions-contrast', severity: 'warn', track: 'captions', at: 0, message: `Caption text and its outline are too alike (contrast ${ratio.toFixed(1)}:1; 3:1 or more reads well over a picture). Change the colours or use a background pill.`, fix: { kind: 'stage', stage: 'captions', label: 'Change caption colours' } }); }
+    }
+    const words = t.captions.words ?? [];
+    if (words.length > 20 && t.duration > 0) {
+      const span = Math.max(1, words.at(-1)!.end - words[0].start);
+      const wps = words.length / span;
+      if (wps > 3.6) add({ id: 'pace-fast', severity: 'warn', track: 'narration', at: words[0].start, message: `The narration runs at about ${Math.round(wps * 60)} words a minute, which is fast to follow. Shorten the script or lengthen the video.`, fix: { kind: 'stage', stage: 'audio', label: 'Review narration' } });
+      else if (wps < 1.2) add({ id: 'pace-slow', severity: 'info', track: 'narration', at: words[0].start, message: `The narration runs at about ${Math.round(wps * 60)} words a minute, which is slow; viewers may drift away.` });
+    }
+  }
+  t.scenes.forEach((s, i) => {
+    const d = s.transition_in?.duration ?? 0;
+    if (i > 0 && d > 0 && d > s.duration * 0.5) add({ id: `transition-long:${s.scene_id}`, severity: 'warn', track: 'scenes', scene_id: s.scene_id, at: s.start, message: `The transition into scene ${i + 1} lasts ${d.toFixed(1)}s, more than half of the scene (${s.duration.toFixed(1)}s), so the scene is mostly transition.`, fix: { kind: 'stage', stage: 'storyboard', label: 'Shorten the transition' } });
+  });
+  if (t.format?.width && t.format?.height) {
+    const vertical = t.format.height > t.format.width;
+    if (vertical && t.duration > 60) add({ id: 'long-for-short-form', severity: 'info', track: 'scenes', at: 0, message: `This vertical video is ${t.duration.toFixed(0)}s. Short-form platforms often favour or limit clips of about a minute or less; check the current rules of where you will publish.` });
+    if (t.format.width % 2 || t.format.height % 2) add({ id: 'odd-size', severity: 'error', track: 'scenes', at: 0, message: `The video size ${t.format.width}x${t.format.height} has an odd side; common encoders and platforms need even dimensions.` });
+  }
+
   const narrationEnd = t.audio?.chunks?.reduce((m, c) => Math.max(m, c.start + c.duration), 0) ?? 0;
   if (!t.audio?.chunks?.length) add({ id: 'no-narration', severity: 'warn', track: 'narration', at: 0, message: 'There is no narration on the timeline.', fix: { kind: 'stage', stage: 'audio', label: 'Generate narration' } });
   else if (narrationEnd > t.duration + 0.05) add({ id: 'narration-overrun', severity: 'error', track: 'narration', at: t.duration, message: `Narration runs to ${narrationEnd.toFixed(1)}s but the video ends at ${t.duration.toFixed(1)}s.`, fix: { kind: 'stage', stage: 'audio', label: 'Re-time narration' } });
