@@ -14,6 +14,7 @@ import { registerAssetsRoutes } from './routes/assets.ts';
 import { registerAudioRoutes } from './routes/audio.ts';
 import { registerRenderingRoutes } from './routes/rendering.ts';
 import { registerTemplatesRoutes } from './routes/templates.ts';
+import { registerCreativeRoutes } from './routes/creative.ts';
 import { registerLlmRoutes } from './routes/llm.ts';
 import { attachLogger, nullLogger, type Logger } from './logger.ts';
 import Fastify from 'fastify';
@@ -185,6 +186,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
 
   registerPublishingRoutes(app, { studio, config, engine });
 
+  registerCreativeRoutes(app, { studio });
   registerOperationsRoutes(app, { studio, engine });
 
   registerTemplatesRoutes(app, { studio, assets });

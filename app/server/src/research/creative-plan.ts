@@ -1,0 +1,230 @@
+import { EngineError } from '../engine.ts';
+import type { Artifact } from '../engine.ts';
+import { ensureAnimationDirection } from '../pipeline.ts';
+import { artifactImpact } from '../scene-status.ts';
+import type { JobCtx } from '../jobs.ts';
+import type { Studio } from '../services.ts';
+import type { StoryboardContent } from '../studios/storyboard.ts';
+import type { AnimationDirectionContent } from '../studios/animation-direction.ts';
+import type { ScriptContent } from '../studios/script.ts';
+
+/**
+ * Creative Studio: Script, Storyboard and Animation Direction as one connected plan (V3-UI-07).
+ * Nothing here is a new source of truth: it coordinates the existing writers and artifacts, which keep their own schemas, versions,
+ * approvals and dependency edges. Scene ids come from the storyboard and are the same ids the direction plan uses. Planning only: no
+ * artwork, rigging or animation is generated. AI output is never approved here.
+ */
+export const CREATIVE_STAGES = ['script', 'storyboard', 'direction'] as const;
+export type CreativeStage = (typeof CREATIVE_STAGES)[number];
+const LABEL: Record<CreativeStage, string> = { script: 'Script', storyboard: 'Storyboard', direction: 'Animation Direction' };
+
+export interface CreativeOptions {
+  stages?: unknown;
+  seconds?: unknown;
+  scenes?: unknown;
+  notes?: string;
+  /** limit storyboard and direction work to these scenes (selective regeneration) */
+  sceneIds?: unknown;
+  /** the person confirmed replacing existing content of the chosen stages */
+  replace?: boolean;
+  /** the person confirmed reopening approved work */
+  reopen?: boolean;
+  ai?: { script?: unknown; direction?: unknown };
+}
+
+const bad = (m: string, details?: unknown): never => { throw new EngineError('VALIDATION', m, details); };
+
+export class CreativePlan {
+  s: Studio;
+  constructor(s: Studio) { this.s = s; }
+
+  private parts(projectId: string) {
+    const e = this.s.engine;
+    const [base] = e.list(projectId, { kind: 'script_base' });
+    const [sb] = e.list(projectId, { kind: 'storyboard' });
+    if (!base || !sb) throw new EngineError('NOT_FOUND', 'This project has no script or storyboard');
+    const dirId = ensureAnimationDirection(e, projectId);
+    const dir = dirId ? e.get(dirId) : undefined;
+    if (!dir) throw new EngineError('NOT_FOUND', 'This project has no animation direction');
+    return { base, sb, dir, langs: e.list(projectId, { kind: 'script_lang' }) };
+  }
+
+  private stagesOf(raw: unknown): CreativeStage[] {
+    if (raw === undefined) return [...CREATIVE_STAGES];
+    if (!Array.isArray(raw) || !raw.length || !raw.every((x) => CREATIVE_STAGES.includes(x as CreativeStage))) return bad(`Stages are any of: ${CREATIVE_STAGES.join(', ')}`);
+    return CREATIVE_STAGES.filter((x) => (raw as string[]).includes(x));
+  }
+
+  private artifactOf(stage: CreativeStage, p: ReturnType<CreativePlan['parts']>): Artifact {
+    return stage === 'script' ? p.base : stage === 'storyboard' ? p.sb : p.dir;
+  }
+
+  /** What running these stages would replace and what it would send back for revision. Reads only: no AI request, nothing changes. */
+  impact(projectId: string, o: { stages?: unknown; sceneIds?: unknown } = {}) {
+    const p = this.parts(projectId);
+    const stages = this.stagesOf(o.stages);
+    const sceneIds = Array.isArray(o.sceneIds) ? (o.sceneIds as string[]) : undefined;
+    const seen = new Set<string>();
+    const downstream = stages.flatMap((st) => artifactImpact(this.s.engine, this.artifactOf(st, p).id)).filter((i) => !seen.has(i.id) && seen.add(i.id));
+    const items = stages.map((st) => {
+      const a = this.artifactOf(st, p);
+      return { stage: st, label: LABEL[st], artifact_id: a.id, state: a.state, has_content: !!a.current_version_id, approved: a.state === 'approved', scoped_to_scenes: st !== 'script' && sceneIds ? sceneIds.length : null };
+    });
+    return {
+      stages: items,
+      replaces: items.filter((i) => i.has_content).map((i) => i.stage),
+      needs_reopen: items.filter((i) => i.approved).map((i) => i.stage),
+      downstream: downstream.filter((d) => !stages.some((st) => this.artifactOf(st, p).id === d.id)),
+      note: 'Only artifacts that depend on a replaced stage are sent back for revision; a provider change alone invalidates nothing.',
+    };
+  }
+
+  /** Queue the plan. Checks everything that can be checked without spending a request, then returns the job and what it will do. */
+  start(projectId: string, o: CreativeOptions = {}) {
+    const p = this.parts(projectId);
+    const stages = this.stagesOf(o.stages);
+    const e = this.s.engine;
+    const busy = e.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'creative_plan' AND state IN ('queued','running')").get(projectId) as { n: number };
+    if (busy.n) throw new EngineError('BUSY', 'A creative plan is already being generated for this project. Wait for it or cancel it.');
+    if (stages.includes('script')) this.s.writer.prompt(p.base.id, { seconds: o.seconds, scenes: o.scenes, notes: o.notes }); // validates the brief and the approved research
+    else if (!p.base.current_version_id && stages.some((x) => x !== 'script')) throw new EngineError('NO_VERSION', 'Write or generate the script first: the storyboard and direction are planned from it.');
+    if (!stages.includes('script') && stages.includes('direction') && !stages.includes('storyboard') && !p.sb.current_version_id) throw new EngineError('NO_VERSION', 'Draft the storyboard first: the direction is planned from its scenes.');
+    const sceneIds = o.sceneIds === undefined ? undefined : (Array.isArray(o.sceneIds) && o.sceneIds.every((x) => typeof x === 'string') ? [...new Set(o.sceneIds as string[])] : bad('sceneIds must be a list of scene ids'));
+    if (sceneIds) {
+      const known = new Set(((e.getContent(p.sb.id) as StoryboardContent | null)?.scenes ?? []).map((x) => x.scene_id));
+      if (stages.includes('script')) bad('Scene-level regeneration applies to the storyboard and direction. The script is regenerated as a whole.');
+      if (!sceneIds.every((id) => known.has(id))) bad('Unknown scene');
+    }
+    // existing work is replaced only on explicit confirmation, approved work only after reopening it
+    const existing = stages.filter((st) => this.artifactOf(st, p).current_version_id);
+    if (existing.length && o.replace !== true) bad(`${existing.map((x) => LABEL[x]).join(' and ')} already ${existing.length === 1 ? 'has' : 'have'} content. Confirm replacing it to continue.`, { replaces: existing });
+    const approved = stages.filter((st) => this.artifactOf(st, p).state === 'approved');
+    if (approved.length && o.reopen !== true) throw new EngineError('PROTECTED', `${approved.map((x) => LABEL[x]).join(' and ')} ${approved.length === 1 ? 'is' : 'are'} approved. Confirm reopening to replace ${approved.length === 1 ? 'it' : 'them'} (the approved version stays in history).`, { approved });
+    const ais: Record<string, unknown> = {};
+    if (stages.includes('script')) ais.script = this.s.pinAI('script', (o.ai?.script ?? undefined) as never);
+    if (stages.includes('direction')) ais.direction = this.s.pinAI('direction', (o.ai?.direction ?? undefined) as never);
+    const params = { stages, seconds: o.seconds, scenes: o.scenes, notes: o.notes?.slice(0, 600), sceneIds, replace: o.replace === true, reopen: o.reopen === true, ais };
+    const job = this.s.jobs.enqueue('creative_plan', { projectId, artifactId: p.base.id, params });
+    return { job, stages, impact: this.impact(projectId, { stages, sceneIds }) };
+  }
+
+  /** The job body: each stage is checkpointed, so a retry resumes after the last stage that finished and never repeats it. */
+  async run(ctx: JobCtx) {
+    const prm = ctx.params as { stages: CreativeStage[]; seconds?: unknown; scenes?: unknown; notes?: string; sceneIds?: string[]; replace?: boolean; reopen?: boolean; ais: Record<string, { provider: string; model: string | null; reasoning?: string | null }> };
+    const projectId = ctx.job.project_id;
+    const done: { stage: CreativeStage; summary: Record<string, unknown> }[] = [];
+    const total = prm.stages.length;
+    const guard = () => { if (ctx.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled'); };
+    for (const [i, stage] of prm.stages.entries()) {
+      guard();
+      const p = this.parts(projectId);
+      const at = (f: number, msg: string) => ctx.progress((i + f) / total, `Step ${i + 1} of ${total}: ${LABEL[stage]}. ${msg}`);
+      at(0, 'Starting.');
+      if (stage === 'script') {
+        // never switch provider or model silently: the plan runs with what was pinned when it was queued
+        const pin = prm.ais.script, now = this.s.pinAI('script');
+        if (!pin || pin.provider !== now.provider || (pin.model ?? null) !== (now.model ?? null)) throw new EngineError('PROVIDER_ERROR', 'The AI provider or model changed after this plan was queued. Nothing was sent. Start it again with the one you want.');
+        const r = await ctx.checkpoint('creative:script', { seconds: prm.seconds, scenes: prm.scenes, notes: prm.notes ?? null }, async () => {
+          at(0.1, 'Writing the script with the selected AI provider.');
+          const w = await this.s.writer.generate(p.base.id, { seconds: prm.seconds, scenes: prm.scenes, notes: prm.notes, reopen: prm.reopen });
+          return { sections: w.sections, requested: w.requested ?? null };
+        });
+        done.push({ stage, summary: r });
+      } else if (stage === 'storyboard') {
+        const r = await ctx.checkpoint('creative:storyboard', { sceneIds: prm.sceneIds ?? null }, async () => {
+          const base = this.s.engine.getContent(p.base.id) as ScriptContent | null;
+          if (!base) throw new EngineError('NO_VERSION', 'There is no script to plan scenes from');
+          if (p.sb.state === 'approved' && !prm.reopen) throw new EngineError('PROTECTED', 'The storyboard is approved');
+          at(0.2, 'Planning scenes from the script (no AI request).');
+          let detail: Record<string, number> = {};
+          if (prm.sceneIds && p.sb.current_version_id) detail = { redrafted: this.s.redraftStoryboardScenes(p.sb.id, prm.sceneIds, { draft: true }).redrafted };
+          else {
+            const out = this.s.reconcileStoryboard(p.sb.id, undefined, { draft: true }) as { kept?: number; dropped?: number; added?: number };
+            detail = { kept: out.kept ?? 0, dropped: out.dropped ?? 0, added: out.added ?? 0 };
+          }
+          const sb = this.s.engine.getContent(p.sb.id) as StoryboardContent;
+          return { scenes: sb.scenes.length, ...detail };
+        });
+        done.push({ stage, summary: r });
+      } else {
+        const sb = this.s.engine.getContent(p.sb.id) as StoryboardContent | null;
+        if (!sb?.scenes?.length) throw new EngineError('NO_VERSION', 'There are no storyboard scenes to plan motion for');
+        const current = this.s.engine.getContent(p.dir.id) as AnimationDirectionContent | null;
+        const planned = new Set((current?.scenes ?? []).map((x) => x.scene_id));
+        const all = sb.scenes.map((x) => x.scene_id!).filter(Boolean);
+        // replacing: every scene in scope; otherwise only scenes with no plan yet
+        const ids = prm.sceneIds ?? (prm.replace ? all : all.filter((id) => !planned.has(id)));
+        if (!ids.length) { done.push({ stage, summary: { drafted: 0, note: 'Every scene already has a plan' } }); continue; }
+        const r = await this.s.directionWriter.run({ ...ctx, params: { directionId: p.dir.id, sceneIds: ids, overwrite: prm.replace === true || !!prm.sceneIds, fresh: prm.replace === true || !!prm.sceneIds, reopen: prm.reopen === true, ai: prm.ais.direction } } as JobCtx);
+        done.push({ stage, summary: r as Record<string, unknown> });
+      }
+      at(1, 'Finished.');
+    }
+    const p = this.parts(projectId);
+    const scenes = ((this.s.engine.getContent(p.sb.id) as StoryboardContent | null)?.scenes ?? []).length;
+    return { stages: done, scenes, next: 'Review the plan and approve it yourself. Nothing was approved.' };
+  }
+
+  /**
+   * One review across the three outputs, keyed by the storyboard's scene ids (the ids the direction plan and every later asset use).
+   * Reads only; no AI request.
+   */
+  scenes(projectId: string) {
+    const p = this.parts(projectId);
+    const e = this.s.engine;
+    const script = e.getContent(p.base.id) as ScriptContent | null;
+    const sb = e.getContent(p.sb.id) as StoryboardContent | null;
+    const dir = e.getContent(p.dir.id) as AnimationDirectionContent | null;
+    const sections = new Map((script?.sections ?? []).map((x) => [x.id, x]));
+    const plans = new Map((dir?.scenes ?? []).map((x) => [x.scene_id, x]));
+    const scenes = (sb?.scenes ?? []).map((sc, i) => {
+      const sec = sections.get(sc.script_segment_id);
+      const plan = plans.get(sc.scene_id!);
+      return {
+        scene_id: sc.scene_id,
+        n: i + 1,
+        title: sc.title,
+        script: sec ? { section_id: sec.id, kind: sec.kind, text: sec.text } : null,
+        storyboard: { visual_description: sc.visual_description, camera: sc.camera?.movement ?? null, seconds: sc.target_duration ?? null, transition: sc.transition_in ?? null },
+        direction: plan ? { mode: plan.mode, camera: plan.camera?.movement ?? null, beats: plan.beats?.length ?? 0, interactions: plan.interactions?.length ?? 0, has_plan: true } : { has_plan: false },
+        stale: !sec,
+      };
+    });
+    const covered = new Set((sb?.scenes ?? []).map((x) => x.script_segment_id));
+    const state = (a: Artifact) => ({ id: a.id, state: a.state, has_content: !!a.current_version_id });
+    return {
+      script: state(p.base), storyboard: state(p.sb), direction: state(p.dir), languages: p.langs.map((l) => ({ ...state(l), lang: l.lang_code })),
+      scenes,
+      uncovered_sections: (script?.sections ?? []).filter((x) => x.text?.trim() && !covered.has(x.id)).map((x) => x.id),
+      stale_scenes: scenes.filter((x) => x.stale).map((x) => x.scene_id),
+      unplanned_scenes: scenes.filter((x) => !x.direction.has_plan).map((x) => x.scene_id),
+    };
+  }
+
+  /**
+   * "Approve Creative Plan": the person's own explicit approval of every eligible artifact in dependency order (script, languages with
+   * content, storyboard, direction). Each one still passes its own readiness checks; the first that fails stops the run and is reported, and
+   * everything approved before it stays approved. Only reachable from the user's HTTP action; AI never calls this.
+   */
+  async approve(projectId: string) {
+    const p = this.parts(projectId);
+    const e = this.s.engine;
+    const order = [p.base, ...p.langs, p.sb, p.dir];
+    const approved: string[] = [], skipped: { id: string; label: string; reason: string }[] = [];
+    for (const a0 of order) {
+      const a = e.get(a0.id);
+      if (a.state === 'approved') { skipped.push({ id: a.id, label: a.label, reason: 'already approved' }); continue; }
+      if (!a.current_version_id) return { approved, skipped, stopped: { id: a.id, label: a.label, errors: ['Nothing to approve yet: it has no content.'] } };
+      try {
+        if (['needs_revision', 'rejected', 'failed'].includes(a.state)) this.s.save(a.id, e.getContent(a.id), { actor: 'user' }); // resumes it unchanged, as the stage's own approve button does
+        if (e.get(a.id).state !== 'awaiting_review') await this.s.submit(a.id, 'user'); // runs the stage's readiness checks
+        this.s.approve(a.id);
+        approved.push(a.label);
+      } catch (err) {
+        const ee = err as EngineError;
+        return { approved, skipped, stopped: { id: a.id, label: a.label, errors: Array.isArray(ee.details) && ee.details.length ? (ee.details as string[]) : [ee.message] } };
+      }
+    }
+    return { approved, skipped, stopped: null };
+  }
+}

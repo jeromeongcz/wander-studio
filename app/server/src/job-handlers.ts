@@ -51,6 +51,7 @@ export function jobHandlers(studio: Studio): Record<string, JobHandler> {
     research_topics: async (ctx) => studio.research.run(ctx.params.batchId, ctx),
     sketch_scenes: async (ctx) => studio.sketches.run(ctx),
     draft_direction: async (ctx) => studio.directionWriter.run(ctx),
+    creative_plan: async (ctx) => studio.creative.run(ctx),
     animated_svg_generate: async (ctx) => studio.animation.generate(ctx),
     animated_svg_render: async (ctx) => studio.animation.render(ctx),
     align_captions: async (ctx) => {
