@@ -301,21 +301,21 @@ const PART_OF: Record<string, string> = { plan: 'creative', script: 'script', lo
 function CreativeNav({ projectId, partId }: { projectId: string; partId: string }) {
   const { project } = useProject();
   const st = creativeStatus({ artifacts: project.artifacts, languages: project.languages, settings: settingsOf(project) as never });
-  const items = st.steps.map((s) => ({
-    key: s.id,
-    label: s.label,
-    sub: s.done ? STATE_TEXT[s.state] : s.state === 'locked' || s.state === 'not_started' || s.state === 'in_progress' ? (s.blocker ?? STATE_TEXT[s.state]) : STATE_TEXT[s.state],
-    href: `#/p/${projectId}/${PART_OF[s.id]}`,
-    done: s.done,
-    attention: s.state === 'needs_revision' || s.state === 'failed',
-    waiting: s.state === 'awaiting_review',
-    title: [`Open ${s.label}`, s.generation.eligible ? undefined : `Generating: ${s.generation.reason}`, s.approval.eligible || s.id === 'plan' ? undefined : `Approving: ${s.approval.reason}`].filter(Boolean).join('. '),
-  }));
-  const current = Math.max(0, st.steps.findIndex((s) => PART_OF[s.id] === partId));
   return (
     <div className="stack" style={{ gap: 6 }}>
       <div className="row gap" style={{ alignItems: 'center' }}><strong>Creative Studio</strong><span className="muted small">{st.complete ? 'Approved: Visuals & Animation is open' : `${st.completed}/${st.total} completed`}</span></div>
-      <Stepper items={items} current={current} nested label="Creative Studio steps" />
+      <div className="tabs" role="tablist" aria-label="Creative Studio">
+        {st.steps.map((s) => {
+          const on = PART_OF[s.id] === partId;
+          const why = [s.generation.eligible ? undefined : `Generating: ${s.generation.reason}`, s.approval.eligible || s.id === 'plan' ? undefined : `Approving: ${s.approval.reason}`].filter(Boolean).join('. ');
+          return (
+            <button key={s.id} role="tab" aria-selected={on} className={on ? 'on' : ''} title={why || undefined} onClick={() => { location.hash = `#/p/${projectId}/${PART_OF[s.id]}`; }}>
+              {s.label}
+              {s.done ? <> <Icon name="check" small /></> : s.state === 'needs_revision' || s.state === 'failed' ? <span className="tab-next" style={{ color: 'var(--bad)' }}> {STATE_TEXT[s.state]}</span> : s.state === 'awaiting_review' ? <span className="tab-next"> Awaiting review</span> : s.state === 'in_progress' ? <span className="tab-next"> In progress</span> : null}
+            </button>
+          );
+        })}
+      </div>
       {!st.complete && st.blockers[0] && <p className="muted small" style={{ margin: 0 }}>To open Visuals &amp; Animation: {st.blockers[0]}.</p>}
     </div>
   );
