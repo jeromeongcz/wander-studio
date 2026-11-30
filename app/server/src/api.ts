@@ -398,6 +398,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.get('/artifacts/:id/animated-svg/:index/history', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.history(id,i);});
   app.post('/artifacts/:id/animated-svg/:index/restore', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.restoreRevision(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/from-still', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.copyApprovedStill(id,i,body(req).revision);});
+  app.post('/artifacts/:id/animated-svg/:index/artwork/edit', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.editArtwork(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/approve-artwork', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.approveArtwork(id,i,body(req).revision);});
   app.post('/artifacts/:id/animated-svg/:index/motion/edit', async (req) => {
     const {id,i}=sceneAnimation(req);

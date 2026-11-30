@@ -26,6 +26,7 @@ import { requireBudget } from '../ai-budget.ts';
 import { rigCoverage } from './rig-coverage.ts';
 import { suggestFromPlan } from './plan-motion.ts';
 import { suggestSecondary } from './secondary.ts';
+import { replaceColour, optimizeSvg, transformLayer } from './svg-edit.ts';
 import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { correctMotion, addCharacters, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
@@ -226,6 +227,22 @@ export class AnimatedSvgStudio {
     const source=this.revision(k,b.sourceRevision);
     return this.savePackage(k,{svg:source.svg,animation:source.animation,rig:source.rig,scene:source.scene,revision:b.revision},
       {artworkOnly:!source.animation,provider:source.provider,artworkSource:{kind:'animated',revision:source.revision,sha256:source.artworkHash??createHash('sha256').update(source.svg).digest('hex')}});
+  }
+  /** Deterministic artwork edits (colour replacement, optimization, move or scale a layer). A new draft revision; the artwork must be approved again. */
+  editArtwork(id:string,i:number,b:Record<string,unknown>){
+    const k=this.locate(id,i),source=this.check(k,b.revision)!;
+    this.current(k,source);
+    this.assertNoAnimationWork(k.project.id);
+    let svg:string,summary:string;
+    const tracked=source.animation?[...new Set((source.animation as {tracks:{target:string}[]}).tracks.map(t=>t.target))]:[];
+    switch(b.operation){
+      case 'replace-colour':{const r=replaceColour(source.svg,b.from,b.to,b.tolerance??0);svg=r.svg;summary=`Replaced ${r.replaced} use${r.replaced===1?'':'s'} of ${String(b.from)}.`;break;}
+      case 'optimize':{const r=optimizeSvg(source.svg);if(!r.changes.length)return bad('The markup is already as small as this can make it.');svg=r.svg;summary=`${r.changes.join(' ')} ${r.bytes_before} to ${r.bytes_after} bytes.`;break;}
+      case 'transform-layer':{const r=transformLayer(source.svg,b.target,{dx:b.dx,dy:b.dy,scale:b.scale,about:b.about},tracked);svg=r.svg;summary=`${String(b.target)} ${r.applied}.`;break;}
+      default:return bad('Choose replace-colour, optimize or transform-layer.');
+    }
+    const result=this.savePackage(k,{svg,animation:source.animation,rig:source.rig,scene:source.scene,revision:b.revision},{artworkOnly:!source.animation,provider:source.provider});
+    return {...result,summary};
   }
   copyApprovedStill(id:string,i:number,revision:unknown){
     const k=this.locate(id,i);this.check(k,revision,true);

@@ -235,6 +235,8 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
   const [compareMode, setCompareMode] = useState(false);
+  const [artEdit, setArtEdit] = useState({ op: 'replace-colour', from: '', to: '', tolerance: '0', target: '', dx: '0', dy: '0', scale: '1' });
+  const [artEditBusy, setArtEditBusy] = useState(false);
   const [fixMode, setFixMode] = useState<'engine' | 'ai'>('engine');
   const [allowAiRepair, setAllowAiRepair] = useState(false);
   const [aiFixBusy, setAiFixBusy] = useState(false);
@@ -446,6 +448,18 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
       data.reload(); history.reload(); setAiFix(''); setPlaying(false);
       push('ok', `Saved a motion draft for review (${(job.result?.edits ?? []).join(', ')}).${job.result?.reason ? ' ' + job.result.reason : ''}`);
     } catch (e) { fail(e); } finally { setAiFixBusy(false); }
+  };
+  const editArtwork = async () => {
+    setArtEditBusy(true);
+    try {
+      const e = artEdit;
+      const body: Record<string, unknown> = { revision, operation: e.op };
+      if (e.op === 'replace-colour') Object.assign(body, { from: e.from.trim(), to: e.to.trim(), tolerance: Number(e.tolerance) });
+      if (e.op === 'transform-layer') Object.assign(body, { target: e.target.trim(), ...(Number(e.dx) || Number(e.dy) ? { dx: Number(e.dx), dy: Number(e.dy) } : {}), ...(Number(e.scale) !== 1 ? { scale: Number(e.scale) } : {}) });
+      const r = await api.post<{ summary: string }>(`${path}/artwork/edit`, body);
+      data.reload(); history.reload();
+      push('ok', `${r.summary} Saved as a new draft; approve the artwork again before using it.`);
+    } catch (err) { fail(err); } finally { setArtEditBusy(false); }
   };
   const localMotion = async (edit: ObjectRecord) => {
     setMotionEditBusy(true);
@@ -833,6 +847,25 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <span className="muted small">{provider.data?.active ? 'The AI can only choose from the local edits above (strengthen, smooth, limit, retime, presets, one keyframe, procedural, physics); every one is checked against this artwork and rig, and if any fails nothing is saved.' : 'Choose an AI provider in Settings first.'}</span>
               </div>
             </div>}
+            {record && <details className="stack" aria-label="Edit artwork locally">
+              <summary>Edit artwork locally (no AI)</summary>
+              <div className="row gap wrap">
+                <label className="small">Edit <select aria-label="Artwork edit" value={artEdit.op} onChange={e => setArtEdit({ ...artEdit, op: e.target.value })}><option value="replace-colour">Replace a colour</option><option value="optimize">Make the file smaller</option><option value="transform-layer">Move or scale a layer</option></select></label>
+                {artEdit.op === 'replace-colour' && <>
+                  <label className="small">From <input aria-label="Colour to replace" placeholder="#3366cc" value={artEdit.from} onChange={e => setArtEdit({ ...artEdit, from: e.target.value })} style={{ width: 90 }} /></label>
+                  <label className="small">To <input aria-label="New colour" placeholder="#112233" value={artEdit.to} onChange={e => setArtEdit({ ...artEdit, to: e.target.value })} style={{ width: 90 }} /></label>
+                  <label className="small">Include near colours (0 to 0.3) <input aria-label="Colour tolerance" inputMode="decimal" value={artEdit.tolerance} onChange={e => setArtEdit({ ...artEdit, tolerance: e.target.value })} style={{ width: 60 }} /></label>
+                </>}
+                {artEdit.op === 'transform-layer' && <>
+                  <label className="small">Layer <select aria-label="Layer to edit" value={artEdit.target} onChange={e => setArtEdit({ ...artEdit, target: e.target.value })}><option value="">Choose…</option>{layerIds.map(id => <option key={id}>{id}</option>)}</select></label>
+                  <label className="small">Move x <input aria-label="Move horizontally" inputMode="decimal" value={artEdit.dx} onChange={e => setArtEdit({ ...artEdit, dx: e.target.value })} style={{ width: 60 }} /></label>
+                  <label className="small">y <input aria-label="Move vertically" inputMode="decimal" value={artEdit.dy} onChange={e => setArtEdit({ ...artEdit, dy: e.target.value })} style={{ width: 60 }} /></label>
+                  <label className="small">Scale <input aria-label="Scale" inputMode="decimal" value={artEdit.scale} onChange={e => setArtEdit({ ...artEdit, scale: e.target.value })} style={{ width: 60 }} /></label>
+                </>}
+                <Btn small kind="primary" disabled={artEditBusy || working || (artEdit.op === 'replace-colour' && (!artEdit.from || !artEdit.to)) || (artEdit.op === 'transform-layer' && !artEdit.target)} onClick={editArtwork}>Apply</Btn>
+              </div>
+              <span className="muted small">Plain rules, no AI request. The result is a new draft revision of the artwork (the old one stays in history) and must be approved again. A layer the motion moves cannot be moved or scaled here.</span>
+            </details>}
             {record.artworkApproved && (presets.data?.length ?? 0) > 0 && <div className="row gap wrap" aria-label="Preset library">
               <label className="small">Preset library
                 <select value={presetId} onChange={e => setPresetId(e.target.value)} aria-label="Saved motion preset">
