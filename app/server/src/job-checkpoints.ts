@@ -8,7 +8,7 @@ export function classifyJobError(error: unknown): FailureClass {
   if (code === 'CANCELLED' || (error as Error)?.name === 'AbortError') return 'cancelled';
   if (['INTERRUPTED', 'WATCHDOG'].includes(code ?? '')) return 'interrupted';
   if (['ENOSPC', 'ENOMEM', 'RESOURCE_LIMIT', 'PREFLIGHT'].includes(code ?? '')) return 'resource';
-  if (['VALIDATION', 'PROTECTED', 'STALE', 'STALE_CHECKPOINT', 'CHECKPOINT_INVALID', 'RENDER_INPUT', 'NOT_FOUND'].includes(code ?? '')) return 'input';
+  if (['VALIDATION', 'PROTECTED', 'STALE', 'STALE_DEPENDENCY', 'STALE_CHECKPOINT', 'CHECKPOINT_INVALID', 'RENDER_INPUT', 'NOT_FOUND'].includes(code ?? '')) return 'input';
   // Generic PROVIDER_ERROR is intentionally excluded: it may represent invalid/billed output.
   if (['RATE_LIMITED', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'NETWORK_TIMEOUT'].includes(code ?? '')) return 'transient';
   return 'permanent';
@@ -53,9 +53,10 @@ export class JobCheckpoints {
     if (fromStage !== undefined && (typeof fromStage !== 'string' || !this.list(from).some((s) => s.stage === fromStage))) throw new EngineError('VALIDATION', 'Choose an existing stage to repair');
     const stages = this.list(from);
     const cutoff = fromStage === undefined ? Infinity : stages.find((s) => s.stage === fromStage)!.ordinal;
+    const scenePrefix = this.table === 'job_checkpoints' && fromStage?.startsWith('sketch:') ? fromStage.split(':').slice(0,2).join(':') + ':' : null;
     this.engine.db.prepare(`INSERT INTO ${this.table}(${this.owner},stage,ordinal,input_hash,state,output_json,output_hash,attempts,error_json,updated_at)
       SELECT ?,stage,ordinal,input_hash,state,output_json,output_hash,attempts,error_json,? FROM ${this.table}
-      WHERE ${this.owner} = ? AND ordinal < ?`).run(to, stamp(), from, Number.isFinite(cutoff) ? cutoff : Number.MAX_SAFE_INTEGER);
+      WHERE ${this.owner} = ? AND (ordinal < ? OR (? IS NOT NULL AND stage NOT LIKE ?))`).run(to, stamp(), from, Number.isFinite(cutoff) ? cutoff : Number.MAX_SAFE_INTEGER, scenePrefix, scenePrefix ? scenePrefix+'%' : null);
   }
 
   async run<T>(jobId: string, stage: string, input: unknown, signal: AbortSignal, heartbeat: () => void, operation: () => Promise<T>, opts: CheckpointOptions<T> = {}): Promise<T> {

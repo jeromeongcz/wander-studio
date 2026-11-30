@@ -1,3 +1,4 @@
+import { sceneDirectionFingerprint, fingerprint } from '../dependencies.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, lstat, rename } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -37,7 +38,7 @@ type ArtworkSource={kind:'still';assetId:string;sha256:string}|{kind:'animated';
 type Draft = {svg:string;animation?:ReturnType<typeof readMotion>;rig?:unknown;scene?:unknown;passes?:unknown;provider?:string};
 type CapturedPrompts = Partial<Record<'baseArtwork'|'motion',string>>;
 type VerifiedOutput = {token:string;sha256:string;bytes:number};
-type Stored = Draft & {verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
+type Stored = Draft & {dependencyInputs?:{direction:string;motion:string};verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
 type LibraryItem={id:string;revision:string;name:string;kind:string;groupId:string;createdAt:string;svg:string;rig_json:string|null};
 type Key = ReturnType<AnimatedSvgStudio['locate']>;
 export class AnimatedSvgStudio {
@@ -85,6 +86,10 @@ export class AnimatedSvgStudio {
     return entry;
   }
   private put(k:Key,e:Stored){
+    if (!e.dependencyInputs) {
+      const direction=sceneDirectionFingerprint(this.s.engine,k.a,k.sceneId);
+      e={...e,dependencyInputs:{direction,motion:fingerprint({direction,duration:k.scene.target_duration,animation:k.scene.animation_plan})}};
+    }
     const db=this.s.engine.db, serialized=JSON.stringify(e);
     db.exec('SAVEPOINT wander_animated_revision');
     try {
@@ -113,6 +118,11 @@ export class AnimatedSvgStudio {
   }
   private fingerprint(k:Key){const {scene_id:_,order_index:__,...scene}=k.scene;return createHash('sha256').update(JSON.stringify({format:k.format,scene})).digest('hex');}
   private current(k:Key,e:Stored){
+    if(e.dependencyInputs){
+      const direction=sceneDirectionFingerprint(this.s.engine,k.a,k.sceneId);
+      if(e.dependencyInputs.direction!==direction || e.animation && e.dependencyInputs.motion!==fingerprint({direction,duration:k.scene.target_duration,animation:k.scene.animation_plan}))throw new EngineError('STALE','Scene artwork or motion inputs changed. Revalidate or generate a new draft.');
+      return;
+    }
     if(e.sourceFingerprint&&e.sourceFingerprint!==this.fingerprint(k))throw new EngineError('STALE','Storyboard direction changed. Edit or reimport the animation as a new draft before using it.');
   }
   private savePackage(k:Key,b:Record<string,unknown>,internal:{passes?:unknown;provider?:string;prompts?:CapturedPrompts;artworkOnly?:boolean;artworkApproved?:boolean;artworkSource?:ArtworkSource}={}) {
@@ -133,6 +143,24 @@ export class AnimatedSvgStudio {
     const source=this.revision(k,b.sourceRevision);
     return this.savePackage(k,{svg:source.svg,animation:source.animation,rig:source.rig,scene:source.scene,revision:b.revision},
       {artworkOnly:!source.animation,provider:source.provider,artworkSource:{kind:'animated',revision:source.revision,sha256:source.artworkHash??createHash('sha256').update(source.svg).digest('hex')}});
+  }
+  revalidateComponents(id:string,i:number,b:Record<string,unknown>){
+    return this.s.engine.tx(()=>{
+      const k=this.locate(id,i),e=this.check(k,b.revision)!;
+      if(b.snapshot!==this.s.engine.dependencies.graph(k.project.id).snapshot)throw new EngineError('STALE_DEPENDENCY','Project changed after preview. Refresh the impact preview.');
+      if(!Array.isArray(b.components)||!b.components.length||!b.components.every(c=>['artwork','rig','motion'].includes(c)))return bad('Choose artwork, rig or motion to retain. Renders must be verified again locally.');
+      const selected=new Set(b.components);
+      const direction=sceneDirectionFingerprint(this.s.engine,k.a,k.sceneId);
+      if(!selected.has('artwork')&&e.dependencyInputs?.direction!==direction)return bad('Revalidate the stale artwork first.');
+      const d=parseArtwork(e.svg);
+      const animation=e.animation?readMotion(e.animation,d):undefined;
+      readRig(e.rig,d,animation??{duration:e.duration,tracks:[]});
+      if(selected.has('motion')&&(!animation||animation.duration!==k.scene.target_duration))return bad('Motion duration differs from the scene. Adjust it in Motion before revalidating.');
+      const {video:_video,verifiedOutput:_output,assetId:_asset,...source}=e;
+      return this.put(k,{...source,revision:randomUUID(),parentRevision:e.revision,state:'draft',artworkApproved:selected.has('artwork')?false:e.artworkApproved,
+        sourceFingerprint:this.fingerprint(k),dependencyInputs:{direction:selected.has('artwork')?direction:e.dependencyInputs!.direction,
+          motion:selected.has('motion')?fingerprint({direction,duration:k.scene.target_duration,animation:k.scene.animation_plan}):e.dependencyInputs?.motion??'unverified'}});
+    });
   }
   copyApprovedStill(id:string,i:number,revision:unknown){
     const k=this.locate(id,i);this.check(k,revision,true);

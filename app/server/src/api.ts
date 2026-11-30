@@ -28,6 +28,7 @@ import { cinematicChoices } from './studios/direction.ts';
 import { I2V_PROVIDERS } from './providers/i2v.ts';
 
 const STATUS: Record<string, number> = {
+  STALE_DEPENDENCY: 409,
   NOT_FOUND: 404,
   VALIDATION: 422,
   NOT_READY: 422,
@@ -204,7 +205,10 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.put('/artifacts/:id/content', async (req) => {
     const { id } = req.params as { id: string };
     const b = body(req);
-    return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true });
+    return engine.tx(()=>{
+      if(b.snapshot!==undefined && b.snapshot!==engine.dependencies.graph(engine.get(id).project_id).snapshot)throw new EngineError('STALE_DEPENDENCY','Project changed after preview. Refresh before saving.');
+      return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true });
+    });
   });
   app.post('/artifacts/:id/submit', async (req) => studio.submit((req.params as { id: string }).id, 'user'));
   app.post('/artifacts/:id/approve', async (req) => {
@@ -305,6 +309,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return studio.animation.dialogueTiming(id,i,req.body,recognizer);
   });
   app.get('/artifacts/:id/animated-svg/:index/history', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.history(id,i);});
+  app.post('/artifacts/:id/animated-svg/:index/revalidate', async req => {const {id,i}=sceneAnimation(req);return studio.animation.revalidateComponents(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/restore', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.restoreRevision(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/from-still', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.copyApprovedStill(id,i,body(req).revision);});
   app.post('/artifacts/:id/animated-svg/:index/approve-artwork', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.approveArtwork(id,i,body(req).revision);});
@@ -349,6 +354,20 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
       return reply.status(416).header('Content-Range',`bytes */${bytes}`).send();
     return reply.status(206).header('Content-Length',end-start+1).header('Content-Range',`bytes ${start}-${end}/${bytes}`).send(createReadStream(path,{start,end}));
   });
+
+  app.get('/projects/:id/dependencies', async req => engine.dependencies.graph((req.params as {id:string}).id));
+  app.post('/artifacts/:id/dependencies/preview', async req => engine.dependencies.preview((req.params as {id:string}).id, body(req).content));
+  app.post('/projects/:id/dependencies/regenerate', async req => engine.tx(()=>{
+    const projectId=(req.params as {id:string}).id, b=body(req), graph=engine.dependencies.graph(projectId);
+    if(b.snapshot!==graph.snapshot)throw new EngineError('STALE_DEPENDENCY','Project changed after preview. Refresh the impact preview.');
+    if(!Array.isArray(b.ids)||!b.ids.length||!b.ids.every((id:unknown)=>graph.nodes.some(a=>a.id===id&&a.kind==='scene_asset')))throw new EngineError('VALIDATION','Select still scene artwork. Use the existing stage controls for script, audio, rigging, motion or renders.');
+    const board=engine.list(projectId,{kind:'storyboard'})[0], content=engine.getContent(board.id) as any;
+    const indexes=b.ids.map((id:string)=>content.scenes.findIndex((scene:any)=>scene.scene_id===engine.get(id).scene_id));
+    const protectedAssets=b.ids.some((id:string)=>graph.nodes.find(a=>a.id===id)?.protected);
+    if(protectedAssets && b.reopen!==true)throw new EngineError('PROTECTED','Confirm replacement of approved or manually authored scene artwork. Previous assets remain in history.');
+    return studio.sketches.start(board.id,{indexes,reopen:b.reopen===true});
+  }));
+  app.post('/projects/:id/dependencies/revalidate', async req => engine.dependencies.revalidate((req.params as {id:string}).id, body(req).ids, body(req).snapshot));
 
   // ---- storyboard sketch pictures: drawn as a background job, approved by the person in Visuals ----
   app.get('/artifacts/:id/sketches', async (req) => studio.sketches.list((req.params as { id: string }).id));

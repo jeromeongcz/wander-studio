@@ -24,6 +24,7 @@ export interface Job {
   finished_at: string | null;
   checkpoints?: StageCheckpoint[];
   waiting_for_exit?: boolean;
+  asset_progress?: {completed:number;total:number;unit:string};
 }
 export interface JobCtx {
   job: Job;
@@ -97,7 +98,7 @@ export class JobRunner {
   get(id: string): Job {
     const r = this.engine.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as any;
     if (!r) throw new EngineError('NOT_FOUND', `Job ${id} not found`);
-    return { ...rowToJob(r, this.sanitize), checkpoints: this.checkpoints.list(id), waiting_for_exit: this.controllers.has(id) && !['queued', 'running'].includes(r.state) };
+    return { ...rowToJob(r, this.sanitize), checkpoints: this.checkpoints.list(id), asset_progress: this.assetProgress(id, r.kind, JSON.parse(r.params_json)), waiting_for_exit: this.controllers.has(id) && !['queued', 'running'].includes(r.state) };
   }
 
   list(projectId?: string, state?: string): Job[] {
@@ -105,7 +106,14 @@ export class JobRunner {
     const args: string[] = [];
     if (projectId) (where.push('project_id = ?'), args.push(projectId));
     if (state) (where.push('state = ?'), args.push(state));
-    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map((row) => ({ ...rowToJob(row, this.sanitize), checkpoints: this.checkpoints.list(row.id), waiting_for_exit: this.controllers.has(row.id) && !['queued', 'running'].includes(row.state) }));
+    return (this.engine.db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`).all(...args) as any[]).map((row) => ({ ...rowToJob(row, this.sanitize), checkpoints: this.checkpoints.list(row.id), asset_progress: this.assetProgress(row.id, row.kind, JSON.parse(row.params_json)), waiting_for_exit: this.controllers.has(row.id) && !['queued', 'running'].includes(row.state) }));
+  }
+
+  private assetProgress(id:string, kind:string, params:Record<string,any>) {
+    if (kind === 'animated_svg_generate') return {completed:this.checkpoints.list(id).some(cp=>cp.stage==='asset:artwork'&&cp.state==='complete')?1:0,total:1,unit:'monolithic layered artwork'};
+    if (kind !== 'sketch_scenes' || !Array.isArray(params.sceneIds)) return undefined;
+    const completed = this.checkpoints.list(id).filter(cp=>cp.state==='complete' && params.sceneIds.some((scene:string)=>cp.stage===`sketch:${scene}:attached`)).length;
+    return {completed,total:params.sceneIds.length,unit:'scene artwork'};
   }
 
   enqueue(kind: string, opts: { projectId: string; artifactId?: string; params?: Record<string, unknown>; retryOf?: string; fromStage?: string }): Job {
