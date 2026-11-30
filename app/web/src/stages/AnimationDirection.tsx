@@ -19,7 +19,7 @@ interface SceneDir {
   interactions?: Interaction[]; camera?: { movement: string; intensity?: Intensity }; beats?: Beat[]; asset_requirements?: Requirement[];
 }
 type Profile = 'static' | 'subtle' | 'natural' | 'cinematic' | 'full' | 'custom';
-const PROFILE_LABEL: Record<Profile, string> = { static: 'Static', subtle: 'Subtle', natural: 'Natural', cinematic: 'Cinematic', full: 'Full animation', custom: 'Custom' };
+export const PROFILE_LABEL: Record<Profile, string> = { static: 'Static', subtle: 'Subtle', natural: 'Natural', cinematic: 'Cinematic', full: 'Full animation', custom: 'Custom' };
 interface Direction { schema: 3; mode: Mode; profile: { intensity: Intensity; preset?: Profile }; scenes: SceneDir[] }
 interface Impact { scene_id: string; changes: string[]; artwork: boolean; motion: boolean; asset_state: string | null; would_revise: boolean; approved_asset_affected: boolean }
 

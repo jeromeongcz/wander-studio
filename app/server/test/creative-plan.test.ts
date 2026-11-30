@@ -91,6 +91,7 @@ test('a failed stage is retried from its checkpoint: the finished script is not 
   const again = t.studio.jobs.retry(first.job.id);
   await t.studio.jobs.idle();
   assert.equal(t.studio.jobs.get(again.id).state, 'succeeded', JSON.stringify(t.studio.jobs.get(again.id).error));
+  assert.equal((t.studio.jobs.get(again.id).params as any).snapshot.id, (first.job.params as any).snapshot.id, 'the retry runs on the original configuration snapshot');
   assert.equal(t.calls.script, 1, 'no second script request');
 });
 

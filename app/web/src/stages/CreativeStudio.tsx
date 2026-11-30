@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
 import { Btn, Card, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
+import { ConfigSaveBar, CreativeConfigPanel, SnapshotSummary, useCreativeConfig } from './CreativeConfig';
+import { ManualScript } from './ScriptWriter';
 
 type Stage = 'script' | 'storyboard' | 'direction';
 const LABEL: Record<Stage, string> = { script: 'Script', storyboard: 'Storyboard', direction: 'Animation Direction' };
-const LENGTHS = [15, 30, 45, 60, 90, 180];
-const recommended = (seconds: number) => Math.max(4, Math.round(seconds / 4));
 
 interface Review {
   script: { id: string; state: string; has_content: boolean };
@@ -20,7 +20,7 @@ interface Review {
   unplanned_scenes: string[];
 }
 interface Impact { stages: { stage: Stage; label: string; state: string; has_content: boolean; approved: boolean; scoped_to_scenes: number | null }[]; replaces: Stage[]; needs_reopen: Stage[]; downstream: { id: string; label: string; state: string; would_revoke: boolean }[]; note: string }
-interface Job { id: string; state: string; progress: number; message: string; created_at: string; params: { ais?: Record<string, { provider: string; model: string | null; reasoning?: string | null }>; stages?: Stage[] }; checkpoints?: { stage: string; state: string; error: { message: string } | null }[]; error: { message: string; recovery?: string } | null }
+interface Job { id: string; state: string; progress: number; message: string; created_at: string; result?: { usage?: { requests: number; input_tokens: number | null; output_tokens: number | null; requests_without_token_counts: number } } | null; params: { ais?: Record<string, { provider: string; model: string | null; reasoning?: string | null }>; stages?: Stage[]; snapshot?: any }; checkpoints?: { stage: string; state: string; error: { message: string } | null }[]; error: { message: string; recovery?: string } | null }
 interface Request { stages: Stage[]; sceneIds?: string[]; title: string }
 
 const href = (id: string, part: string) => `#/p/${id}/${part}`;
@@ -36,19 +36,18 @@ export function CreativeStudio() {
   const review = useAsync(() => api.get<Review>(`/projects/${project.id}/creative/scenes`), [project.id, project.artifacts.map((a) => a.current_version_id + a.state).join()]);
   const jobs = useAsync(() => api.get<Job[]>(`/jobs?project_id=${project.id}&kind=creative_plan`), [project.id]);
   const assign = useAsync(() => api.get<{ stages: { stage: string; model: string | null; reasoning: string | null }[] }>('/ai/assignments'), []);
-  const baseDoc = useAsync(() => api.get<any>(`/artifacts/${find('script_base')!.id}`), [find('script_base')!.id, find('script_base')!.current_version_id]);
   const job = (jobs.data ?? []).filter((j: any) => j.kind === 'creative_plan')[0];
   const live = !!job && (job.state === 'queued' || job.state === 'running');
   useInterval(() => { jobs.reload(); if (live) review.reload(); }, live ? 1500 : 6000);
+  // a finished run changes the project's artifacts: refresh the steppers and the scene review once it ends (or fails)
+  useEffect(() => { if (job && !live) { reload(); review.reload(); } }, [job?.id, job?.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const research = find('research');
   const researchOk = research?.state === 'approved';
-  const existing = baseDoc.data?.content;
-  const [seconds, setSeconds] = useState<number>(existing?.target_seconds ?? 45);
-  const [picked, setPicked] = useState<number | null>(null);
-  const scenesWanted = picked ?? (existing?.sections?.length || recommended(seconds));
-  const [notes, setNotes] = useState('');
+  const cfg = useCreativeConfig();
+  const seconds = cfg.draft?.seconds ?? 45;
   const [mode, setMode] = useState<'all' | 'steps' | 'manual'>('all');
+  const [manual, setManual] = useState(false);
   const [req, setReq] = useState<Request | null>(null);
   const [impact, setImpact] = useState<Impact | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,6 +55,7 @@ export function CreativeStudio() {
   const [approval, setApproval] = useState<{ approved: string[]; skipped: { label: string }[]; stopped: { label: string; errors: string[] } | null } | null>(null);
 
   const ask = async (r: Request) => {
+    if (cfg.errors.length) { push('error', cfg.errors[0]); return; }
     setImpact(null); setReq(r);
     try {
       const q = new URLSearchParams({ stages: r.stages.join(','), ...(r.sceneIds ? { sceneIds: r.sceneIds.join(',') } : {}) });
@@ -66,7 +66,9 @@ export function CreativeStudio() {
     if (!req || !impact) return;
     setBusy(true);
     try {
-      await api.post(`/projects/${project.id}/creative/generate`, { stages: req.stages, ...(req.sceneIds ? { sceneIds: req.sceneIds } : {}), ...(req.stages.includes('script') ? { seconds, scenes: scenesWanted, notes: notes || undefined } : {}), replace: impact.replaces.length > 0, reopen: impact.needs_reopen.length > 0 });
+      // the configuration is saved first, so the run starts from exactly what is shown (and the server freezes it for this run)
+      if (cfg.dirty && !(await cfg.save())) return;
+      await api.post(`/projects/${project.id}/creative/generate`, { stages: req.stages, ...(req.sceneIds ? { sceneIds: req.sceneIds } : {}), replace: impact.replaces.length > 0, reopen: impact.needs_reopen.length > 0 });
       push('ok', 'Started. Nothing is approved; you review the result.');
       setReq(null); jobs.reload();
     } catch (e) { push('error', e instanceof Error ? e.message : 'Could not start'); } finally { setBusy(false); }
@@ -92,58 +94,50 @@ export function CreativeStudio() {
 
   return (
     <>
-      <Card title="Creative plan">
+      <Card title="Plan & Configuration">
         <p className="muted small" style={{ marginTop: 0 }}>
-          Script, storyboard and animation direction are planned together on the same scenes. This only plans: pictures, rigging and animation are made in Visuals &amp; Animation. Generated work is never approved for you.
+          Choose everything once. The same settings are used by Script, Storyboard and Animation Direction, and by the Script tab. This only plans: pictures, rigging and animation are made in Visuals &amp; Animation, and generated work is never approved for you.
         </p>
         {!researchOk && <div className="notice warn">Approve the topic in Research Studio first: the script is written from it.</div>}
+        <CreativeConfigPanel />
+        <div style={{ marginTop: 10 }}><ConfigSaveBar /></div>
+        {cfg.server && <p className="muted small" style={{ margin: '8px 0 0' }}>Uses the AI settings you already chose: Script {ai('script')}; Animation Direction {ai('direction')}. <a href="#/settings">Change in Settings</a>.</p>}
+      </Card>
+
+      <Card title="Generate">
         <div className="row gap wrap" role="radiogroup" aria-label="How to generate">
           {([['all', 'Generate all'], ['steps', 'Step by step'], ['manual', 'Manual']] as const).map(([id, label]) => (
             <label key={id} className="ai-profile"><input type="radio" name="creative-mode" checked={mode === id} onChange={() => setMode(id)} /> {label}</label>
           ))}
         </div>
-
-        {mode !== 'manual' && (
-          <div className="form" style={{ marginTop: 12 }}>
-            <div className="row gap wrap">
-              <label className="stack" style={{ minWidth: 140 }}><span className="small muted">Length</span>
-                <select aria-label="Length" value={seconds} onChange={(e) => { setSeconds(Number(e.target.value)); setPicked(null); }}>{LENGTHS.map((l) => <option key={l} value={l}>{l < 60 ? `${l} sec` : `${l / 60} min`}</option>)}</select>
-              </label>
-              <label className="stack" style={{ minWidth: 120 }}><span className="small muted">Scenes</span>
-                <input aria-label="Scenes" inputMode="numeric" value={scenesWanted} onChange={(e) => setPicked(Number(e.target.value) || null)} />
-              </label>
-              <label className="stack grow" style={{ minWidth: 220 }}><span className="small muted">Notes for the writer (optional)</span>
-                <input aria-label="Notes" maxLength={600} value={notes} placeholder="Tone, audience, things to include" onChange={(e) => setNotes(e.target.value)} />
-              </label>
-            </div>
-          </div>
-        )}
-        {mode !== 'manual' && (<p className="muted small" style={{ margin: '8px 0 0' }}>
-              Uses the AI settings you already chose: Script {ai('script')}; Animation Direction {ai('direction')}. <a href="#/settings">Change in Settings</a>. More script options (format, cinematic direction) are in the <a href={href(project.id, 'script')}>Script</a> tab.
-            </p>
-)}
-
         {mode === 'all' && (
           <div className="row gap" style={{ marginTop: 12 }}>
-            <Btn kind="primary" disabled={!researchOk || live} onClick={() => ask({ stages: ['script', 'storyboard', 'direction'], title: 'Generate Creative Plan' })}>Generate Creative Plan <Icon name="arrow" small /></Btn>
-            <span className="muted small">Script, then storyboard, then animation direction. Each finished step is saved, so a retry carries on from where it stopped.</span>
+            <Btn kind="primary" disabled={!researchOk || live || !!cfg.errors.length} onClick={() => ask({ stages: ['script', 'storyboard', 'direction'], title: 'Generate Creative Plan' })}>Generate Creative Plan <Icon name="arrow" small /></Btn>
+            <span className="muted small">Script, then storyboard, then animation direction, from the settings above. Each finished step is saved, so a retry carries on from where it stopped. No approval is needed in between.</span>
           </div>
         )}
         {mode === 'steps' && (
           <div className="row gap wrap" style={{ marginTop: 12 }}>
             {parts.map(({ stage, a }) => (
-              <Btn key={stage} disabled={live || (stage === 'script' ? !researchOk : stage === 'storyboard' ? !r?.script.has_content : !r?.storyboard.has_content)} onClick={() => ask({ stages: [stage], title: `Generate ${LABEL[stage]}` })}>
+              <Btn key={stage} disabled={live || !!cfg.errors.length || (stage === 'script' ? !researchOk : stage === 'storyboard' ? !r?.script.has_content : !r?.storyboard.has_content)} onClick={() => ask({ stages: [stage], title: `Generate ${LABEL[stage]}` })}>
                 {a?.has_content ? 'Regenerate' : 'Generate'} {LABEL[stage]}
               </Btn>
             ))}
           </div>
         )}
         {mode === 'manual' && (
-          <p className="small" style={{ margin: '12px 0 0' }}>
-            Write and edit by hand in <a href={href(project.id, 'script')}>Script</a>, <a href={href(project.id, 'storyboard')}>Storyboard</a> and <a href={href(project.id, 'direction')}>Animation Direction</a>. They share these scenes, and editing makes no AI request.
-          </p>
+          <div className="stack" style={{ marginTop: 12 }}>
+            <p className="small" style={{ margin: 0 }}>
+              Write and edit by hand in <a href={href(project.id, 'script')}>Script</a>, <a href={href(project.id, 'storyboard')}>Storyboard</a> and <a href={href(project.id, 'direction')}>Animation Direction</a>. They share these scenes and this configuration, and editing makes no AI request.
+            </p>
+            <div className="row gap wrap">
+              <Btn disabled={!researchOk || !!cfg.errors.length} onClick={async () => { if (!cfg.dirty || (await cfg.save())) setManual(true); }}>Get a prompt for my own AI, then import the answer…</Btn>
+              <span className="muted small">The prompt is plain text; nothing is sent anywhere from here. The pasted answer is checked before it is saved.</span>
+            </div>
+          </div>
         )}
       </Card>
+      {manual && <ManualScript artifactId={find('script_base')!.id} seconds={seconds} scenes={cfg.scenes} notes={cfg.draft?.notes ?? ''} onClose={() => setManual(false)} onDone={() => { setManual(false); reload(); review.reload(); }} />}
 
       {job && (
         <Card title={live ? 'Generating…' : job.state === 'failed' ? 'The last run stopped' : job.state === 'cancelled' ? 'The last run was cancelled' : 'Last run'}>
@@ -153,9 +147,8 @@ export function CreativeStudio() {
               <span className="small muted">{Math.round((job.state === 'succeeded' ? 1 : job.progress) * 100)}% · {elapsed}s</span>
             </div>
             <p className="small" style={{ margin: 0 }}>{job.message}</p>
-            <p className="muted small" style={{ margin: 0 }}>
-              {Object.entries(job.params.ais ?? {}).map(([s, a]) => `${LABEL[s as Stage] ?? s}: ${a.provider}${a.model ? ` · ${a.model}` : ''}${a.reasoning ? ` · ${a.reasoning} effort` : ''}`).join('   ')}
-            </p>
+            <SnapshotSummary snapshot={job.params.snapshot} ais={job.params.ais} />
+            {job.result?.usage && <p className="muted small" style={{ margin: 0 }}>{job.result.usage.requests} AI request(s){job.result.usage.input_tokens != null ? `, ${job.result.usage.input_tokens} tokens in and ${job.result.usage.output_tokens ?? '?'} out` : ', token counts not reported by this provider'}.</p>}
             <div className="row gap wrap">
               {(job.checkpoints ?? []).map((c) => <Pill key={c.stage} tone={c.state === 'complete' ? 'good' : c.state === 'failed' ? 'bad' : 'info'}>{c.stage.replace('creative:', '').replace(/^direction:.*/, 'direction batch')}: {c.state}</Pill>)}
             </div>

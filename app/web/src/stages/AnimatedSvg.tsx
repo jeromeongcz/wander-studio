@@ -76,12 +76,16 @@ export const DEFAULT_ANIMATED_SVG: AnimatedSvgSettings = {
   detail: 70, strategy: 'multi-pass', advancedShading: true, visualReview: true, reuseApproved: true, customDirection: '',
 };
 
-export function AnimatedSvgSettingsFields({ value, change }: { value: AnimatedSvgSettings; change: (value: AnimatedSvgSettings) => void }) {
+export type AnimatedSettingsPart = 'quality' | 'capabilities' | 'advanced';
+/** `parts` lets Creative Studio show the same controls in separate sections; left out, everything renders as before. */
+export function AnimatedSvgSettingsFields({ value, change, parts, legend }: { value: AnimatedSvgSettings; change: (value: AnimatedSvgSettings) => void; parts?: AnimatedSettingsPart[]; legend?: string | null }) {
+  const show = (p: AnimatedSettingsPart) => !parts || parts.includes(p);
   const set = <K extends keyof AnimatedSvgSettings>(key: K, val: AnimatedSvgSettings[K]) => change({ ...value, [key]: val });
   const opts = (list: Record<string, string>) => Object.entries(list).map(([v, label]) => <option key={v} value={v}>{label}</option>);
   return (
     <fieldset className="choices">
-      <legend>5. Illustration &amp; Animation Quality</legend>
+      {legend !== null && <legend>{legend ?? '5. Illustration & Animation Quality'}</legend>}
+      {show('quality') && <>
       <div className="form">
         <Field label="Visual generation mode"><select value={value.mode} onChange={(e) => set('mode', e.target.value as AnimatedSvgSettings['mode'])}>{opts(MODES)}</select></Field>
         <Field label="Illustration quality"><select value={value.quality} onChange={(e) => set('quality', e.target.value as AnimatedSvgSettings['quality'])}>{opts(QUALITIES)}</select></Field>
@@ -92,9 +96,13 @@ export function AnimatedSvgSettingsFields({ value, change }: { value: AnimatedSv
       </div>
       <Field label={`Detail preference · ${value.detail}%`} wide><input aria-label="Illustration detail preference" type="range" min={0} max={100} value={value.detail} onChange={(e) => set('detail', Number(e.target.value))} /></Field>
       <Field label="Custom art direction (optional)" wide><textarea rows={2} maxLength={1600} value={value.customDirection} onChange={(e) => set('customDirection', e.target.value)} placeholder="Specify silhouette, palette, light, composition, textures and other techniques." /></Field>
+      </>}
+      {show('capabilities') && (
       <div className="row gap wrap" role="group" aria-label="Animation and illustration capabilities">
         {(Object.keys(CAPABILITIES) as Capability[]).map((key) => <label key={key} className="row gap small"><input type="checkbox" checked={value[key]} onChange={(e) => set(key, e.target.checked)} /> {CAPABILITIES[key]}</label>)}
       </div>
+      )}
+      {show('advanced') && <>
       <details className="stack">
         <summary>Optional generation and review passes</summary>
         <div className="form">
@@ -120,6 +128,7 @@ export function AnimatedSvgSettingsFields({ value, change }: { value: AnimatedSv
         <p className="hint">{MODES[value.mode]} · {QUALITIES[value.quality]} · {value.fps} FPS. Static remains the default; animated clips are reviewed separately.</p>
         <CopyBtn text={JSON.stringify(value, null, 2)} label="Copy configuration" />
       </div>
+      </>}
     </fieldset>
   );
 }

@@ -16,7 +16,7 @@ function rig(opts: { gate?: Promise<void>; languages?: string[] } = {}) {
   const seen = { prompts: [] as string[], direction: 0, script: 0 };
   const provider = { id: 'fake', name: 'Fake', kind: 'text', terms: {}, async healthCheck() { return { ok: true, detail: 'ok', checkedAt: '' }; },
     async generateText(a: { prompt: string }) {
-      if (/scene_id "/.test(a.prompt)) { seen.direction++; return JSON.stringify({ scenes: [...a.prompt.matchAll(/scene_id "(\w+)"/g)].map((m) => ({ scene_id: m[1], mode: 'animated', environment: 'a forest', beats: [{ at: 0, action: 'the lantern sways' }] })) }); }
+      if (/scene_id "/.test(a.prompt)) { seen.direction++; seen.prompts.push('DIRECTION ' + a.prompt); return JSON.stringify({ scenes: [...a.prompt.matchAll(/scene_id "(\w+)"/g)].map((m) => ({ scene_id: m[1], mode: 'animated', environment: 'a forest', beats: [{ at: 0, action: 'the lantern sways' }] })) }); }
       seen.script++; seen.prompts.push(a.prompt);
       if (opts.gate) await opts.gate;
       return JSON.stringify(sections(4, true));
@@ -171,4 +171,17 @@ test('the generic job route cannot start a creative plan', async () => {
   const t = rig();
   const r = await t.app.inject({ method: 'POST', url: '/jobs', payload: { project_id: t.p, kind: 'creative_plan', params: {} } });
   assert.equal(r.statusCode, 422);
+});
+
+test('the motion preferences from the configuration reach the direction request, and a mixed project asks the writer to animate only what benefits', async () => {
+  const t = rig();
+  const r = await t.run({ config: { seconds: 20, scenes: 4, animatedSvg: { mode: 'mixed', complexity: 'advanced', dialogue: true, camera: false }, direction: { preset: 'cinematic', intensity: 'strong' } } });
+  assert.equal(r.job.state, 'succeeded', JSON.stringify(r.job.error));
+  const prompt = t.seen.prompts.find((x) => x.startsWith('DIRECTION'))!;
+  assert.match(prompt, /visual mode mixed; animation complexity advanced/);
+  assert.match(prompt, /dialogue and lip-sync on; camera motion off/);
+  assert.match(prompt, /motion profile cinematic, intensity strong/);
+  assert.match(prompt, /Animate only the scenes that benefit/);
+  const dir = t.engine.getContent(t.art('animation_direction').id) as any;
+  assert.deepEqual([dir.profile.preset, dir.profile.intensity], ['cinematic', 'strong'], 'a new plan starts with the chosen motion profile');
 });

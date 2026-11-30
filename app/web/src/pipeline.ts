@@ -42,12 +42,14 @@ export interface StepInfo {
 }
 
 /** Steps unlock in order: a step opens once the one before it is fully approved. Earlier steps stay reachable. */
-export function analyze(arts: Artifact[]): { steps: StepInfo[]; current: number; allDone: boolean } {
+export function analyze(arts: Artifact[], opts: { optionalLanguages?: string[] } = {}): { steps: StepInfo[]; current: number; allDone: boolean } {
+  const optional = opts.optionalLanguages ?? [];
   const steps: StepInfo[] = [];
   let open = true;
   for (const step of STEPS) {
     const kinds = step.parts.flatMap((p) => p.kinds);
-    const mine = arts.filter((a) => kinds.includes(a.kind));
+    // a language marked optional in the Creative Studio configuration does not hold up the step
+    const mine = arts.filter((a) => kinds.includes(a.kind) && !(a.kind === 'script_lang' && optional.includes(a.lang_code ?? '')));
     const agg = aggregate(mine);
     const done = agg === 'approved';
     steps.push({ step, agg, done, locked: !open, attention: mine.some((a) => ['needs_revision', 'rejected', 'failed'].includes(a.state)), waiting: mine.some((a) => a.state === 'awaiting_review'), artifacts: mine });

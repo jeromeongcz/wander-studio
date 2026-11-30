@@ -17,7 +17,7 @@ How the code is laid out and where each project rule is enforced. For design int
 4. **`engine.ts` (`Engine`)** is the generic artifact core: create, save, submit, approve, reject, invalidate, history. It knows nothing about video. `pipeline.ts` holds the dependency edges between artifact kinds.
 5. **`db.ts`** holds the migrations, an append-only list (never edit an old one).
 
-Creative Studio (`research/creative-plan.ts`, `routes/creative.ts`) coordinates the existing script writer, storyboard drafting and direction writer as one `creative_plan` job with per-stage checkpoints, a unified scene review, an impact preview and "Approve Creative Plan". It adds no artifact kinds or tables and never approves AI output.
+Creative Studio (`research/creative-plan.ts`, `routes/creative.ts`) coordinates the existing script writer, storyboard drafting and direction writer as one `creative_plan` job with per-stage checkpoints, a unified scene review, an impact preview and "Approve Creative Plan". It adds no artifact kinds or tables and never approves AI output. `research/creative-config.ts` holds the one project configuration (`settings.creative` plus the existing `formats`, `cinematic` and `animatedSvg`), stale detection and the gate for Visuals & Animation; `app/shared/src/creative.ts` is the pure completion function used by both the nested stepper and the gate.
 
 Other server areas: `animation/` (the deterministic motion engine and its editors), `render/` (timeline, FFmpeg composition, QC, render cache), `audio/`, `captions/`, `providers/` (LLM, stock media, image-to-video), `research/`, `studios/` (per-stage content rules), `publish/`, `jobs.ts` (durable queue), `scene-status.ts` (per-scene freshness).
 

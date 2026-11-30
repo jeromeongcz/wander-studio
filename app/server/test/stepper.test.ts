@@ -56,3 +56,13 @@ test('a changed direction marks it, and the next steps follow, as needing attent
   assert.equal(a.steps.find((s: any) => s.step.id === 'creative')!.attention, true);
   assert.equal(a.allDone, false);
 });
+
+test('a language marked optional in the Creative Studio configuration does not hold up the Creative Studio step', () => {
+  const langs = [Object.assign(art('script_lang', 'approved', 'v') as object, { lang_code: 'en' }), Object.assign(art('script_lang', 'in_progress', 'v') as object, { lang_code: 'tl' })];
+  const rest = all({ research: 'approved', script_base: 'approved', storyboard: 'approved', animation_direction: 'approved' });
+  const arts: any[] = [...rest, ...langs];
+  assert.equal(analyze(arts).steps.find((s: any) => s.step.id === 'creative')!.done, false, 'required by default');
+  const a = analyze(arts, { optionalLanguages: ['tl'] });
+  assert.equal(a.steps.find((s: any) => s.step.id === 'creative')!.done, true);
+  assert.equal(a.steps.find((s: any) => s.step.id === 'visuals')!.locked, false);
+});

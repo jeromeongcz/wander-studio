@@ -18,7 +18,7 @@ const base = `http://127.0.0.1:${port}`;
 for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* starting */ } await new Promise((r) => setTimeout(r, 100)); }
 const project = await (await fetch(`${base}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'A11y check', languages: ['en'] }) })).json();
 const pid = project.id ?? project.project?.id;
-const pages = ['#/', '#/research', '#/projects', '#/assets', '#/settings', `#/p/${pid}/overview`, `#/p/${pid}/creative`];
+const pages = ['#/', '#/research', '#/projects', '#/assets', '#/settings', `#/p/${pid}/overview`, `#/p/${pid}/creative`, `#/p/${pid}/script`];
 const browser = await chromium.launch({ executablePath: process.env.WANDER_TEST_CHROMIUM });
 const problems = [];
 try {
