@@ -1,21 +1,19 @@
 # Wander Studio — Roadmap V3
 
-V3 extends V2 with an eight-step production workflow and animation direction. V2 requirements and historical verification remain authoritative until re-audited; new requirements below are unchecked. No implementation is implied by this document.
+V3 extends V2 with animation direction and a unified six-step production workflow (superseding the original eight-step navigation). V2 requirements and historical verification remain authoritative until re-audited; new requirements below are unchecked. No implementation is implied by this document.
 
 ## Target production stepper
 
 | Step | Workspace | Approved output |
 |---|---|---|
-| 1 | Research Studio: topic, references, fact-checking | Research |
-| 2 | Script: base script, languages, estimated narration duration | Scripts |
-| 3 | Storyboard: scene breakdown, composition, characters, environment, props, style, lighting | Visual scene plans |
-| 4 | Animation Direction: character, environment, objects, interactions, camera, timing, asset requirements | Structured motion plans |
-| 5 | Visuals & Animation: artwork, rigging, motion, inspection, correction, preview | Still or animated scenes |
-| 6 | Voice & Captions: narration, sound effects, ambience, music, captions, synchronization | Audio and captions |
-| 7 | Compose & Render: assembly, transitions, effects, mixing, preview, QC, render | Final video |
-| 8 | Publish: thumbnail, title, description, tags, validation, export | Publishing package |
+| 1 | Research Studio | Research |
+| 2 | Creative Studio: Script, Storyboard, Animation Direction | Connected creative plan |
+| 3 | Visuals & Animation | Still or animated scenes |
+| 4 | Voice & Captions | Audio and captions |
+| 5 | Compose & Render | Final video |
+| 6 | Publish | Publishing package |
 
-Current main defines six steps in app/web/src/pipeline.ts. Split Storyboard & visuals into three steps; retain other workspaces. Storyboard and Animation Direction are planning only. Actual visual asset generation, rigging and animation execution belong exclusively to Visuals & Animation. Audio and publishing assets remain in their respective stages.
+Creative Studio is planning-only. Actual artwork, rigging and animation execution remain exclusively in Visuals & Animation. Audio and publishing assets remain in their respective stages. The original eight-step migration (V3-UI-01/02) is retained as historical scope; V3-UI-07 supersedes its navigation target, not its compatibility or approval requirements.
 
 ## V3 additions by existing phase
 
@@ -61,6 +59,19 @@ Current main defines six steps in app/web/src/pipeline.ts. Split Storyboard & vi
 ### Phase 5A — Stepper migration
 - [ ] V3-UI-01: Eight-step navigation in project and production views; compact main stepper, contextual substeps, status, approval gates and responsive accessibility.
 - [ ] V3-UI-02: Migrate routes, artifact kinds, saved project state, progress, dependencies and legacy links; require all mandatory artifacts before unlocking next stage, with explicit static bypass and no duplicate jobs.
+
+### Phase 5A extension — Unified Creative Studio (V3-UI-07)
+
+Implement on `feature/enhancement-v3`, continuing its latest state and reconciling this main-branch roadmap update without losing existing implementation history. No automatic merge; Phase 7 remains deferred until functional development is complete.
+
+- [ ] V3-UI-07A — Six-step navigation and workspace consolidation. Reuse existing Script, Storyboard and Animation Direction components as contextual substeps, with shared scene navigation, responsive desktop/mobile layout, individual progress, errors, stale state and approval indicators. Avoid duplicate toolbars, provider selectors and job indicators.
+- [ ] V3-UI-07B — Unified creative generation. Primary action "Generate Creative Plan" runs approved Research → Script → Storyboard → Animation Direction → Review & Approval. Generate All coordinates sequential generation from validated upstream drafts without auto-approval; checkpoint each successful substep. Retain Step-by-Step, Selective Regeneration (stage, scene, shot or supported component) and Manual modes. Script includes narrative, narration, hooks, pacing, scene objectives, duration and localization. Storyboard includes shots, framing, composition, characters, environments, props, style, continuity, lighting, mood, timing and transitions. Animation Direction includes actions, expressions, gestures, environment/prop motion, secondary motion, interactions, physics, camera, choreography, easing, layers, joints, pivots, masks, depth/parallax and profiles. No actual visual asset generation here.
+- [ ] V3-UI-07C — Shared creative context and dependency management. Stable scene/shot IDs connect narration, shots, references, visual and motion requirements, timing and downstream assets. Reuse artifact schemas and dependency graph; no duplicate source of truth. Provide unified scene review of all three outputs. Show impact before selective regeneration; script edits invalidate affected storyboard/direction, storyboard edits affect relevant plans/assets, direction edits affect only relevant motion/rig/art requirements. Camera-only edits do not regenerate unrelated art or script; timing changes preserve unaffected content; provider changes alone do not invalidate artifacts. Preserve manual/approved content, require explicit replacement confirmation, reuse version history, undo, restore and optimistic conflict protection.
+- [ ] V3-UI-07D — Consolidated review and approval. Retain independent approvals; add explicit "Approve Creative Plan" for eligible validated artifacts, respecting dependency order and static bypass. Never auto-approve AI output. Unlock Visuals & Animation only when all mandatory approvals are satisfied.
+- [ ] V3-UI-07E — Job recovery and token optimization. Reuse provider adapters, per-process model/reasoning settings for generation/refinement/regeneration, pinned configuration, budgets, free-only OpenRouter and no silent fallback. Coordinate bounded sequential requests instead of one oversized request; share/cache relevant context, structured outputs, deterministic validation/repair, deduplicate jobs, report actual usage where available. Integrate persistent job manager with overall and stage progress, actual scene counts, provider/model/reasoning, elapsed time, errors, cancellation, pause/resume where supported and targeted retry. Resume from last successful checkpoint, never regenerate successful stages unnecessarily. Respect concurrency/resource limits; no AI calls for navigation, monitoring or supported deterministic edits.
+- [ ] V3-UI-07F — Migration, compatibility and regression verification. Preserve existing projects, approved scripts/storyboards/directions, assets, checkpoints, versions, settings and approval states. Map legacy routes/deep links to corresponding Creative Studio substeps; avoid unnecessary data migrations or forced regeneration. Verify six-step migration, stable scene IDs, all generation modes, independent edits, selective invalidation, failure recovery, camera-only edits, approved-content protection, approval gates, zero-token manual/navigation operations, provider assignments, static/animated projects, desktop/mobile layouts and no artwork/animation generation in Creative Studio. Run targeted tests, server/web typechecks, production build and final regression suite; document unavailable live-provider/hardware/browser checks. Mark only verified items complete.
+
+Execution: inspect relevant files only, reuse existing implementations, avoid duplicate code/dependencies, repeated audits and unnecessary AI/tool calls. No subagents, unrelated refactoring or additional implementation branches. Maintain CPU-only compatibility. Commit verified changes and update the consolidated PR targeting main; report changed files, migration behavior, tests/build, commit SHA, PR and blockers. Stop after V3-UI-07.
 
 ### Phase 5B — Animation Direction Studio
 - [ ] V3-UI-03: Per-scene character, environment, objects, interactions, camera, choreography, asset requirements and review panels; profile controls, structured editing, approval and selective regeneration.
