@@ -140,10 +140,8 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
   };
   const generateAnimatedArtworkBatch = async () => {
     if (dirty) { push('warn', 'Save the storyboard first, then generate animated artwork.'); return; }
-    const targets = (c?.scenes ?? []).map((scene: any, index: number) => ({ scene, index }))
-      .filter(({ index }: { index: number }) => !animatedArtwork.data?.[index])
-      .slice(0, 10);
-    if (!targets.length) { push('warn', 'All scenes already have animated artwork.'); return; }
+    const targets = animatedArtworkTargets.slice(0, 10).map((index: number) => ({ scene: sceneList[index], index }));
+    if (!targets.length) { push('warn', 'All animated scenes already have animated artwork.'); return; }
     if ((jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))) {
       push('warn', 'Wait for the current animated artwork job to finish first.'); return;
     }
@@ -182,11 +180,6 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
       setAnimatedArtworkBatch(null);
     }
   };
-  const possibleMotionIndices = (c?.scenes ?? []).flatMap((scene: any, index: number) => {
-    const entry = animatedArtwork.data?.[index];
-    const sceneBusy = (jobs.data ?? []).some((job) => job.kind === 'animated_svg_generate' && job.params?.sceneId === scene.scene_id && (job.state === 'queued' || job.state === 'running'));
-    return entry?.artworkApproved && !entry.animation && !sceneBusy ? [index] : [];
-  });
   const generateAllMotion = async () => {
     if (dirty) { push('warn', 'Save the storyboard first, then generate motion.'); return; }
     const targets = possibleMotionIndices;
@@ -275,6 +268,21 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
     if (d?.mode === 'static') return 'still';
     return animatedArtwork.data?.[i]?.svg ? 'animated' : 'still'; // no direction for this scene: what already exists decides, never both
   };
+  /**
+   * The batch toolbar works from each scene's own Still Image / Animated SVG choice. One list per action, used for the count on the button
+   * and for the batch itself, so a batch can never draw a still for an animated scene or animate a still scene.
+   */
+  const sceneList: any[] = c?.scenes ?? [];
+  const stillScenes = sceneList.flatMap((_: any, i: number) => (visualMode(i) === 'still' ? [i] : []));
+  const animatedScenes = sceneList.flatMap((_: any, i: number) => (visualMode(i) === 'animated' ? [i] : []));
+  const stillTargets = stillScenes.filter((i) => !sketches.data?.[i]?.asset_id);
+  const animatedArtworkTargets = animatedScenes.filter((i) => !animatedArtwork.data?.[i]);
+  const possibleMotionIndices = animatedScenes.filter((index) => {
+    const scene = sceneList[index];
+    const entry = animatedArtwork.data?.[index];
+    const sceneBusy = (jobs.data ?? []).some((job) => job.kind === 'animated_svg_generate' && job.params?.sceneId === scene.scene_id && (job.state === 'queued' || job.state === 'running'));
+    return !!entry?.artworkApproved && !entry.animation && !sceneBusy; // motion still needs approved artwork
+  });
   const approvedIn = (i: number, mode: 'still' | 'animated') => (mode === 'still' ? sketches.data?.[i]?.state === 'approved' : animatedArtwork.data?.[i]?.state === 'attached');
   const switchMode = async (i: number, to: 'still' | 'animated') => {
     const from = visualMode(i);
@@ -437,11 +445,6 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
           <div className="bar-prog"><i style={{ width: `${total ? (have / total) * 100 : 0}%` }} /></div>
         </div>
         <div className="board-actions">
-          {c && !plan && <Btn disabled={!!drawing || (!waiting.length && art.state === 'approved')} title={waiting.length || art.state !== 'approved' ? 'Approve the storyboard and every picture that is waiting' : 'Everything is approved'} onClick={approveAll}><Icon name="check" small /> {waiting.length ? `Approve all (${waiting.length})` : art.state !== 'approved' ? 'Approve all' : have ? 'All approved' : 'Approve all'}</Btn>}
-          {!plan && <Btn kind="primary" disabled={!ready || !!drawing || !total || have === total} onClick={() => generate()}><Icon name="spark" small /> {drawing ? 'Drawing…' : have === total && total ? 'All drawn' : have ? `Generate ${total - have} remaining` : `Generate all ${total}`}</Btn>}
-          {c && !plan && <Btn disabled={!!drawing || !!animatedArtworkBatch || !animatedArtwork.data || !(c.scenes ?? []).some((_: any, i: number) => !animatedArtwork.data?.[i]) || (jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))} title="Generate layered animated artwork for up to 10 scenes without an existing animated artwork draft" onClick={() => void generateAnimatedArtworkBatch()}>
-            {animatedArtworkBatch ? `Generating Animated Artwork (${animatedArtworkBatch.current}/${animatedArtworkBatch.total})…` : `Generate (${Math.min(10, (c.scenes ?? []).filter((_: any, i: number) => !animatedArtwork.data?.[i]).length)}) Animated Artwork`}
-          </Btn>}
           {c && <>
             {plan && baseDoc.data?.content?.sections?.some((x: any) => x.cinematic) && <Btn disabled={dirty || !!drawing} title={dirty ? 'Save your changes first' : "Use the script's camera, transition and style directions on these scenes"} onClick={async () => {
               if (!confirm("Use the script's camera, transition and style directions on this storyboard?\n\nScenes you set yourself are kept. Changing the storyboard means scene visuals and videos need your approval again. To change only one finished video, use Compose & render instead.")) return;
@@ -449,10 +452,19 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
               push('ok', r.changed ? `Directions applied${r.kept ? `; ${r.kept} of your own settings kept` : ''}` : 'The storyboard already follows the script directions');
               done();
             }}>Apply script directions</Btn>}
-            {!plan && <Btn disabled={!possibleMotionIndices.length || !!motionBatch || dirty} title={dirty ? 'Save the storyboard first' : `${possibleMotionIndices.length} scene${possibleMotionIndices.length === 1 ? '' : 's'} have approved artwork and no motion yet`} onClick={() => void generateAllMotion()}>
-              {motionBatch ? `Generating motion (${motionBatch.current}/${motionBatch.total})…` : `Generate all motion (${possibleMotionIndices.length} possible)`}
-            </Btn>}
           </>}
+          {/* generation actions: only for the scene types this project actually has, each counting and acting on its own scenes */}
+          {!plan && !c && <Btn kind="primary" disabled={!ready || !!drawing || !total} onClick={() => generate()}><Icon name="spark" small /> {drawing ? 'Drawing…' : `Generate all ${total}`}</Btn>}
+          {!plan && c && stillScenes.length > 0 && <Btn kind="primary" disabled={!ready || !!drawing || !stillTargets.length} title={`Draw a still image for each of the ${stillScenes.length} scene${stillScenes.length === 1 ? '' : 's'} set to Still Image that has none yet`} onClick={() => generate(stillTargets)}><Icon name="spark" small /> {drawing ? 'Drawing…' : !stillTargets.length ? `All ${stillScenes.length} still image${stillScenes.length === 1 ? '' : 's'} drawn` : stillTargets.length === stillScenes.length ? `Generate ${stillTargets.length} still image${stillTargets.length === 1 ? '' : 's'}` : `Generate ${stillTargets.length} remaining still image${stillTargets.length === 1 ? '' : 's'}`}</Btn>}
+          {!plan && c && animatedScenes.length > 0 && <>
+            <Btn disabled={!!drawing || !!animatedArtworkBatch || !animatedArtwork.data || !animatedArtworkTargets.length || (jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))} title="Generate layered animated artwork for up to 10 scenes set to Animated SVG that have no animated artwork draft" onClick={() => void generateAnimatedArtworkBatch()}>
+              {animatedArtworkBatch ? `Generating Animated Artwork (${animatedArtworkBatch.current}/${animatedArtworkBatch.total})…` : `Generate (${Math.min(10, animatedArtworkTargets.length)}) Animated Artwork`}
+            </Btn>
+            <Btn disabled={!possibleMotionIndices.length || !!motionBatch || dirty} title={dirty ? 'Save the storyboard first' : `${possibleMotionIndices.length} Animated SVG scene${possibleMotionIndices.length === 1 ? '' : 's'} have approved artwork and no motion yet`} onClick={() => void generateAllMotion()}>
+              {motionBatch ? `Generating motion (${motionBatch.current}/${motionBatch.total})…` : `Generate all motion (${possibleMotionIndices.length} possible)`}
+            </Btn>
+          </>}
+          {c && !plan && <Btn disabled={!!drawing || (!waiting.length && art.state === 'approved')} title={waiting.length || art.state !== 'approved' ? 'Approve the storyboard and every picture that is waiting' : 'Everything is approved'} onClick={approveAll}><Icon name="check" small /> {waiting.length ? `Approve all (${waiting.length})` : art.state !== 'approved' ? 'Approve all' : have ? 'All approved' : 'Approve all'}</Btn>}
         </div>
       </section>
       {base.state !== 'approved' && <div className="notice warn">Approve the base script first: the scenes come from it.</div>}
