@@ -1,3 +1,4 @@
+import { WorkflowHeader } from './WorkflowControls';
 import { useEffect, useState } from 'react';
 import { useHash } from './hooks';
 import { Dashboard, VideoProduction } from './pages/Dashboard';
@@ -162,6 +163,7 @@ export function App() {
         <div className="strip">
           <button className="icon-btn menu-btn" aria-label="Open menu" onClick={() => setMenu(true)}><Icon name="menu" /></button>
           <span className="grow" />
+          <WorkflowHeader />
           {activeAI?.id === 'codex' ? (
             <CodexModelMenu model={activeAI.model ?? null} onChange={(model) => setActiveAI({ id: 'codex', model })} />
           ) : activeAI?.id && (activeAI.id === 'ollama' || activeAI.id === 'openrouter' ? (

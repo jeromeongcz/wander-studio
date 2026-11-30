@@ -9,7 +9,7 @@ export interface SketchesContext { studio: Studio; }
 export function registerSketchesRoutes(app: FastifyInstance, { studio }: SketchesContext): void {
   // ---- storyboard sketch pictures: drawn as a background job, approved by the person in Visuals ----
   app.get('/artifacts/:id/sketches', async (req) => studio.sketches.list((req.params as { id: string }).id));
-  app.post('/artifacts/:id/sketches', async (req, reply) => reply.status(202).send(studio.sketches.start((req.params as { id: string }).id, { indexes: body(req).indexes, reopen: body(req).reopen === true, captionSpace: typeof body(req).captionSpace === 'boolean' ? (body(req).captionSpace as boolean) : undefined })));
+  app.post('/artifacts/:id/sketches', async (req, reply) => reply.status(202).send(studio.sketches.start((req.params as { id: string }).id, { indexes: body(req).indexes, workflowOverride: body(req).workflowOverride, reopen: body(req).reopen === true, captionSpace: typeof body(req).captionSpace === 'boolean' ? (body(req).captionSpace as boolean) : undefined })));
   app.get('/artifacts/:id/sketches/:index/prompt', async (req) => {
     const p = req.params as { id: string; index: string };
     const index = Number(p.index);

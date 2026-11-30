@@ -1,3 +1,4 @@
+import { WORKFLOW_STAGES, PROFILES, validateWorkflow, validateAssignment, resolveAssignment, type WorkflowStage } from '../workflow.ts';
 import { publicProviderConfig } from '../redact.ts';
 import { join } from 'node:path';
 import { EngineError } from '../engine.ts';
@@ -44,7 +45,9 @@ export function registerLlmRoutes(app: FastifyInstance, { studio, registry, llm,
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');
     const p = llm.get((req.params as { id: string }).id);
     if (!('listModels' in p)) throw new EngineError('NOT_READY', `Provider "${p.id}" does not list models`);
-    return p.listModels!();
+    const models=await p.listModels!();
+    studio.ai.catalogs.set(p.id,models);
+    return models;
   });
   app.get('/llm/providers/:id/image-models', async (req) => {
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');
@@ -87,6 +90,28 @@ export function registerLlmRoutes(app: FastifyInstance, { studio, registry, llm,
     if (typeof model !== 'string' || !model.trim()) throw new EngineError('VALIDATION', 'model is required');
     await p.deleteModel({ model: model.trim() });
     return { ok: true, model: model.trim() };
+  });
+  app.get('/llm/workflow', async()=>({settings:studio.ai.settings??{version:1,providers:{}},stages:WORKFLOW_STAGES,profiles:PROFILES,provider:registry.activeIdOrNull(),selectedModel:config.selectedLLMModel??null,activeJobs:studio.jobs.list().filter(j=>['queued','running'].includes(j.state)).map(j=>({id:j.id,kind:j.kind,state:j.state})),health:registry.allHealth(),...studio.ai.status()}));
+  app.put('/llm/workflow',async req=>{
+    const b=body(req);if(b.consent!==true)throw new EngineError('VALIDATION','Explicitly confirm workflow assignment changes');
+    const settings=validateWorkflow(b.settings);
+    for(const [provider,value] of Object.entries(settings.providers)){
+      registry.get(provider);
+      const catalog=studio.ai.catalogs.get(provider)??[];
+      for(const p of Object.values(value.profiles))if(p)for(const assignment of [p.global,...Object.keys(p.stages).map(stage=>resolveAssignment(p,stage as WorkflowStage))])if(assignment){
+        if(assignment.model&&!catalog.some(m=>m.id===assignment.model))throw new EngineError('MODEL_UNAVAILABLE','Refresh available models before saving exact workflow assignments');
+        validateAssignment(assignment,catalog,true);
+      }
+    }
+    await writeLLMSettings({workflow:settings},()=>{config.workflow=settings;studio.config.workflow=settings;studio.ai.settings=settings;});
+    return {settings};
+  });
+  app.post('/llm/requests/:id/feedback',async req=>{studio.ai.feedback((req.params as {id:string}).id,body(req).event);return {ok:true};});
+  app.post('/llm/benchmarks',async req=>studio.ai.benchmark(id=>registry.text(id),body(req)));
+  app.get('/llm/benchmarks',async()=>studio.engine.db.prepare('SELECT * FROM ai_benchmarks ORDER BY created_at DESC LIMIT 20').all());
+  app.get('/llm/recommendations',async()=>{
+    const samples=studio.engine.db.prepare(`SELECT r.provider,r.model,r.reasoning,r.stage,AVG(r.duration_ms) AS durationMs,AVG(json_extract(r.usage_json,'$.totalTokens')) AS reportedTokens,AVG(r.cost_usd) AS reportedCostUsd,COUNT(*) AS samples FROM ai_requests r WHERE r.status='succeeded' AND r.model IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_feedback bad WHERE bad.request_id=r.id AND bad.event='validation_failure') AND EXISTS(SELECT 1 FROM ai_feedback f WHERE f.request_id=r.id AND f.event='approved') GROUP BY r.provider,r.model,r.reasoning,r.stage ORDER BY durationMs`).all();
+    return {samples,notice:'Only measured requests with explicit approval are shown. No automatic assignment changes or unmeasured cost/quality claims.'};
   });
   app.get('/llm/active', async () => {
     if (!llm) throw new EngineError('NOT_READY', 'LLM provider registry is not configured');

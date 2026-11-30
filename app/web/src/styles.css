@@ -843,3 +843,7 @@ textarea.vis { min-height: 0; field-sizing: content; }
   .animated-svg-studio > .tabs button { min-width: 0; padding: 8px 4px; font-size: 12px; gap: 4px; }
   .animated-svg-studio > .tabs .animated-step-number { display: none; }
 }
+.workflow-header{display:block;position:relative;max-width:min(60vw,620px)}
+.workflow-header>summary{cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.workflow-popover{position:absolute;right:0;top:100%;z-index:100;width:min(560px,90vw);max-height:75vh;overflow:auto;padding:16px;background:var(--panel,var(--bg));color:var(--text);border:1px solid var(--muted);border-radius:10px;box-shadow:0 8px 24px #0003}
+.workflow-popover pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}

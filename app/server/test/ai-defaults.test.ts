@@ -108,7 +108,7 @@ test('a chosen model the provider no longer lists is warned about, never replace
   const unchecked = (await w.app.inject({ url: '/ai/assignments/check' })).json();
   assert.equal(unchecked.can_check, false);
   assert.ok(unchecked.stages.every((s: { status: string }) => s.status === 'unchecked'));
-  const prov = (w.studio.llm.active() as unknown) as { listModels?: () => Promise<{ id: string; name: string }[]> };
+  const prov = (w.studio.llm.get('fake') as unknown) as { listModels?: () => Promise<{ id: string; name: string }[]> };
   prov.listModels = async () => [{ id: 'new-model', name: 'New' }];
   const checked = (await w.app.inject({ url: '/ai/assignments/check' })).json();
   const by = Object.fromEntries(checked.stages.map((s: { stage: string }) => [s.stage, s]));

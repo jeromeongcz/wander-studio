@@ -1,3 +1,5 @@
+import { AIRuntime } from './ai-runtime.ts';
+import { validateAssignment, type WorkflowSettings, type WorkflowStage } from './workflow.ts';
 import { requireJobResources } from './job-resources.ts';
 import { CharacterSheets } from './character-sheets.ts';
 import { AI_STAGES, REASONING } from './llm-settings.ts';
@@ -30,7 +32,7 @@ import { AssetService } from './assets.ts';
 import { resolveConfig } from './config.ts';
 import { AudioService, validateNarrationShape } from './audio/service.ts';
 import type { NarrationContent } from './audio/service.ts';
-import { RenderService } from './render/service.ts';
+import { RenderService, type RenderOptions } from './render/service.ts';
 import { validateTimelineShape } from './render/timeline.ts';
 import type { Timeline } from './render/timeline.ts';
 import { validateMixShape } from './audio/mix.ts';
@@ -102,6 +104,7 @@ export type AIStage = 'research' | 'script' | 'storyboard' | 'direction' | 'moti
 const LIGHT_JOB_KINDS = new Set(['draft_direction', 'ai_correct_motion', 'research_topics', 'creative_plan']);
 
 export class Studio {
+  ai: AIRuntime;
   engine: Engine;
   config: AppConfig;
   assets: AssetService;
@@ -131,17 +134,23 @@ export class Studio {
     this.lifecycle = new ProjectLifecycle(engine, this.config);
     this.locales = new LocaleService(engine, this.config);
     this.lexicon = new LexiconService(engine, this.config);
+    this.ai=new AIRuntime(engine);this.ai.settings=this.config.workflow;
+    this.ai.configurationHash=id=>createHash('sha256').update(canonical((id==='openrouter'?this.config.openrouter:id==='openai-compatible'?this.config.openaiCompatible:id==='ollama'?this.config.ollamaHost:this.config.llm)??null)).digest('hex');
+    this.llm.intercept=p=>this.ai.wrap(p);
     this.assets = new AssetService(engine, this.config);
     this.audio = new AudioService(engine, this.config);
     this.render = new RenderService(engine, this.assets, this.audio, this.config);
     this.archive = new ArchiveService(engine, this.config);
     this.publish = new PublishService(this);
-    this.cache = new CacheService(this.config);
+    this.cache = new CacheService(this.config,engine);
     this.cache.isBusy = () => (engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running' AND kind IN ('render_composition','batch_render','qc_render','animated_svg_render')").get() as { n: number }).n > 0;
-    this.cache.limit = () => { const r = engine.db.prepare("SELECT value FROM app_settings WHERE key = 'cache_max_bytes'").get() as { value: string } | undefined; return r ? Number(r.value) : null; };
+    this.cache.limit = () => { const r = engine.db.prepare("SELECT value FROM app_settings WHERE key = 'cache_max_bytes'").get() as { value: string } | undefined; return this.jobs?.queue.policy().cacheMaxBytes ?? (r ? Number(r.value) : null); };
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, jobHandlers(this), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs,parallel:()=>{const r=engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as {value:string}|undefined;return r?Number(r.value):1;},heavy:(kind:string)=>!LIGHT_JOB_KINDS.has(kind)});
+    this.jobs = new JobRunner(engine, jobHandlers(this), (value) => this.diagnostic(value), {beforeStart:job=>requireJobResources(this.config.root, ['render_composition','batch_render'].includes(job.kind)?{...this.config.jobResources,...this.jobs.queue.policy()}:this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs,parallel:()=>{const r=engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as {value:string}|undefined;return r?Number(r.value):1;},heavy:(kind:string)=>!LIGHT_JOB_KINDS.has(kind)});
+    this.cache.limits = () => ({ ...this.jobs.queue.policy(), cacheMaxBytes: this.cache.limit() });
+    this.jobs.onPolicy = policy => { this.render.scheduler.configure(policy.concurrency); void this.cache.prune().catch(() => {}); };
+    this.render.scheduler.configure(this.jobs.queue.policy().concurrency);
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
@@ -193,15 +202,23 @@ export class Studio {
     const model = override?.model?.trim() || ((stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null);
     const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
     const reasoning = override?.reasoning ?? (stage ? this.config.aiReasoning?.[stage] ?? profileReasoning(this.config.aiProfile, stage) ?? null : null);
+    if (override && this.ai.settings?.providers[provider.id]) validateAssignment(override, this.ai.catalogs.get(provider.id) ?? [], true);
+    const policyFingerprint = this.ai.settings?.providers[provider.id] ? { workflow: { version: 1 as const, providers: { [provider.id]: structuredClone(this.ai.settings.providers[provider.id]) } } } : {};
     const only = override && (override.model || override.reasoning) ? { override: { ...(override.model ? { model: override.model.trim() } : {}), ...(override.reasoning ? { reasoning: override.reasoning } : {}) } } : {};
-    return { provider: provider.id, model, ...(reasoning ? { reasoning } : {}), ...only, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+    return { provider: provider.id, model, ...(reasoning ? { reasoning } : {}), ...only, ...policyFingerprint, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
   }
 
   resolvePinnedAI(snapshot: unknown, stage?: AIStage) {
+    const workflowPin = snapshot as (ReturnType<Studio['pinAI']> & { workflow?: WorkflowSettings }) | null;
+    if (workflowPin?.workflow) {
+      if (workflowPin.configurationHash !== this.ai.configurationHash(workflowPin.provider)) throw new EngineError('STALE','Provider credentials or endpoint changed. Start a new confirmed job; saved work is kept.');
+      const task: WorkflowStage = stage==='storyboard'?'artwork':stage==='direction'?'visualDirection':stage==='motion'?'motionCorrection':(stage??'research');
+      return { provider: this.ai.wrap(this.llm.text(workflowPin.provider),task,workflowPin.workflow,workflowPin.override), model: workflowPin.model??undefined, reasoning: workflowPin.reasoning??undefined };
+    }
     const pinned = (snapshot && typeof snapshot === 'object' ? (snapshot as { override?: { model?: string; reasoning?: string } }).override : undefined);
     const selection = this.pinAI(stage, pinned);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
-    return { provider: this.llm.active()!, model: selection.model ?? undefined, reasoning: selection.reasoning ?? undefined };
+    return { provider: this.ai.wrap(this.llm.active()!, 'research', this.ai.settings, pinned), model: selection.model ?? undefined, reasoning: selection.reasoning ?? undefined };
   }
 
   /** The provider with every text request recorded in the usage ledger (AI-DEF-10). Behaviour is otherwise identical. */
@@ -1056,7 +1073,7 @@ export class Studio {
     return this.save(compId, this.render.build(compId, undefined, { overrides_all: all }), { actor: 'user', reopen: opts.reopen });
   }
 
-  async renderComposition(compId: string, variants: ('captioned' | 'clean')[], opts: { reopen?: boolean; signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void } = {}) {
+  async renderComposition(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions & { reopen?: boolean } = {}) {
     const comp = this.engine.get(compId);
     if (comp.kind !== 'composition') throw new EngineError('VALIDATION', 'Not a composition artifact');
     const finalArt = this.engine.list(comp.project_id, { kind: 'final_render', lang_code: comp.lang_code ?? undefined, format: comp.format ?? undefined })[0];
@@ -1070,7 +1087,7 @@ export class Studio {
         throw new EngineError('PROTECTED', 'The final render is approved; pass reopen to render again');
       }
     };
-    const result = await this.render.render(compId, variants, { signal: opts.signal, onProgress: opts.onProgress, beforeStart: requireCurrent });
+    const result = await this.render.render(compId, variants, { ...opts, beforeStart: requireCurrent });
     requireCurrent();
     if (finalArt) {
       const prev = (this.engine.getContent(finalArt.id) as { renders?: Record<string, unknown>[] } | null)?.renders ?? [];

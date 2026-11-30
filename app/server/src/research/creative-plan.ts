@@ -1,4 +1,4 @@
-import { EngineError } from '../engine.ts';
+import { EngineError, canonical } from '../engine.ts';
 import type { Artifact } from '../engine.ts';
 import { ensureAnimationDirection } from '../pipeline.ts';
 import { ulid } from '../../../shared/src/index.ts';
@@ -150,7 +150,7 @@ export class CreativePlan {
       if (stage === 'script') {
         // never switch provider, model or effort silently: the plan runs with what was pinned when it was queued
         const pin = prm.ais.script, now = this.s.pinAI('script');
-        if (!pin || pin.provider !== now.provider || (pin.model ?? null) !== (now.model ?? null) || (pin.reasoning ?? null) !== (now.reasoning ?? null)) throw new EngineError('PROVIDER_ERROR', 'The AI provider, model or effort changed after this plan was queued. Nothing was sent. Start it again with the one you want.');
+        if (!pin || canonical((pin as {workflow?:unknown}).workflow ?? null) !== canonical(now.workflow ?? null) || pin.provider !== now.provider || (pin.model ?? null) !== (now.model ?? null) || (pin.reasoning ?? null) !== (now.reasoning ?? null)) throw new EngineError('PROVIDER_ERROR', 'The AI provider, model or effort changed after this plan was queued. Nothing was sent. Start it again with the one you want.');
         const r = await ctx.checkpoint('creative:script', { seconds: cfg.seconds, scenes: cfg.scenes, notes: cfg.notes, snapshot: snap.fingerprints.script }, async () => {
           at(0.1, 'Writing the script with the selected AI provider.');
           // the request is abortable: cancelling stops it, and nothing is saved for a request that did not finish

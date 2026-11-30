@@ -15,7 +15,7 @@ const bundledCodex = createRequire(adapter).resolve('@openai/codex/bin/codex.js'
 
 async function withCodex<T>(
   app: ClientApp,
-  options: { bin?: string; model?: string; signal: AbortSignal },
+  options: { bin?: string; model?: string; reasoning?:string; signal: AbortSignal },
   run: (connection: ClientContext, cwd: string) => Promise<T>,
 ): Promise<T> {
   options.signal.throwIfAborted();
@@ -36,6 +36,7 @@ async function withCodex<T>(
         INITIAL_AGENT_MODE: 'read-only',
         CODEX_CONFIG: JSON.stringify({
           model: options.model,
+          model_reasoning_effort: options.reasoning,
           sandbox_mode: 'read-only',
           approval_policy: 'never',
           web_search: 'live',
@@ -71,6 +72,13 @@ async function withCodex<T>(
   }
 }
 
+function reasoningValues(meta:unknown,depth=0):string[]{
+  if(!meta||typeof meta!=='object'||depth>5)return [];
+  for(const [key,value] of Object.entries(meta)){
+    if(key==='reasoningEfforts'&&Array.isArray((value as any)?.values))return (value as any).values.filter((v:unknown)=>typeof v==='string');
+    const found=reasoningValues(value,depth+1);if(found.length)return found;
+  }return [];
+}
 export function codexProvider(bin = process.env.WANDER_CODEX_BIN): TextLLMProvider {
   return {
     id: 'codex',
@@ -106,14 +114,14 @@ export function codexProvider(bin = process.env.WANDER_CODEX_BIN): TextLLMProvid
           const model = configOptions?.find((option) => option.category === 'model');
           if (model?.type !== 'select') throw new LLMProviderError('PROVIDER_ERROR', 'Codex ACP did not provide a model list');
           return model.options.flatMap((option) => 'options' in option ? option.options : [option])
-            .map(({ value, name }) => ({ id: value, name }));
+            .map(option=>({id:option.value,name:option.name,reasoning:reasoningValues((option as any)._meta),source:'Codex ACP session configuration',discoveredAt:new Date().toISOString()}));
         });
       } catch (error) {
         if (error instanceof LLMProviderError) throw error;
         throw new LLMProviderError('PROVIDER_ERROR', 'Could not load Codex models. Check your Codex sign-in and try again.');
       }
     },
-    async generateText({ prompt, model, signal, onChunk }) {
+    async generateText({ prompt, model, reasoning, signal, onChunk,onExecution }) {
       const timeout = AbortSignal.timeout(15 * 60_000);
       const operation = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const options = { cancellationSignal: operation, stopWaitingOnCancel: true };
@@ -137,8 +145,10 @@ export function codexProvider(bin = process.env.WANDER_CODEX_BIN): TextLLMProvid
         });
 
       try {
-        return await withCodex(app, { bin, model, signal: operation }, async (connection, cwd) => {
-          ({ sessionId } = await connection.request('session/new', { cwd, mcpServers: [] }, options));
+        return await withCodex(app, { bin, model, reasoning:reasoning==='default'?undefined:reasoning, signal: operation }, async (connection, cwd) => {
+          const created=await connection.request('session/new', { cwd, mcpServers: [] }, options);sessionId=created.sessionId;
+          const actual=created.configOptions?.find(c=>c.category==='model');
+          if(actual?.type==='select'){if(model&&actual.currentValue!==model)throw new LLMProviderError('MODEL_UNAVAILABLE','Codex did not accept the exact requested model; no prompt was sent');onExecution?.({model:actual.currentValue,reasoning});}
           const cancel = () => {
             if (sessionId) void connection.notify('session/cancel', { sessionId }).catch(() => {});
           };

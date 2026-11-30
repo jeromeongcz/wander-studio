@@ -162,7 +162,8 @@ test('ollama: listModels and generateText', async () => {
   const p = ollamaProvider(fetch, 'http://localhost:11434');
 
   const models = await p.listModels!();
-  assert.deepEqual(models, [{ id: 'qwen2.5:32b', name: 'qwen2.5:32b' }]);
+  assert.deepEqual(models.map(({id,name})=>({id,name})), [{ id: 'qwen2.5:32b', name: 'qwen2.5:32b' }]);
+  assert.deepEqual(models[0].reasoning,[]);
 
   const text = await p.generateText({ prompt: 'Draw a scene', model: 'qwen2.5:32b', temperature: 0.5 });
   assert.equal(text, 'The generated answer');
@@ -310,7 +311,7 @@ test('text adapters send output token limits and return provider-reported usage'
   const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
   const reports: unknown[] = [];
   const openAIResponse = { choices: [{ message: { content: 'answer' } }], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 } };
-  const chatFetch = fakeFetch({ '/models': () => Response.json({ data: [{ id: 'test', pricing: { prompt: 0, completion: 0 } }] }), '/chat/completions': (req) => {
+  const chatFetch = fakeFetch({ '/models/test/endpoints':()=>Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models':()=>Response.json({data:[{id:'test',pricing:{prompt:0,completion:0},architecture:{input_modalities:['text'],output_modalities:['text']}}]}), '/chat/completions': (req) => {
     assert.equal(JSON.parse(String(req.body)).max_tokens, 80);
     return Response.json(openAIResponse);
   } });
@@ -328,7 +329,7 @@ test('text adapters send output token limits and return provider-reported usage'
   assert.deepEqual(reports, [
     { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
     { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
-    { inputTokens: 9, outputTokens: 2 },
+    { inputTokens: 9, outputTokens: 2, totalTokens:11 },
   ]);
 });
 
@@ -340,12 +341,12 @@ const catalogue = (extra: Record<string, unknown> = {}) => Response.json({ data:
   { id: 'vendor/half-free', pricing: { prompt: '0', completion: '0.000002' } },
   { id: 'vendor/no-price' },
   ...Object.entries(extra).map(([id, pricing]) => ({ id, pricing })),
-] });
+] .map(m=>({...m,architecture:{input_modalities:['text'],output_modalities:['text']}})) });
 
 test('openrouter refuses any model that is not verifiably free, before anything is sent', async () => {
   const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
   const sent: string[] = [];
-  const f = fakeFetch({ '/models': () => catalogue(), '/chat/completions': (req) => { sent.push(String(req.body)); return Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
+  const f = fakeFetch({ '/endpoints': () => Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models': () => catalogue(), '/chat/completions': (req) => { sent.push(String(req.body)); return Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
   const p = openRouterProvider({ apiKey: 'k', fetchFn: f });
   assert.equal(await p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), 'ok');
   assert.equal(JSON.parse(sent[0]).provider.allow_fallbacks, false, 'no routing to another endpoint');
@@ -358,8 +359,8 @@ test('openrouter refuses any model that is not verifiably free, before anything 
 test('openrouter fails closed when pricing cannot be checked, and re-checks after the catalogue expires', async () => {
   const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
   let down = true, chats = 0, lists = 0;
-  const f = fakeFetch({ '/models': () => { lists++; return down ? new Response('no', { status: 500 }) : catalogue(); }, '/chat/completions': () => { chats++; return Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
-  const p = openRouterProvider({ apiKey: 'k', fetchFn: f, catalogueMs: 0 });
+  const f = fakeFetch({ '/endpoints': () => Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models': () => { lists++; return down ? new Response('no', { status: 500 }) : catalogue(); }, '/chat/completions': () => { chats++; return Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
+  const p = openRouterProvider({ apiKey: 'k', fetchFn: f });
   await assert.rejects(p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), /Could not verify/);
   assert.equal(chats, 0);
   down = false;
@@ -368,7 +369,7 @@ test('openrouter fails closed when pricing cannot be checked, and re-checks afte
   assert.equal(lists, 3, 'with an expired catalogue every request re-checks the price (stale pricing is never trusted)');
   // a model that turns paid between requests is caught
   let paid = false;
-  const g = openRouterProvider({ apiKey: 'k', catalogueMs: 0, fetchFn: fakeFetch({ '/models': () => (paid ? catalogue() : catalogue({ 'vendor/flip': { prompt: 0, completion: 0 } })), '/chat/completions': () => Response.json({ choices: [{ message: { content: 'ok' } }] }) }) });
+  const g = openRouterProvider({ apiKey: 'k', fetchFn: fakeFetch({ '/endpoints': () => Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models': () => (paid ? catalogue() : catalogue({ 'vendor/flip': { prompt: 0, completion: 0 } })), '/chat/completions': () => Response.json({ choices: [{ message: { content: 'ok' } }] }) }) });
   await g.generateText({ prompt: 'hi', model: 'vendor/flip' });
   paid = true;
   await assert.rejects(g.generateText({ prompt: 'hi', model: 'vendor/flip' }), /not in OpenRouter's current model list|not free/);
@@ -378,14 +379,14 @@ test('openrouter rate limits: bounded waits and retries of the same free model, 
   const { openRouterProvider } = await import('../src/providers/llm/openrouter.ts');
   const waits: number[] = [];
   let calls = 0, limitFor = 2;
-  const f = fakeFetch({ '/models': () => catalogue(), '/chat/completions': () => { calls++; return calls <= limitFor ? new Response('slow down', { status: 429, headers: { 'retry-after': '3' } }) : Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
+  const f = fakeFetch({ '/endpoints': () => Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models': () => catalogue(), '/chat/completions': () => { calls++; return calls <= limitFor ? new Response('slow down', { status: 429, headers: { 'retry-after': '3' } }) : Response.json({ choices: [{ message: { content: 'ok' } }] }); } });
   const p = openRouterProvider({ apiKey: 'k', fetchFn: f, sleep: async (ms) => { waits.push(ms); } });
   assert.equal(await p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), 'ok');
   assert.deepEqual(waits, [3000, 3000], 'waits as long as asked');
   calls = 0; limitFor = 99; waits.length = 0;
   await assert.rejects(p.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), (e: Error & { code?: string }) => e.code === 'RATE_LIMITED' && /will not switch to a paid one/.test(e.message));
   assert.equal(calls, 3, 'one try and two retries, never more');
-  const long = openRouterProvider({ apiKey: 'k', fetchFn: fakeFetch({ '/models': () => catalogue(), '/chat/completions': () => new Response('x', { status: 429, headers: { 'retry-after': '3600' } }) }), sleep: async (ms) => { waits.push(ms); } });
+  const long = openRouterProvider({ apiKey: 'k', fetchFn: fakeFetch({ '/endpoints': () => Response.json({data:{endpoints:[{provider_name:'fixture',pricing:{prompt:0,completion:0}}]}}), '/models': () => catalogue(), '/chat/completions': () => new Response('x', { status: 429, headers: { 'retry-after': '3600' } }) }), sleep: async (ms) => { waits.push(ms); } });
   waits.length = 0;
   await assert.rejects(long.generateText({ prompt: 'hi', model: 'vendor/free-one:free' }), /rate-limiting/);
   assert.ok(waits.every((w) => w <= 15_000), 'an hour-long request is capped at 15 s');

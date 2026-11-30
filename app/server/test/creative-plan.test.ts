@@ -176,7 +176,7 @@ test('a second plan for the same project is refused while one is running, and ca
   await t.studio.jobs.idle();
   const job = t.studio.jobs.get(first.job.id);
   assert.equal(job.state, 'cancelled');
-  assert.ok(t.engine.getContent(t.art('script_base').id), 'the script that had already been written is kept as a draft');
+  assert.equal(t.engine.getContent(t.art('script_base').id), null, 'a provider result returned after cancellation is not saved');
   assert.equal(t.calls.direction, 0, 'nothing further was asked after cancelling');
   assert.notEqual(t.art('script_base').state, 'approved');
 });

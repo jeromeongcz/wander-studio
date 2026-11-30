@@ -238,8 +238,13 @@ export class ScriptWriter {
       const projectId = this.s.engine.get(scriptId).project_id;
       requireBudget(this.s.engine, 'script', projectId, this.s.config.aiBudgets?.script);
       const reasoning = this.s.config.aiReasoning?.script;
-      const answer = await this.s.meter(active, { stage: 'script', project_id: projectId, job_id: o.jobId, model: this.s.modelForStage('script'), reasoning }).generateText({ prompt: buildScriptPrompt(b), model: this.s.modelForStage('script'), reasoning, signal: o.signal });
-      return this.store(scriptId, b, answer, o.reopen, { provider: active.id, model: this.s.modelForStage('script') ?? null, reasoning: reasoning ?? null });
+      let requestId:string|undefined;
+      const answer = await this.s.meter(active, { stage: 'script', project_id: projectId, job_id: o.jobId, model: this.s.modelForStage('script'), reasoning }).generateText({ workflowStage:'script',onRequest:id=>{requestId=id;},prompt: buildScriptPrompt(b), model: this.s.modelForStage('script'), reasoning, signal: o.signal });
+      try {
+        const result=this.store(scriptId, b, answer, o.reopen, { provider: active.id, model: this.s.modelForStage('script') ?? null, reasoning: reasoning ?? null });
+        if(requestId){this.s.ai.linkOutput(`artifact:${scriptId}:${this.s.engine.get(scriptId).current_version_id}`,[requestId]);this.s.ai.feedback(requestId,'validated');}
+        return result;
+      } catch(error){if(requestId)this.s.ai.feedback(requestId,'validation_failure');throw error;}
     } finally {
       this.writing.delete(scriptId);
     }

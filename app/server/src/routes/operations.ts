@@ -20,8 +20,11 @@ export function registerOperationsRoutes(app: FastifyInstance, { studio, engine 
     if (typeof b.project_id !== 'string' || typeof b.kind !== 'string') throw new EngineError('VALIDATION', 'project_id and kind are required');
     if (b.kind === 'creative_plan') throw new EngineError('VALIDATION', 'Use Generate Creative Plan in Creative Studio.');
     if (b.kind === 'animated_svg_generate' || b.kind === 'animated_svg_render') throw new EngineError('VALIDATION','Use the scene animation action.');
-    return reply.status(202).send(studio.jobs.enqueue(b.kind, { projectId: b.project_id, artifactId: b.artifact_id, params: b.params }));
+    return reply.status(202).send(studio.jobs.enqueue(b.kind, { projectId: b.project_id, artifactId: b.artifact_id, params: b.params, priority: b.priority }));
   });
+  app.get('/render/queue/settings', async()=>studio.jobs.queue.policy());
+  app.put('/render/queue/settings', async(req)=>studio.jobs.configureQueue(body(req)));
+  app.post('/jobs/:id/priority',async(req)=>studio.jobs.prioritize((req.params as {id:string}).id,body(req).priority));
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
   // how many jobs may run at once (default 1 = strictly one at a time); heavy render jobs still take one lane at a time
@@ -49,10 +52,11 @@ export function registerOperationsRoutes(app: FastifyInstance, { studio, engine 
   app.get('/cache', async () => ({ ...(await studio.cache.stats()), limit_bytes: studio.cache.limit(), busy: studio.cache.isBusy() }));
   app.put('/cache/limit', async (req) => {
     const mb = body(req).max_mb;
-    if (mb === null) { studio.engine.db.prepare("DELETE FROM app_settings WHERE key = 'cache_max_bytes'").run(); return { limit_bytes: null }; }
+    if (mb === null) { studio.engine.db.prepare("DELETE FROM app_settings WHERE key = 'cache_max_bytes'").run(); studio.jobs.configureQueue({cacheMaxBytes:null}); return { limit_bytes: null }; }
     if (typeof mb !== 'number' || !Number.isFinite(mb) || mb < 50 || mb > 1_000_000) throw new EngineError('VALIDATION', 'Choose a limit from 50 MB to 1,000,000 MB, or null for none.');
     const bytes = Math.round(mb * 1024 * 1024);
     studio.engine.db.prepare("INSERT INTO app_settings (key, value) VALUES ('cache_max_bytes', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(bytes));
+    studio.jobs.configureQueue({cacheMaxBytes:bytes});
     return { limit_bytes: bytes, ...(await studio.cache.enforceLimit()) };
   });
   app.post('/cache/prune', async (req) => {

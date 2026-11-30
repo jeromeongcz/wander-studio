@@ -8,9 +8,10 @@ export function readTokenUsage(value: unknown): LLMTokenUsage | undefined {
   const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
   const input = count(raw.prompt_tokens ?? raw.prompt_eval_count);
   const output = count(raw.completion_tokens ?? raw.eval_count);
-  const total = count(raw.total_tokens);
+  const total = count(raw.total_tokens) ?? (input!==undefined&&output!==undefined?input+output:undefined);
   if (input !== undefined) usage.inputTokens = input;
   if (output !== undefined) usage.outputTokens = output;
   if (total !== undefined) usage.totalTokens = total;
+  if(typeof raw.cost==='number'&&Number.isFinite(raw.cost)&&raw.cost>=0)usage.costUsd=raw.cost;
   return Object.keys(usage).length ? usage : undefined;
 }

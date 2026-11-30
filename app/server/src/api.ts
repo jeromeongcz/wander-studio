@@ -28,9 +28,14 @@ import type { FastifyInstance } from 'fastify';
 import { Engine, EngineError } from './engine.ts';
 import { Studio } from './services.ts';
 import { LLMProviderRegistry } from './providers/llm/registry.ts';
+import { LLMProviderError } from './providers/llm/types.ts';
 import { claudeProvider } from './providers/llm/claude.ts';
 
 const STATUS: Record<string, number> = {
+  AI_BUDGET: 429,
+  RATE_LIMITED: 429,
+  FREE_ONLY: 422,
+  MODEL_UNAVAILABLE: 422,
   NOT_FOUND: 404,
   VALIDATION: 422,
   NOT_READY: 422,
@@ -118,8 +123,8 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
 
   app.setErrorHandler((err, req, reply) => {
-    if (!(err instanceof EngineError)) logger.error('http.error', { method: req.method, route: req.routeOptions.url, error: err });
-    if (err instanceof EngineError) {
+    if (!(err instanceof EngineError || err instanceof LLMProviderError)) logger.error('http.error', { method: req.method, route: req.routeOptions.url, error: err });
+    if (err instanceof EngineError || err instanceof LLMProviderError) {
       return reply.status(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message, details: err.details } });
     }
     const status = (err as { statusCode?: number }).statusCode ?? 500;

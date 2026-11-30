@@ -1,3 +1,4 @@
+import { repairGenerated } from '../local-repair.ts';
 import type { TextLLMProvider } from '../providers/llm/types.ts';
 import { specText } from '../style-spec.ts';
 import type { StyleSpec } from '../style-spec.ts';
@@ -196,7 +197,7 @@ export class SketchArtist {
    * Queue drawing. `indexes` are scene positions (0-based); left out, every scene without a picture. A missing storyboard
    * is first built from the approved script.
    */
-  start(storyboardId: string, o: { indexes?: unknown; reopen?: boolean; captionSpace?: boolean } = {}) {
+  start(storyboardId: string, o: { indexes?: unknown; reopen?: boolean; captionSpace?: boolean;workflowOverride?:import('../workflow.ts').Assignment } = {}) {
     let { a, content } = this.storyboard(storyboardId);
     this.s.creativeConfig.requireComplete(a.project_id, 'drawing scenes');
     if (!content) {
@@ -215,7 +216,7 @@ export class SketchArtist {
     if (protectedOnes.length && !o.reopen) throw new EngineError('PROTECTED', `Scene ${protectedOnes[0] + 1} is approved; pass reopen to replace its picture`);
     const busy = this.s.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'sketch_scenes' AND state IN ('queued','running')").get(a.project_id) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'Scenes are already being drawn. Wait for that to finish or cancel it.');
-    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard'), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
+    const job = this.s.jobs.enqueue('sketch_scenes', { projectId: a.project_id, artifactId: a.id, params: { ai: this.s.pinAI('storyboard',o.workflowOverride), storyboardId, sceneIds: picked.map((i) => rows[i].scene_id), reopen: o.reopen === true, captionSpace: typeof o.captionSpace === 'boolean' ? o.captionSpace : undefined } });
     return { job, scenes: picked.length };
   }
 
@@ -338,16 +339,22 @@ export class SketchArtist {
     const scene = sb.scenes[index];
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
     const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: [sb.style_notes, specText((project.settings as { styleSpec?: StyleSpec }).styleSpec), scene.scene_id ? this.s.characterText(projectId, scene.scene_id) : ''].filter(Boolean).join('\n'), captionSpace });
+    let requestId:string|undefined;
     let call = 0;
-    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => { requireBudget(this.s.engine, 'storyboard', projectId, this.s.config.aiBudgets?.storyboard); return this.s.meter(active, { stage: 'storyboard', project_id: projectId, job_id: ctx.job.id, model, reasoning: this.s.config.aiReasoning?.storyboard }).generateText({ prompt: instructions, model, reasoning: this.s.config.aiReasoning?.storyboard, signal: o.signal }); });
+    const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => { requireBudget(this.s.engine, 'storyboard', projectId, this.s.config.aiBudgets?.storyboard); return this.s.meter(active, { stage: 'storyboard', project_id: projectId, job_id: ctx.job.id, model, reasoning: this.s.config.aiReasoning?.storyboard }).generateText({ workflowStage:'artwork',onRequest:id=>{requestId=id;if(this.s.ai.requestsForJob(ctx.job.id,`sketch:${scene.scene_id}:`).length)this.s.ai.feedback(id,'retry');this.s.ai.recordJobRequest(ctx.job.id,id,`sketch:${scene.scene_id}:response`);}, prompt: instructions, model, reasoning: this.s.config.aiReasoning?.storyboard, signal: o.signal }); });
     let svg: string;
     try {
-      svg = checkSvg(await generate(prompt), size);
+      const repaired=repairGenerated(await generate(prompt),'svg',text=>checkSvg(text,size));
+      svg=repaired.value;if(repaired.repaired)ctx.log('Local artwork repair: '+repaired.changes.join('; '));
     } catch (error) {
+      if(requestId)this.s.ai.feedback(requestId,'validation_failure');
       if ((error as Error).message !== 'The drawing is not well-formed SVG XML') throw error;
+      if(!active.workflowPolicy?.allowAIRepair)throw new EngineError('AI_REPAIR_REQUIRED','Local SVG repair could not validate the output. Explicitly enable AI repair or edit/import the SVG locally.');
       svg = checkSvg(await generate(`${prompt}\n\nThe previous drawing had invalid SVG XML. Redraw it from scratch. Quote every attribute value, close every element, and use valid XML entities. Return only the complete SVG.`), size);
     }
     ctx.signal.throwIfAborted();
-    await this.attach(projectId, sb, index, svg, o, `${active.id}-sketch`);
+    if(requestId)this.s.ai.feedback(requestId,'validated');
+    const asset=await this.attach(projectId, sb, index, svg, o, `${active.id}-sketch`);
+    this.s.ai.linkOutput(`asset:${asset.id}`,this.s.ai.requestsForJob(ctx.job.id,`sketch:${scene.scene_id}:`));
   }
 }

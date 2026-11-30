@@ -1,3 +1,4 @@
+import { validateWorkflow } from './workflow.ts';
 import { mkdir, readFile, open, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
@@ -49,7 +50,7 @@ export function checkReasoning(value: unknown): void {
 
 function parseSettings(value: unknown): LLMSettings {
   const record = fields(value, ['activeProvider', 'fallbackProvider', 'selectedModel', 'defaultToFreeFirst',
-    'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider', 'aiBudgets', 'aiReasoning', 'aiProfile']);
+    'workflow', 'ollamaHost', 'openrouter', 'openaiCompatible', 'videoModels', 'videoModelsProvider', 'aiBudgets', 'aiReasoning', 'aiProfile']);
   for (const key of ['activeProvider', 'fallbackProvider', 'selectedModel', 'videoModelsProvider']) {
     if (record[key] !== null) strings(record, [key]);
   }
@@ -72,6 +73,7 @@ function parseSettings(value: unknown): LLMSettings {
   if (record.aiBudgets !== undefined) checkBudgets(record.aiBudgets);
   if (record.aiReasoning !== undefined) checkReasoning(record.aiReasoning);
   if (record.aiProfile !== undefined && !(AI_PROFILES as readonly unknown[]).includes(record.aiProfile)) throw new Error('Invalid AI profile');
+  if(record.workflow!==undefined)record.workflow=validateWorkflow(record.workflow);
   return { ...DEFAULTS, ...record };
 }
 

@@ -1,3 +1,4 @@
+import { WorkflowSettingsPanel } from '../WorkflowControls';
 import { useState } from 'react';
 import { Tabs } from '../ui';
 import { AiProviderTab } from './settings/AiProviderTab';
@@ -29,7 +30,7 @@ export function SettingsPage() {
           onChange={setTab}
         />
 
-        {tab === 'ai-provider' && <AiProviderTab />}
+        {tab === 'ai-provider' && <><AiProviderTab /><WorkflowSettingsPanel /></>}
         {tab === 'templates' && <TemplatesTab />}
         {tab === 'jobs' && <JobsTab />}
         {tab === 'system' && <SystemTab />}

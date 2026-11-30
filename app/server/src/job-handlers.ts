@@ -23,22 +23,22 @@ export function jobHandlers(studio: Studio): Record<string, JobHandler> {
       const others = (studio.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running' AND id != ? AND kind IN ('render_composition','batch_render','qc_render','animated_svg_render')").get(ctx.job.id) as { n: number }).n;
       if (!others) await studio.cache.enforceLimit(true).catch(() => undefined); // keep the cache within its limit before writing more, never while another render runs
       ctx.log(`Rendering ${ctx.params.compositionId}`);
-      return studio.renderComposition(ctx.params.compositionId, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
+      try { return await studio.renderComposition(ctx.params.compositionId, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress, checkpoint: ctx.checkpoint, pausePoint: ctx.pausePoint }); } finally { await studio.cache.prune().catch(() => {}); }
     },
     batch_render: async (ctx) => {
       await requireHealthy(studio.config);
-      const { langs, formats } = ctx.params as { langs?: string[]; formats?: string[] };
-      const comps = studio.engine.list(ctx.job.project_id, { kind: 'composition', state: 'approved' }).filter((c) => (!langs || langs.includes(c.lang_code!)) && (!formats || formats.includes(c.format!)));
+      const targets = JSON.parse(studio.jobs.queue.get(ctx.job.id).targets_json) as { id:string }[];
+      const comps = targets.map(t=>studio.engine.get(t.id));
       const items: { id: string; label: string; ok: boolean; error?: { code: string; message: string } }[] = [];
       for (const [i, c] of comps.entries()) {
         guard(ctx);
         ctx.progress(i / Math.max(1, comps.length), `Rendering ${c.label}`);
         try {
-          await studio.renderComposition(c.id, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal });
+          await studio.renderComposition(c.id, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, checkpoint: ctx.checkpoint, pausePoint: ctx.pausePoint });
           items.push({ id: c.id, label: c.label, ok: true });
           ctx.log(`${c.label}: rendered`);
         } catch (e) {
-          if ((e as EngineError).code === 'CANCELLED') throw e;
+          if (['CANCELLED','PAUSED','STALE_CHECKPOINT','CHECKPOINT_INVALID'].includes((e as EngineError).code)) throw e;
           const err = e as EngineError;
           items.push({ id: c.id, label: c.label, ok: false, error: { code: err.code ?? 'INTERNAL', message: err.message } });
           ctx.log(`${c.label}: ${err.message}`, 'error');

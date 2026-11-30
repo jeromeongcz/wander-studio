@@ -76,7 +76,10 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
         return { ok: false, detail: `Sign-in failed: ${msg}`, latencyMs: Date.now() - start, lastError: msg, checkedAt: new Date().toISOString() };
       }
     },
-    async generateText({ prompt, model, temperature, tools, signal, onChunk, reasoning }) {
+    async listModels(){
+      return [{id:'claude-sonnet-4-5-20250929',name:'Claude Sonnet 4.5 (documented pinned ID; account availability unverified)',reasoning:[],source:'https://code.claude.com/docs/en/model-config — documented catalog fallback, not account discovery'}];
+    },
+    async generateText({ prompt, model, temperature, tools, signal, onChunk, onUsage,onExecution,reasoning }) {
       const st = await status();
       if (!st.ok) throw new LLMProviderError('PROVIDER_ERROR', `${st.detail}. ${st.lastError ?? ''}`.trim());
       const cwd = await mkdtemp(join(tmpdir(), 'wander-claude-'));
@@ -104,6 +107,9 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
           throw new LLMProviderError('PROVIDER_ERROR', auth ? `Claude Code is not signed in: ${text}. ${SIGN_IN}` : `Claude Code reported an error: ${text.slice(0, 300) || 'unknown error'}`);
         }
         if (!text.trim()) throw new LLMProviderError('PROVIDER_ERROR', 'Claude Code returned an empty answer');
+        const result=j as any;
+        const actual=Object.keys(result.modelUsage??{});if(actual.length===1){if(model?.startsWith('claude-')&&actual[0]!==model)throw new LLMProviderError('MODEL_UNAVAILABLE','Claude reported a different model; response was not applied');onExecution?.({model:actual[0]});}
+        if(result.usage)onUsage?.({inputTokens:result.usage.input_tokens,outputTokens:result.usage.output_tokens,...(typeof result.total_cost_usd==='number'?{costUsd:result.total_cost_usd}:{})});
         if (onChunk) onChunk(text);
         return text;
       } finally {

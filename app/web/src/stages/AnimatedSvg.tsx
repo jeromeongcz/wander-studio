@@ -1,5 +1,7 @@
 import { MotionLanes } from './MotionLanes';
 import { ProceduralMotion } from './ProceduralMotion';
+import { MotionCorrectionPanel } from './MotionCorrection';
+import { GenerationOverride } from '../WorkflowControls';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
 import { saveArtifact, withReopen } from '../actions';
@@ -225,8 +227,10 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [preparingImages, setPreparingImages] = useState(false);
   const [reviewPreview, setReviewPreview] = useState(false);
   const [artworkStrategy, setArtworkStrategy] = useState<'inherit' | AnimatedSvgSettings['strategy']>('inherit');
-  const [motionBrief, setMotionBrief] = useState('');
+  const [correctionMode,setCorrectionMode]=useState<'engine'|'ai'>('engine');
   const [motionVisibility, setMotionVisibility] = useState(1.5);
+  const [workflowOverride,setWorkflowOverride]=useState<{model?:string;reasoning?:string}|undefined>();
+  const [motionBrief, setMotionBrief] = useState('');
   const [motionPreset, setMotionPreset] = useState('float');
   const [presetTargets, setPresetTargets] = useState<string[]>([]);
   const [inspection, setInspection] = useState<{ findings: { id: string; severity: 'error' | 'warn' | 'info'; message: string; at?: number; fix?: { operation: 'smooth' | 'clamp'; targets: string[]; label: string } }[]; passed: boolean; max_slip_px: number; max_balance_ratio: number | null; visibility_score: number | null; loops: boolean | null; feet: string[]; sampled: number } | null>(null);
@@ -338,7 +342,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     setPlaying(false); setTime(0); setPreviewTime(0); setPreviewFrame(undefined); setPreviewError(false); setMotionLightbox(false);
     history.reload();
     setTargetLayers([]);
-    setMotionTargets([]);
+    setMotionTargets([]);setCorrectionMode('engine');
     setArtworkPreviewError(false);
     setArtworkPreviewed(undefined);
     setArtworkPreviewFallback(undefined);
@@ -412,6 +416,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     finally { setPreparingImages(false); }
   };
   const generateScene = async (operation: 'artwork' | 'motion' | 'refine-motion', targeted = false) => {
+    if(operation==='refine-motion'&&correctionMode!=='ai')throw new Error('Choose AI Assisted explicitly to send a semantic motion correction.');
     const isArt = operation === 'artwork';
     const isMotionRefinement = operation === 'refine-motion';
     // Refresh before displaying consent: Settings may have changed in another tab.
@@ -436,7 +441,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     await start('generate', {
       operation, brief: isArt ? (targeted ? refineFeedback.trim() : prompt) : motionBrief,
       ...(isArt ? { referenceNotes: references } : {}),
-      consent: true, expectedProvider: providerName, ...(allowAiRepair ? { allowAiRepair: true } : {}),
+      consent: true, expectedProvider: providerName, workflowOverride, ...(allowAiRepair ? { allowAiRepair: true } : {}),
       ...(resumeSaved && pending && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) ? {resumeJobId:pending.id, ...(repairStage ? {fromStage:repairStage} : {})} : {}),
       ...(strategy ? { artworkStrategy: strategy } : {}),
       ...(images.length ? { references: images, referenceVisionConsent: true } : {}),
@@ -635,6 +640,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           </div>
           <div className="animated-artwork-direction">
           <Field label="Scene art direction" wide><textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={4000} rows={3} placeholder="Anatomy, materials, foreground, background, lighting and mood…" /></Field>
+          <GenerationOverride onChange={setWorkflowOverride}/>
           <Field label="Reference notes (optional)" wide><textarea value={references} onChange={(e) => setReferences(e.target.value)} maxLength={3000} rows={2} placeholder="Describe an approved character, background, costume, palette or style reference." /></Field>
           <Field label="Reference images (optional)" hint="Choose up to two PNG, JPEG, or WebP files. They are resized on this device and not sent until you explicitly agree. A compatible vision model is required." wide>
             <input type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple disabled={preparingImages || working || referenceImages.length >= MAX_REFERENCE_IMAGES}
@@ -987,6 +993,10 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                   <p className="muted small grow">Both show the same moment. Move the preview time above to compare other moments. Nothing here changes either revision.</p>
                 </div>
               )}
+              <MotionCorrectionPanel key={revision} path={path} revision={String(revision)} duration={duration} layers={layerIds} topLayers={topLayers}
+                targets={motionTargets} setTargets={setMotionTargets} mode={correctionMode} setMode={setCorrectionMode} brief={motionBrief} setBrief={setMotionBrief}
+                working={working||motionEditBusy} aiAvailable={!!provider.data?.active} onAI={()=>generateScene('refine-motion')} onApplied={()=>{data.reload();history.reload();}}
+                onUndo={canUndoMotionRefinement?async()=>{if(previousMotion&&confirm('Restore the previous motion as a new draft?'))await localMotion({operation:'undo',sourceRevision:previousMotion.revision});}:undefined}/>
             </fieldset>}
           </> : <p className="hint">Review and approve the layered artwork before asking for motion.</p>}
           </div>

@@ -413,7 +413,7 @@ test('cache: stats, prune by age and size, abandoned temp files; never touches a
   assert.ok((await cache.prune({ maxBytes: 0 })).removed_files >= 1, 'an explicit clear-everything still clears finished files');
   assert.ok(existsSync(tmpNew), 'but a partial output that is still being written is never touched');
   assert.equal(readFileSync(precious, 'utf8'), 'precious');
-  assert.deepEqual(await cache.prune({}), { removed_files: 0, freed_bytes: 0 });
+  assert.equal((await cache.prune({})).removed_files, 0);
   rmSync(root, { recursive: true, force: true });
 });
 

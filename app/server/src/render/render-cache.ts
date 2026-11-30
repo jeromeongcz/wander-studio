@@ -1,7 +1,14 @@
+import {resolve} from 'node:path';
+import {leaseCache,waitForCacheCleanup} from './cache-leases.ts';
 import { mkdir, lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sha256File } from '../media.ts';
+
+type Result={path:string;cached:boolean;hash:string};
+type Flight={controller:AbortController;consumers:number;ownerSignal?:AbortSignal;promise:Promise<Result>};
+const flights=new Map<string,Flight>();
+function observe<T>(promise:Promise<T>,signal?:AbortSignal,onLeave=()=>{}):Promise<T>{return new Promise((resolve,reject)=>{let done=false;const finish=(fn:()=>void)=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);onLeave();fn();};const abort=()=>finish(()=>reject(signal?.reason));if(signal?.aborted){abort();return;}signal?.addEventListener('abort',abort,{once:true});promise.then(value=>finish(()=>resolve(value)),error=>finish(()=>reject(error)));});}
 
 type Fingerprint = { size: number; hash: string };
 
@@ -26,29 +33,34 @@ export class RenderCache {
     return fingerprint;
   }
 
-  // one build per cache key at a time: a second request for the same output waits for the first and reuses it (REN-01)
-  private inflight = new Map<string, Promise<{ path: string; cached: boolean; hash: string }>>();
-
-  async ensure(path: string, build: (temporary: string) => Promise<void>, signal?: AbortSignal): Promise<{ path: string; cached: boolean; hash: string }> {
-    for (;;) {
-      signal?.throwIfAborted();
-      const running = this.inflight.get(path);
-      if (!running) break;
-      try {
-        const done = await running;
-        return { ...done, cached: true };
-      } catch (e) {
-        // the other request failed or was cancelled. If this one was not cancelled it takes over; a real failure of the build is not hidden.
-        const code = (e as { code?: string; name?: string }).code ?? (e as Error).name;
-        if (code !== 'CANCELLED' && code !== 'AbortError') throw e;
-      }
+  async ensure(path:string,build:(temporary:string,sharedSignal?:AbortSignal)=>Promise<void>,signal?:AbortSignal):Promise<Result>{
+    signal?.throwIfAborted();path=resolve(path);
+    let flight=flights.get(path);
+    if(flight?.controller.signal.aborted){await observe(flight.promise.catch(()=>undefined),signal);return this.ensure(path,build,signal);}
+    const follower = !!flight;
+    if(!flight){
+      const next:Flight={controller:new AbortController(),consumers:0,ownerSignal:signal,promise:null as never};
+      next.promise=Promise.resolve().then(()=>this.publish(path,build,next.controller.signal)).finally(()=>{if(flights.get(path)===next)flights.delete(path);});
+      flights.set(path,next);flight=next;
     }
-    const mine = this.build(path, build, signal);
-    this.inflight.set(path, mine);
-    try { return await mine; } finally { if (this.inflight.get(path) === mine) this.inflight.delete(path); }
+    const joined=flight;joined.consumers++;
+    try {
+      const result = await observe(joined.promise,signal,()=>{joined.consumers--;if(joined.consumers===0)joined.controller.abort(new Error('All render-cache consumers cancelled'));});
+      return follower && !joined.ownerSignal?.aborted ? { ...result, cached: true } : result;
+    } catch (error) {
+      // Older callers can close over their own signal instead of using the shared one. If the
+      // owner's cancellation stopped that build, wait for its cleanup then let a live caller rebuild.
+      const cancelled = error === joined.ownerSignal?.reason || (error as Error)?.name === 'AbortError' || (error as {code?:string})?.code === 'CANCELLED';
+      if (follower && !signal?.aborted && joined.ownerSignal?.aborted && cancelled) return this.ensure(path,build,signal);
+      throw error;
+    }
   }
 
-  private async build(path: string, build: (temporary: string) => Promise<void>, signal?: AbortSignal) {
+  private async publish(path:string,build:(temporary:string,sharedSignal?:AbortSignal)=>Promise<void>,signal:AbortSignal):Promise<Result>{
+    const release=leaseCache([path,path+'.verified.json']);
+    try{await waitForCacheCleanup();return await this.publishUnlocked(path,build,signal);}finally{release();}
+  }
+  private async publishUnlocked(path:string,build:(temporary:string,sharedSignal?:AbortSignal)=>Promise<void>,signal:AbortSignal):Promise<Result>{
     signal?.throwIfAborted();
     const manifest = path + '.verified.json';
     try {
@@ -63,8 +75,9 @@ export class RenderCache {
     const token = randomUUID();
     const output = `${path}.${token}.tmp${extname(path)}`;
     const metadata = `${manifest}.${token}.tmp.json`;
+    const release=leaseCache([path,manifest,output,metadata]);
     try {
-      await build(output);
+      await build(output,signal);
       const fingerprint = await this.fingerprint(output);
       await writeFile(metadata, JSON.stringify(fingerprint), { flag: 'wx' });
       signal?.throwIfAborted();
@@ -73,7 +86,7 @@ export class RenderCache {
       return { path, cached: false, hash: fingerprint.hash };
     } finally {
       await Promise.all([rm(output, { force: true }), rm(metadata, { force: true })]);
-      this.digests.delete(output);
+      this.digests.delete(output);release();
     }
   }
 }
