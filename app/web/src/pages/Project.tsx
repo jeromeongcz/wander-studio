@@ -4,7 +4,7 @@ import { useAsync, useInterval } from '../hooks';
 import { ProgressFooter, useTask } from '../progress';
 import { Btn, Card, CardIcon, ErrorBox, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
 import type { Artifact, Project, State } from '../types';
-import { LEGACY_PARTS, STEPS, aggregate, analyze, stepOfPart } from '../pipeline';
+import { LEGACY_PARTS, STEPS, aggregate, analyze, stagesOf, stepOfPart } from '../pipeline';
 import { langName } from '../types';
 import type { StepInfo } from '../pipeline';
 import { Stepper } from '../Stepper';
@@ -15,6 +15,7 @@ import { CharacterSheetsCard } from '../stages/CharacterSheets';
 import { VersionRetentionCard } from '../stages/VersionRetention';
 import { WorkQueueCard } from '../stages/WorkQueue';
 import { ResearchStage } from '../stages/Research';
+import { CreativeStudio } from '../stages/CreativeStudio';
 import { ScriptStage } from '../stages/Script';
 import { LocalizeStage } from '../stages/Localize';
 import { StoryboardStage } from '../stages/Storyboard';
@@ -39,7 +40,7 @@ const PARTS = STEPS.flatMap((s) => s.parts.map((p) => ({ ...p, step: s })));
 /** The same stepper as Video Production, showing how far this video is. */
 const stepItems = (infos: StepInfo[], projectId: string) =>
   infos.map((i, idx) => {
-    const first = i.step.parts.find((p) => !i.artifacts.length || aggregate(i.artifacts.filter((a) => p.kinds.includes(a.kind))) !== 'approved') ?? i.step.parts[0];
+    const first = i.step.id === 'creative' ? i.step.parts[0] : stagesOf(i.step).find((p) => !i.artifacts.length || aggregate(i.artifacts.filter((a) => p.kinds.includes(a.kind))) !== 'approved') ?? i.step.parts[0];
     return {
       key: i.step.id,
       label: i.step.label,
@@ -54,7 +55,7 @@ const stepItems = (infos: StepInfo[], projectId: string) =>
   });
 
 /** Shows the running work for this video in the floating footer: the script being written, or a background job. Otherwise the step's own footer. */
-const JOB_LABEL: Record<string, string> = { sketch_scenes: 'Drawing storyboard pictures', synthesize_narration: 'Generating narration', align_captions: 'Aligning captions', render_composition: 'Rendering the video', batch_render: 'Rendering videos' };
+const JOB_LABEL: Record<string, string> = { creative_plan: 'Generating the creative plan', sketch_scenes: 'Drawing storyboard pictures', synthesize_narration: 'Generating narration', align_captions: 'Aligning captions', render_composition: 'Rendering the video', batch_render: 'Rendering videos' };
 
 function LiveFooter({ projectId, artifactIds, reload, children }: { projectId: string; artifactIds: string[]; reload: () => void; children: React.ReactNode }) {
   const task = useTask(...artifactIds);
@@ -74,12 +75,13 @@ function LiveFooter({ projectId, artifactIds, reload, children }: { projectId: s
 /** The part of a step that comes next once the one on screen is approved (for example Languages after the base script). */
 function nextPartOf(info: StepInfo, partId: string) {
   const approved = (p: StepInfo['step']['parts'][number]) => aggregate(info.artifacts.filter((a) => p.kinds.includes(a.kind))) === 'approved';
-  const here = info.step.parts.find((p) => p.id === partId);
+  const here = stagesOf(info.step).find((p) => p.id === partId);
   if (!here || !approved(here)) return undefined;
-  const part = info.step.parts.find((p) => !approved(p));
+  const part = stagesOf(info.step).find((p) => !approved(p));
   return part && { part, from: here };
 }
 const PART_HINT: Record<string, (languages: string) => string> = {
+  creative: () => 'review the plan and approve it',
   script: () => 'write and approve the base script',
   localize: (l) => `create and approve the ${l} version`,
   storyboard: () => 'approve the storyboard',
@@ -229,7 +231,7 @@ export function ProjectPage({ id, stage }: { id: string; stage: string }) {
             {info.step.parts.length > 1 && !info.locked && (
               <div className="tabs" role="tablist">
                 {info.step.parts.map((x) => {
-                  const st = aggregate(info.artifacts.filter((a) => x.kinds.includes(a.kind)));
+                  const st = x.kinds.length ? aggregate(info.artifacts.filter((a) => x.kinds.includes(a.kind))) : info.agg;
                   return <button key={x.id} role="tab" aria-selected={x.id === part.id} className={x.id === part.id ? 'on' : ''} onClick={() => { location.hash = `#/p/${id}/${x.id}`; }}>{x.label}{st === 'approved' && <> <Icon name="check" small /></>}{nextPartOf(info, part.id)?.part.id === x.id && <span className="tab-next">Next</span>}</button>;
                 })}
               </div>
@@ -248,6 +250,7 @@ export function ProjectPage({ id, stage }: { id: string; stage: string }) {
                 <CardIcon.Provider value={look.icon}>
                 <div className={`stack step-content v-${look.id}`}>
                 {part.id === 'research' && <ResearchStage />}
+                {part.id === 'creative' && <CreativeStudio />}
                 {part.id === 'script' && <ScriptStage />}
                 {part.id === 'localize' && <LocalizeStage />}
                 {part.id === 'storyboard' && <StoryboardStage />}

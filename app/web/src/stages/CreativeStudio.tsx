@@ -1,0 +1,242 @@
+import { useState } from 'react';
+import { api } from '../api';
+import { useAsync, useInterval } from '../hooks';
+import { useProject } from '../pages/Project';
+import { Btn, Card, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
+
+type Stage = 'script' | 'storyboard' | 'direction';
+const LABEL: Record<Stage, string> = { script: 'Script', storyboard: 'Storyboard', direction: 'Animation Direction' };
+const LENGTHS = [15, 30, 45, 60, 90, 180];
+const recommended = (seconds: number) => Math.max(4, Math.round(seconds / 4));
+
+interface Review {
+  script: { id: string; state: string; has_content: boolean };
+  storyboard: { id: string; state: string; has_content: boolean };
+  direction: { id: string; state: string; has_content: boolean };
+  languages: { id: string; state: string; has_content: boolean; lang: string }[];
+  scenes: { scene_id: string; n: number; title: string; script: { section_id: string; kind: string; text: string } | null; storyboard: { visual_description: string; camera: string | null; seconds: number | null; transition: string | null }; direction: { has_plan: boolean; mode?: string; camera?: string | null; beats?: number; interactions?: number }; stale: boolean }[];
+  uncovered_sections: string[];
+  stale_scenes: string[];
+  unplanned_scenes: string[];
+}
+interface Impact { stages: { stage: Stage; label: string; state: string; has_content: boolean; approved: boolean; scoped_to_scenes: number | null }[]; replaces: Stage[]; needs_reopen: Stage[]; downstream: { id: string; label: string; state: string; would_revoke: boolean }[]; note: string }
+interface Job { id: string; state: string; progress: number; message: string; created_at: string; params: { ais?: Record<string, { provider: string; model: string | null; reasoning?: string | null }>; stages?: Stage[] }; checkpoints?: { stage: string; state: string; error: { message: string } | null }[]; error: { message: string; recovery?: string } | null }
+interface Request { stages: Stage[]; sceneIds?: string[]; title: string }
+
+const href = (id: string, part: string) => `#/p/${id}/${part}`;
+
+/**
+ * Creative Studio: one connected plan. Script, Storyboard and Animation Direction keep their own editors (the tabs beside this one);
+ * this page runs them together, shows all three for each scene, previews what a change would replace, and offers one explicit approval.
+ * It only plans: no artwork, rigging or animation is made here, and nothing is approved unless you click Approve.
+ */
+export function CreativeStudio() {
+  const { project, find, reload } = useProject();
+  const { push } = useToast();
+  const review = useAsync(() => api.get<Review>(`/projects/${project.id}/creative/scenes`), [project.id, project.artifacts.map((a) => a.current_version_id + a.state).join()]);
+  const jobs = useAsync(() => api.get<Job[]>(`/jobs?project_id=${project.id}&kind=creative_plan`), [project.id]);
+  const assign = useAsync(() => api.get<{ stages: { stage: string; model: string | null; reasoning: string | null }[] }>('/ai/assignments'), []);
+  const baseDoc = useAsync(() => api.get<any>(`/artifacts/${find('script_base')!.id}`), [find('script_base')!.id, find('script_base')!.current_version_id]);
+  const job = (jobs.data ?? []).filter((j: any) => j.kind === 'creative_plan')[0];
+  const live = !!job && (job.state === 'queued' || job.state === 'running');
+  useInterval(() => { jobs.reload(); if (live) review.reload(); }, live ? 1500 : 6000);
+
+  const research = find('research');
+  const researchOk = research?.state === 'approved';
+  const existing = baseDoc.data?.content;
+  const [seconds, setSeconds] = useState<number>(existing?.target_seconds ?? 45);
+  const [picked, setPicked] = useState<number | null>(null);
+  const scenesWanted = picked ?? (existing?.sections?.length || recommended(seconds));
+  const [notes, setNotes] = useState('');
+  const [mode, setMode] = useState<'all' | 'steps' | 'manual'>('all');
+  const [req, setReq] = useState<Request | null>(null);
+  const [impact, setImpact] = useState<Impact | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [approval, setApproval] = useState<{ approved: string[]; skipped: { label: string }[]; stopped: { label: string; errors: string[] } | null } | null>(null);
+
+  const ask = async (r: Request) => {
+    setImpact(null); setReq(r);
+    try {
+      const q = new URLSearchParams({ stages: r.stages.join(','), ...(r.sceneIds ? { sceneIds: r.sceneIds.join(',') } : {}) });
+      setImpact(await api.get<Impact>(`/projects/${project.id}/creative/impact?${q}`));
+    } catch (e) { push('error', e instanceof Error ? e.message : 'Could not check what this would change'); setReq(null); }
+  };
+  const go = async () => {
+    if (!req || !impact) return;
+    setBusy(true);
+    try {
+      await api.post(`/projects/${project.id}/creative/generate`, { stages: req.stages, ...(req.sceneIds ? { sceneIds: req.sceneIds } : {}), ...(req.stages.includes('script') ? { seconds, scenes: scenesWanted, notes: notes || undefined } : {}), replace: impact.replaces.length > 0, reopen: impact.needs_reopen.length > 0 });
+      push('ok', 'Started. Nothing is approved; you review the result.');
+      setReq(null); jobs.reload();
+    } catch (e) { push('error', e instanceof Error ? e.message : 'Could not start'); } finally { setBusy(false); }
+  };
+  const act = async (verb: 'cancel' | 'retry') => {
+    try { await api.post(`/jobs/${job!.id}/${verb}`); jobs.reload(); } catch (e) { push('error', e instanceof Error ? e.message : `Could not ${verb}`); }
+  };
+  const approveAll = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post<NonNullable<typeof approval>>(`/projects/${project.id}/creative/approve`, { confirm: true });
+      setApproval(r); setApproving(false); reload(); review.reload();
+      push(r.stopped ? 'warn' : 'ok', r.stopped ? `Approved ${r.approved.length}; stopped at ${r.stopped.label}` : 'Creative plan approved');
+    } catch (e) { push('error', e instanceof Error ? e.message : 'Could not approve'); } finally { setBusy(false); }
+  };
+
+  const ai = (stage: string) => { const a = assign.data?.stages.find((x) => x.stage === stage); return a ? `${a.model ?? 'provider default'}, ${a.reasoning ?? 'default'} effort` : '…'; };
+  const r = review.data;
+  const parts: { stage: Stage; part: string; a?: { id: string; state: string; has_content: boolean } }[] = [{ stage: 'script', part: 'script', a: r?.script }, { stage: 'storyboard', part: 'storyboard', a: r?.storyboard }, { stage: 'direction', part: 'direction', a: r?.direction }];
+  const plan = r && r.script.has_content && r.storyboard.has_content;
+  const everyoneApproved = r && [r.script, r.storyboard, r.direction, ...r.languages].every((a) => a.state === 'approved');
+  const elapsed = job ? Math.max(0, Math.round((Date.now() - new Date(job.created_at).getTime()) / 1000)) : 0;
+
+  return (
+    <>
+      <Card title="Creative plan">
+        <p className="muted small" style={{ marginTop: 0 }}>
+          Script, storyboard and animation direction are planned together on the same scenes. This only plans: pictures, rigging and animation are made in Visuals &amp; Animation. Generated work is never approved for you.
+        </p>
+        {!researchOk && <div className="notice warn">Approve the topic in Research Studio first: the script is written from it.</div>}
+        <div className="row gap wrap" role="radiogroup" aria-label="How to generate">
+          {([['all', 'Generate all'], ['steps', 'Step by step'], ['manual', 'Manual']] as const).map(([id, label]) => (
+            <label key={id} className="ai-profile"><input type="radio" name="creative-mode" checked={mode === id} onChange={() => setMode(id)} /> {label}</label>
+          ))}
+        </div>
+
+        {mode !== 'manual' && (
+          <div className="form" style={{ marginTop: 12 }}>
+            <div className="row gap wrap">
+              <label className="stack" style={{ minWidth: 140 }}><span className="small muted">Length</span>
+                <select aria-label="Length" value={seconds} onChange={(e) => { setSeconds(Number(e.target.value)); setPicked(null); }}>{LENGTHS.map((l) => <option key={l} value={l}>{l < 60 ? `${l} sec` : `${l / 60} min`}</option>)}</select>
+              </label>
+              <label className="stack" style={{ minWidth: 120 }}><span className="small muted">Scenes</span>
+                <input aria-label="Scenes" inputMode="numeric" value={scenesWanted} onChange={(e) => setPicked(Number(e.target.value) || null)} />
+              </label>
+              <label className="stack grow" style={{ minWidth: 220 }}><span className="small muted">Notes for the writer (optional)</span>
+                <input aria-label="Notes" maxLength={600} value={notes} placeholder="Tone, audience, things to include" onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+          </div>
+        )}
+        {mode !== 'manual' && (<p className="muted small" style={{ margin: '8px 0 0' }}>
+              Uses the AI settings you already chose: Script {ai('script')}; Animation Direction {ai('direction')}. <a href="#/settings">Change in Settings</a>. More script options (format, cinematic direction) are in the <a href={href(project.id, 'script')}>Script</a> tab.
+            </p>
+)}
+
+        {mode === 'all' && (
+          <div className="row gap" style={{ marginTop: 12 }}>
+            <Btn kind="primary" disabled={!researchOk || live} onClick={() => ask({ stages: ['script', 'storyboard', 'direction'], title: 'Generate Creative Plan' })}>Generate Creative Plan <Icon name="arrow" small /></Btn>
+            <span className="muted small">Script, then storyboard, then animation direction. Each finished step is saved, so a retry carries on from where it stopped.</span>
+          </div>
+        )}
+        {mode === 'steps' && (
+          <div className="row gap wrap" style={{ marginTop: 12 }}>
+            {parts.map(({ stage, a }) => (
+              <Btn key={stage} disabled={live || (stage === 'script' ? !researchOk : stage === 'storyboard' ? !r?.script.has_content : !r?.storyboard.has_content)} onClick={() => ask({ stages: [stage], title: `Generate ${LABEL[stage]}` })}>
+                {a?.has_content ? 'Regenerate' : 'Generate'} {LABEL[stage]}
+              </Btn>
+            ))}
+          </div>
+        )}
+        {mode === 'manual' && (
+          <p className="small" style={{ margin: '12px 0 0' }}>
+            Write and edit by hand in <a href={href(project.id, 'script')}>Script</a>, <a href={href(project.id, 'storyboard')}>Storyboard</a> and <a href={href(project.id, 'direction')}>Animation Direction</a>. They share these scenes, and editing makes no AI request.
+          </p>
+        )}
+      </Card>
+
+      {job && (
+        <Card title={live ? 'Generating…' : job.state === 'failed' ? 'The last run stopped' : job.state === 'cancelled' ? 'The last run was cancelled' : 'Last run'}>
+          <div className="stack">
+            <div className="row gap wrap" style={{ alignItems: 'center' }}>
+              <progress aria-label="Overall progress" value={job.state === 'succeeded' ? 1 : job.progress} max={1} style={{ flex: '1 1 200px' }} />
+              <span className="small muted">{Math.round((job.state === 'succeeded' ? 1 : job.progress) * 100)}% · {elapsed}s</span>
+            </div>
+            <p className="small" style={{ margin: 0 }}>{job.message}</p>
+            <p className="muted small" style={{ margin: 0 }}>
+              {Object.entries(job.params.ais ?? {}).map(([s, a]) => `${LABEL[s as Stage] ?? s}: ${a.provider}${a.model ? ` · ${a.model}` : ''}${a.reasoning ? ` · ${a.reasoning} effort` : ''}`).join('   ')}
+            </p>
+            <div className="row gap wrap">
+              {(job.checkpoints ?? []).map((c) => <Pill key={c.stage} tone={c.state === 'complete' ? 'good' : c.state === 'failed' ? 'bad' : 'info'}>{c.stage.replace('creative:', '').replace(/^direction:.*/, 'direction batch')}: {c.state}</Pill>)}
+            </div>
+            {job.error && <div className="notice bad" role="alert">{job.error.message}{job.error.recovery ? ` ${job.error.recovery}` : ''}</div>}
+            <div className="row gap">
+              {live && <Btn small kind="danger" onClick={() => act('cancel')}>Cancel</Btn>}
+              {(job.state === 'failed' || job.state === 'cancelled') && <Btn small kind="primary" onClick={() => act('retry')}>Retry from the last finished step</Btn>}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {r ? (
+        <Card title={`Scenes (${r.scenes.length})`}>
+          {!r.scenes.length ? <p className="muted" style={{ margin: 0 }}>No scenes yet. Generate the plan, or write the script and storyboard by hand.</p> : (
+            <>
+              {r.uncovered_sections.length > 0 && <div className="notice warn">{r.uncovered_sections.length} script section(s) have no scene. Regenerate the storyboard to add them (matching scenes are kept).</div>}
+              {r.stale_scenes.length > 0 && <div className="notice warn">{r.stale_scenes.length} scene(s) point at script sections that no longer exist. Regenerate the storyboard to update them.</div>}
+              <div className="stack">
+                {r.scenes.map((s) => (
+                  <article key={s.scene_id} className="card" style={{ padding: 12 }} aria-label={`Scene ${s.n}`}>
+                    <div className="row gap wrap" style={{ alignItems: 'center' }}>
+                      <span className="scene-n">{s.n}</span><strong className="grow">{s.title}</strong>
+                      {s.stale && <Pill tone="warn">script changed</Pill>}
+                      {!s.direction.has_plan && <Pill tone="warn">no motion plan</Pill>}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12, marginTop: 8 }}>
+                      <div><div className="small muted">Script{s.script ? ` · ${s.script.kind}` : ''}</div><p style={{ margin: '2px 0' }}>{s.script ? `“${s.script.text}”` : 'No matching script section.'}</p></div>
+                      <div><div className="small muted">Storyboard</div><p style={{ margin: '2px 0' }}>{s.storyboard.visual_description}</p><p className="small muted" style={{ margin: 0 }}>{[s.storyboard.camera, s.storyboard.seconds ? `${s.storyboard.seconds}s` : null, s.storyboard.transition].filter(Boolean).join(' · ')}</p></div>
+                      <div><div className="small muted">Animation direction</div>{s.direction.has_plan ? <p style={{ margin: '2px 0' }}>{s.direction.mode}{s.direction.camera ? ` · camera ${s.direction.camera}` : ''}<span className="small muted"> · {s.direction.beats} beat(s), {s.direction.interactions} interaction(s)</span></p> : <p className="muted" style={{ margin: '2px 0' }}>Not planned yet.</p>}</div>
+                    </div>
+                    <div className="row gap wrap" style={{ marginTop: 8 }}>
+                      <Btn small kind="ghost" disabled={live || !researchOk} onClick={() => ask({ stages: ['storyboard'], sceneIds: [s.scene_id], title: `Redraft scene ${s.n} in the storyboard` })}>Redraft scene</Btn>
+                      <Btn small kind="ghost" disabled={live || !researchOk} onClick={() => ask({ stages: ['direction'], sceneIds: [s.scene_id], title: `Re-plan the motion for scene ${s.n}` })}>{s.direction.has_plan ? 'Re-plan motion' : 'Plan motion'}</Btn>
+                      <a className="btn btn-ghost btn-sm" href={href(project.id, 'storyboard')}>Edit by hand</a>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </>
+          )}
+        </Card>
+      ) : <Loading what="Loading scenes" />}
+
+      <Card title="Review and approve">
+        <div className="row gap wrap" style={{ marginBottom: 8 }}>
+          {parts.map(({ stage, part, a }) => <a key={stage} className="row gap" href={href(project.id, part)} style={{ alignItems: 'center' }}>{LABEL[stage]} {a ? <StateBadge state={a.state as never} /> : null}</a>)}
+          {r?.languages.map((l) => <a key={l.id} className="row gap" href={href(project.id, 'localize')} style={{ alignItems: 'center' }}>{l.lang} script <StateBadge state={l.state as never} /></a>)}
+        </div>
+        <p className="muted small" style={{ marginTop: 0 }}>Each part can still be approved on its own in its tab. This approves every part that is ready, in order, and stops at the first one that is not. Only you can approve.</p>
+        <div className="row gap">
+          <Btn kind="primary" disabled={!plan || live || !!everyoneApproved} onClick={() => setApproving(true)}>{everyoneApproved ? 'Creative plan approved' : 'Approve Creative Plan'}</Btn>
+        </div>
+        {approval?.stopped && <div className="notice warn" role="status" style={{ marginTop: 8 }}><strong>Stopped at {approval.stopped.label}.</strong> {approval.approved.length ? `Approved first: ${approval.approved.join(', ')}. ` : ''}{approval.stopped.errors.join(' ')}</div>}
+      </Card>
+
+      {req && (
+        <Modal title={req.title} onClose={() => setReq(null)}>
+          {!impact ? <Loading what="Checking what this would change" /> : (
+            <div className="stack">
+              {impact.replaces.length > 0 ? <div className="notice warn">This replaces what {impact.replaces.map((x) => LABEL[x]).join(' and ')} {impact.replaces.length === 1 ? 'has' : 'have'} now{req.sceneIds ? ` for ${req.sceneIds.length} scene(s)` : ''}. The earlier version stays in history.</div> : <div className="notice">Nothing exists yet, so nothing is replaced.</div>}
+              {impact.needs_reopen.length > 0 && <div className="notice bad"><strong>{impact.needs_reopen.map((x) => LABEL[x]).join(' and ')} {impact.needs_reopen.length === 1 ? 'is' : 'are'} approved.</strong> Continuing reopens {impact.needs_reopen.length === 1 ? 'it' : 'them'}; you will need to approve again.</div>}
+              {impact.downstream.filter((d) => d.state !== 'not_started').length > 0 && (
+                <div><div className="small muted">Sent back for revision because they depend on this:</div>
+                  <ul className="small" style={{ margin: '4px 0', paddingLeft: 18 }}>{impact.downstream.filter((d) => d.state !== 'not_started').slice(0, 8).map((d) => <li key={d.id}>{d.label}{d.would_revoke ? ' (loses its approval)' : ''}</li>)}{impact.downstream.filter((d) => d.state !== 'not_started').length > 8 && <li>and {impact.downstream.filter((d) => d.state !== 'not_started').length - 8} more</li>}</ul></div>
+              )}
+              <p className="muted small" style={{ margin: 0 }}>{impact.note} Uses the saved AI settings; it will not switch provider or model. The storyboard step makes no AI request.</p>
+              <div className="row gap"><span className="grow" /><Btn onClick={() => setReq(null)}>Cancel</Btn><Btn kind="primary" disabled={busy} onClick={go}>{impact.replaces.length ? 'Replace and generate' : 'Generate'}</Btn></div>
+            </div>
+          )}
+        </Modal>
+      )}
+      {approving && (
+        <Modal title="Approve the creative plan?" onClose={() => setApproving(false)}>
+          <div className="stack">
+            <p style={{ margin: 0 }}>This approves, in order, every part that is ready: the script, each language version, the storyboard and the animation direction. Each one still has to pass its own checks, and the first that does not stops the rest.</p>
+            <p className="muted small" style={{ margin: 0 }}>Approving unlocks Visuals &amp; Animation. You can reopen any part later; whatever depends on it is then marked for revision.</p>
+            <div className="row gap"><span className="grow" /><Btn onClick={() => setApproving(false)}>Not yet</Btn><Btn kind="primary" disabled={busy} onClick={approveAll}>Approve</Btn></div>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}

@@ -18,6 +18,7 @@ export function registerOperationsRoutes(app: FastifyInstance, { studio, engine 
   app.post('/jobs', async (req, reply) => {
     const b = body(req);
     if (typeof b.project_id !== 'string' || typeof b.kind !== 'string') throw new EngineError('VALIDATION', 'project_id and kind are required');
+    if (b.kind === 'creative_plan') throw new EngineError('VALIDATION', 'Use Generate Creative Plan in Creative Studio.');
     if (b.kind === 'animated_svg_generate' || b.kind === 'animated_svg_render') throw new EngineError('VALIDATION','Use the scene animation action.');
     return reply.status(202).send(studio.jobs.enqueue(b.kind, { projectId: b.project_id, artifactId: b.artifact_id, params: b.params }));
   });

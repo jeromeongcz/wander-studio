@@ -140,7 +140,8 @@ export class CreativePlan {
           if (prm.sceneIds && p.sb.current_version_id) detail = { redrafted: this.s.redraftStoryboardScenes(p.sb.id, prm.sceneIds, { draft: true }).redrafted };
           else {
             const out = this.s.reconcileStoryboard(p.sb.id, undefined, { draft: true }) as { kept?: number; dropped?: number; added?: number };
-            detail = { kept: out.kept ?? 0, dropped: out.dropped ?? 0, added: out.added ?? 0 };
+            const total = (this.s.engine.getContent(p.sb.id) as StoryboardContent).scenes.length;
+            detail = { kept: out.kept ?? 0, dropped: out.dropped ?? 0, added: out.added ?? total };
           }
           const sb = this.s.engine.getContent(p.sb.id) as StoryboardContent;
           return { scenes: sb.scenes.length, ...detail };
@@ -155,7 +156,7 @@ export class CreativePlan {
         // replacing: every scene in scope; otherwise only scenes with no plan yet
         const ids = prm.sceneIds ?? (prm.replace ? all : all.filter((id) => !planned.has(id)));
         if (!ids.length) { done.push({ stage, summary: { drafted: 0, note: 'Every scene already has a plan' } }); continue; }
-        const r = await this.s.directionWriter.run({ ...ctx, params: { directionId: p.dir.id, sceneIds: ids, overwrite: prm.replace === true || !!prm.sceneIds, fresh: prm.replace === true || !!prm.sceneIds, reopen: prm.reopen === true, ai: prm.ais.direction } } as JobCtx);
+        const r = await this.s.directionWriter.run({ ...ctx, progress: (f: number, msg?: string) => at(f, msg ?? ''), params: { directionId: p.dir.id, sceneIds: ids, overwrite: prm.replace === true || !!prm.sceneIds, fresh: prm.replace === true || !!prm.sceneIds, reopen: prm.reopen === true, ai: prm.ais.direction } } as JobCtx);
         done.push({ stage, summary: r as Record<string, unknown> });
       }
       at(1, 'Finished.');

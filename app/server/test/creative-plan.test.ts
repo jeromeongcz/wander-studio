@@ -10,7 +10,7 @@ import type { TextLLMProvider } from '../src/providers/llm/types.ts';
 
 const sections = (n: number) => ({ title: 'Story', visual_style: 'dark_folklore', characters: [], sections: Array.from({ length: n }, (_, i) => ({ kind: i === 0 ? 'hook' : i === n - 1 ? 'cta' : 'main', text: `Scene ${i} of the old lantern story.`, visual: { setting: `place ${i}`, action: 'a lantern sways' } })) });
 
-function rig(opts: { scenes?: number; failDirectionOnce?: boolean } = {}) {
+function rig(opts: { scenes?: number; failDirectionOnce?: boolean; gate?: Promise<void> } = {}) {
   const calls = { script: 0, direction: 0, failed: false };
   const mk = (id: string): TextLLMProvider => ({ id, name: id, kind: 'text', terms: {}, async healthCheck() { return { ok: true, detail: 'ok', checkedAt: '' }; },
     async generateText(a: { prompt: string }) {
@@ -20,6 +20,7 @@ function rig(opts: { scenes?: number; failDirectionOnce?: boolean } = {}) {
         return JSON.stringify({ scenes: [...a.prompt.matchAll(/scene_id "(\w+)"/g)].map((m) => ({ scene_id: m[1], mode: 'animated', environment: 'a forest at night', beats: [{ at: 0, action: 'the lantern sways' }], camera: { movement: 'static' } })) });
       }
       calls.script++;
+      if (opts.gate) await opts.gate;
       return JSON.stringify(sections(opts.scenes ?? 4));
     } } as unknown as TextLLMProvider);
   const registry = new LLMProviderRegistry(); registry.register(mk('fake')); registry.register(mk('other')); registry.setActive('fake');
@@ -130,4 +131,68 @@ test('Approve Creative Plan approves in dependency order and stops at the first 
   assert.equal(second.stopped, null);
   assert.deepEqual(second.approved, ['Script (en)', 'Storyboard', 'Animation direction']);
   assert.deepEqual(states(), ['approved', 'approved', 'approved', 'approved']);
+});
+
+test('edits invalidate only what depends on them: a storyboard camera edit leaves the script approved, a script edit sends the plan back, a provider change alone changes nothing', async () => {
+  const t = rig();
+  await t.run({ seconds: 20, scenes: 4 });
+  await t.studio.creative.approve(t.p);
+  t.studio.seedFromBase(t.art('script_lang').id);
+  const done = await t.studio.creative.approve(t.p);
+  assert.equal(done.stopped, null);
+  const states = () => Object.fromEntries(['script_base', 'script_lang', 'storyboard', 'animation_direction'].map((k) => [k, t.art(k).state]));
+  const all = { script_base: 'approved', script_lang: 'approved', storyboard: 'approved', animation_direction: 'approved' };
+  assert.deepEqual(states(), all);
+  t.registry.setActive('other');
+  assert.deepEqual(states(), all, 'a provider change alone invalidates nothing');
+  t.registry.setActive('fake');
+  // camera-only edit in the storyboard (reopened by the person): the script and its language stay approved
+  const sb = t.engine.getContent(t.art('storyboard').id) as any;
+  sb.scenes[1].camera = { movement: 'zoom' };
+  t.studio.save(t.art('storyboard').id, sb, { actor: 'user', reopen: true });
+  assert.equal(t.art('script_base').state, 'approved');
+  assert.equal(t.art('script_lang').state, 'approved');
+  assert.equal(t.art('storyboard').state, 'in_progress');
+  assert.equal(t.art('animation_direction').state, 'needs_revision', 'the plan that depends on the storyboard is marked, not regenerated');
+  assert.equal(t.calls.script + t.calls.direction, 2, 'no AI request for a manual edit');
+  // a script edit sends the storyboard and direction back for revision
+  const script = t.engine.getContent(t.art('script_base').id) as any;
+  script.sections[0].text = 'A different opening line for the lantern story.';
+  t.studio.save(t.art('script_base').id, script, { actor: 'user', reopen: true });
+  assert.equal(t.art('script_base').state, 'in_progress');
+  assert.notEqual(t.art('storyboard').state, 'approved');
+  assert.equal(t.art('script_lang').state, 'needs_revision');
+});
+
+test('a second plan for the same project is refused while one is running, and cancelling stops before the next step', async () => {
+  let open!: () => void;
+  const t = rig({ gate: new Promise<void>((r) => { open = r; }) });
+  const first = t.studio.creative.start(t.p, { seconds: 45, scenes: 4 });
+  assert.throws(() => t.studio.creative.start(t.p, { seconds: 45, scenes: 4 }), (e: any) => e.code === 'BUSY', 'no duplicate job for the same project');
+  while (t.calls.script === 0) await new Promise((r) => setTimeout(r, 5)); // the script request is in flight
+  t.studio.jobs.cancel(first.job.id);
+  open();
+  await t.studio.jobs.idle();
+  const job = t.studio.jobs.get(first.job.id);
+  assert.equal(job.state, 'cancelled');
+  assert.ok(t.engine.getContent(t.art('script_base').id), 'the script that had already been written is kept as a draft');
+  assert.equal(t.calls.direction, 0, 'nothing further was asked after cancelling');
+  assert.notEqual(t.art('script_base').state, 'approved');
+});
+
+test('changing one scene\'s timing keeps every other scene, the script and the other motion plans as they were', async () => {
+  const t = rig();
+  await t.run({ seconds: 20, scenes: 4 });
+  const sb = t.engine.getContent(t.art('storyboard').id) as any;
+  const script = JSON.stringify(t.engine.getContent(t.art('script_base').id));
+  const dir = JSON.stringify(t.engine.getContent(t.art('animation_direction').id));
+  const before = JSON.parse(JSON.stringify(sb.scenes));
+  sb.scenes[0].target_duration = 9;
+  t.studio.save(t.art('storyboard').id, sb, { actor: 'user' });
+  const after = (t.engine.getContent(t.art('storyboard').id) as any).scenes;
+  assert.equal(after[0].target_duration, 9);
+  for (let i = 1; i < after.length; i++) assert.deepEqual(after[i], before[i]);
+  assert.equal(JSON.stringify(t.engine.getContent(t.art('script_base').id)), script);
+  assert.equal(JSON.stringify(t.engine.getContent(t.art('animation_direction').id)), dir, 'the motion plans were not regenerated');
+  assert.equal(t.calls.script + t.calls.direction, 2);
 });

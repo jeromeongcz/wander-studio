@@ -7,7 +7,7 @@ How the code is laid out and where each project rule is enforced. For design int
 |---|---|
 | `app/shared` | Ids (ULIDs) and the artifact state machine (`states.ts`): the allowed transitions and which target states only a user may set. Imported by server and web. |
 | `app/server` | Node 22, TypeScript run directly (erasable syntax only, `.ts` import suffixes), Fastify, `node:sqlite`. |
-| `app/web` | React + Vite UI. Talks to the server only through `/api`. |
+| `app/web` | React + Vite UI. Talks to the server only through `/api`. Six steps: Research Studio, Creative Studio (Plan, Script, Languages, Storyboard, Animation Direction), Visuals & Animation, Voice & captions, Compose & render, Publish (`src/pipeline.ts`). |
 | `scripts/` | `seed-demo.mjs`, `preflight.mjs`, `web-build.mjs`, smoke runners. |
 
 ## Server layers (outside in)
@@ -16,6 +16,8 @@ How the code is laid out and where each project rule is enforced. For design int
 3. **`services.ts` (`Studio`)** is the service layer: kind-specific validation on top of the engine, plus the sub-services it owns (`assets`, `audio`, `render`, `archive`, `publish`, `cache`, `templates`, `research`, `writer`, `sketches`, `directionWriter`, `characters`, `animation`, `lifecycle`, `locales`, `lexicon`, `jobs`). Job kinds are mapped to work in `job-handlers.ts`.
 4. **`engine.ts` (`Engine`)** is the generic artifact core: create, save, submit, approve, reject, invalidate, history. It knows nothing about video. `pipeline.ts` holds the dependency edges between artifact kinds.
 5. **`db.ts`** holds the migrations, an append-only list (never edit an old one).
+
+Creative Studio (`research/creative-plan.ts`, `routes/creative.ts`) coordinates the existing script writer, storyboard drafting and direction writer as one `creative_plan` job with per-stage checkpoints, a unified scene review, an impact preview and "Approve Creative Plan". It adds no artifact kinds or tables and never approves AI output.
 
 Other server areas: `animation/` (the deterministic motion engine and its editors), `render/` (timeline, FFmpeg composition, QC, render cache), `audio/`, `captions/`, `providers/` (LLM, stock media, image-to-video), `research/`, `studios/` (per-stage content rules), `publish/`, `jobs.ts` (durable queue), `scene-status.ts` (per-scene freshness).
 

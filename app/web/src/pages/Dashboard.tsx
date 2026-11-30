@@ -1,7 +1,7 @@
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
 import { Card, Empty, ErrorBox, Icon, Loading, Pill } from '../ui';
-import { STEPS, analyze } from '../pipeline';
+import { STEPS, STEP_ALIASES, analyze } from '../pipeline';
 import { ResearchWorkspace } from './ResearchStudio';
 import { Stepper } from '../Stepper';
 import { formatName, langName } from '../types';
@@ -88,7 +88,7 @@ export function Dashboard() {
 /** Video Production lists all videos until a production step is selected. */
 export function VideoProduction({ stepId }: { stepId?: string }) {
   const { projects, jobs, rows } = useBoard();
-  const idx = STEPS.findIndex((s) => s.id === stepId);
+  const idx = STEPS.findIndex((s) => s.id === (STEP_ALIASES[stepId ?? ''] ?? stepId));
   const step = STEPS[idx];
   const at = (i: number) => rows.filter((r) => (r.flow.allDone ? i === STEPS.length - 1 : r.flow.current === i));
   const list = step ? at(idx) : rows;
