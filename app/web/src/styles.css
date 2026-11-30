@@ -818,3 +818,13 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .sb-more[open] > summary { margin-bottom: 10px; }
 .sb-facts { display: block; margin-top: 2px; }
 @media (max-width: 900px) { .sb-plan { grid-template-columns: minmax(0, 1fr); padding: 12px; } .sb-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Visuals & Animation: still / animated switch on each scene card, one workspace at a time */
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden; background: var(--panel); }
+.seg button { font: inherit; font-size: 13px; font-weight: 700; padding: 6px 12px; border: 0; background: none; color: var(--muted); cursor: pointer; min-height: 34px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--brand); color: #fff; }
+.scene-overview-still { grid-template-columns: minmax(0, 1fr); }
+.scene-overview-still .scene-media { max-width: none; width: 100%; }
+.scene-animation-full { width: 100%; box-sizing: border-box; }
+@media (max-width: 760px) { .seg { width: 100%; } .seg button { flex: 1; } }

@@ -630,6 +630,24 @@ export class Studio {
     return { ...result, redrafted };
   }
 
+  /**
+   * Which kind of visual a scene is being made as in Visuals & Animation: a still image or an animated SVG. It is a saved choice per scene
+   * (the screen shows only that workspace) and nothing else: no artifact changes state, no asset is touched or removed, and nothing is
+   * generated. Both sets of assets stay as they are, so switching back shows them again.
+   */
+  setSceneVisualMode(projectId: string, sceneId: string, mode: unknown) {
+    if (mode !== 'still' && mode !== 'animated') throw new EngineError('VALIDATION', 'The visual is either "still" or "animated"');
+    const [sb] = this.engine.list(projectId, { kind: 'storyboard' });
+    const c = sb?.current_version_id ? (this.engine.getContent(sb.id) as StoryboardContent | null) : null;
+    if (!c?.scenes.some((sc) => sc.scene_id === sceneId)) throw new EngineError('NOT_FOUND', 'Scene not found');
+    const p = this.engine.getProject(projectId);
+    const current = (p.settings as { sceneVisual?: Record<string, string> }).sceneVisual ?? {};
+    const known = new Set(c.scenes.map((sc) => sc.scene_id!));
+    const next = Object.fromEntries(Object.entries({ ...current, [sceneId]: mode }).filter(([id]) => known.has(id)));
+    this.engine.db.prepare('UPDATE projects SET settings_json = ? WHERE id = ?').run(JSON.stringify({ ...p.settings, sceneVisual: next }), projectId);
+    return next;
+  }
+
   seedStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);

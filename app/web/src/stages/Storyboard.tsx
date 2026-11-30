@@ -261,6 +261,32 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
       </div>
     );
   };
+  /**
+   * Which workspace a scene shows in Visuals & Animation: the saved choice for the scene, otherwise what its Animation Direction plans
+   * (animated scenes start as Animated SVG, everything else as a still image). Only one workspace is ever shown; there is no fallback to the other.
+   */
+  const visualMode = (i: number): 'still' | 'animated' => {
+    const sc = c?.scenes?.[i];
+    const saved = sc?.scene_id ? project.settings.sceneVisual?.[sc.scene_id] : undefined;
+    if (saved) return saved;
+    const d = dirDoc.data?.content;
+    const planned = d?.scenes?.find((x: any) => x.scene_id === sc?.scene_id);
+    if (planned) return planned.mode === 'animated' && d.mode !== 'static' ? 'animated' : 'still';
+    if (d?.mode === 'static') return 'still';
+    return animatedArtwork.data?.[i]?.svg ? 'animated' : 'still'; // no direction for this scene: what already exists decides, never both
+  };
+  const approvedIn = (i: number, mode: 'still' | 'animated') => (mode === 'still' ? sketches.data?.[i]?.state === 'approved' : animatedArtwork.data?.[i]?.state === 'attached');
+  const switchMode = async (i: number, to: 'still' | 'animated') => {
+    const from = visualMode(i);
+    if (from === to) return;
+    const sc = c?.scenes?.[i];
+    if (!sc?.scene_id) return;
+    const label = (m: string) => (m === 'still' ? 'still image' : 'animated SVG');
+    if (approvedIn(i, from) && !approvedIn(i, to)) {
+      if (!confirm(`Scene ${i + 1} has an approved ${label(from)}.\n\nSwitching to ${label(to)} keeps it exactly as it is, but the scene will need an approved ${label(to)} before it counts as finished in that mode.\n\nNothing is generated, changed or deleted. Switch?`)) return;
+    }
+    try { await api.put(`/projects/${project.id}/scenes/${sc.scene_id}/visual-mode`, { mode: to }); reload(); } catch (e) { fail(e); }
+  };
   /** The scene's direction (planned in Animation Direction) and where it is on the way to an approved scene. */
   const stillByDirection = (i: number) => {
     const d = dirDoc.data?.content;
@@ -474,6 +500,13 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                     </span>
                   </span>
                   <div className="tool-row">
+                    {!plan && (
+                      <div className="seg" role="radiogroup" aria-label={`Scene ${i + 1} visual type`}>
+                        {([['still', 'Still Image'], ['animated', 'Animated SVG']] as const).map(([m, label]) => (
+                          <button key={m} type="button" role="radio" aria-checked={visualMode(i) === m} className={visualMode(i) === m ? 'on' : ''} onClick={() => void switchMode(i, m)}>{label}</button>
+                        ))}
+                      </div>
+                    )}
                     {plan && <>
                     <Btn small title="Show this scene one place earlier" onClick={() => move(i, -1)} disabled={i === 0}>↑ Earlier</Btn>
                     <Btn small title="Show this scene one place later" onClick={() => move(i, 1)} disabled={i === c.scenes.length - 1}>↓ Later</Btn>
@@ -486,8 +519,8 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                   </div>
                 </header>
                 <div className="scene-workspace">
-                <div className={plan ? "sb-wrap" : "scene-overview"}>
-                {!plan && picture(i)}
+                <div className={plan || visualMode(i) === 'animated' ? "sb-wrap" : "scene-overview scene-overview-still"}>
+                {!plan && visualMode(i) === 'still' && picture(i)}
                 {plan ? (
                 <div className="sb-plan">
                   <div className="sb-plan-main">
@@ -540,13 +573,13 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                 </div>
                 ) : null}
                 </div>
-                {!plan && <section className="scene-animation">
+                {!plan && visualMode(i) === 'animated' && <section className="scene-animation scene-animation-full">
                 {direction(i)}
-                {!stillByDirection(i) && <AnimatedSvgScenePanel key={s.scene_id ?? i} artifactId={art.id} projectId={project.id} sceneId={s.scene_id} index={i}
+                <AnimatedSvgScenePanel key={s.scene_id ?? i} artifactId={art.id} projectId={project.id} sceneId={s.scene_id} index={i}
                   title={s.title ?? ''} brief={s.visual_description ?? ''} targetDuration={s.target_duration ?? 0}
                   projectStrategy={project.settings.animatedSvg?.strategy} refreshToken={animatedRefreshToken}
                   approvedStoryboard={art.state === 'approved'} hasApprovedStill={sketches.data?.[i]?.state === 'approved'}
-                  onAttached={() => { sketches.reload(); done(); }} />}
+                  onAttached={() => { sketches.reload(); done(); }} />
                 </section>}
                 </div>
               </div>

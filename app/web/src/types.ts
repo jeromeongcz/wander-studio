@@ -19,7 +19,7 @@ export interface Project {
   id: string;
   name: string;
   category: string | null;
-  settings: { formats?: string[]; animatedSvg?: Partial<AnimatedSvgSettings>; cinematic?: { camera?: string; style?: string; transition?: string; custom_text?: string } };
+  settings: { sceneVisual?: Record<string, 'still' | 'animated'>; formats?: string[]; animatedSvg?: Partial<AnimatedSvgSettings>; cinematic?: { camera?: string; style?: string; transition?: string; custom_text?: string } };
   languages: string[];
   artifacts: Artifact[];
 }

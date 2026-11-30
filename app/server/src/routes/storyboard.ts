@@ -18,6 +18,10 @@ export function registerStoryboardRoutes(app: FastifyInstance, { studio, engine 
     return [...base, ...custom];
   });
   app.get('/categories/:name/recommendations', async (req) => studio.recommendations((req.params as { name: string }).name));
+  app.put('/projects/:id/scenes/:sceneId/visual-mode', async (req) => {
+    const { id, sceneId } = req.params as { id: string; sceneId: string };
+    return { sceneVisual: studio.setSceneVisualMode(id, sceneId, body(req).mode) };
+  });
   app.post('/artifacts/:id/seed-storyboard', async (req, reply) => {
     const s = body(req).scene_seconds;
     return reply.status(201).send(studio.seedStoryboard((req.params as { id: string }).id, typeof s === 'number' ? s : undefined));

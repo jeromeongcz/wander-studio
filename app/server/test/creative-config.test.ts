@@ -185,3 +185,22 @@ test('the motion preferences from the configuration reach the direction request,
   const dir = t.engine.getContent(t.art('animation_direction').id) as any;
   assert.deepEqual([dir.profile.preset, dir.profile.intensity], ['cinematic', 'strong'], 'a new plan starts with the chosen motion profile');
 });
+
+test('the per-scene visual choice is saved on its own: nothing is generated, no artifact or asset changes, and unknown scenes are refused', async () => {
+  const t = rig();
+  await t.run({ config: { seconds: 20, scenes: 4, animatedSvg: { mode: 'static' } } });
+  const sb = t.engine.getContent(t.art('storyboard').id) as any;
+  const ids: string[] = sb.scenes.map((s: any) => s.scene_id);
+  const before = JSON.stringify(t.engine.list(t.p).map((a) => [a.id, a.state, a.current_version_id]));
+  const calls = t.seen.script + t.seen.direction;
+  const res = await t.app.inject({ method: 'PUT', url: `/projects/${t.p}/scenes/${ids[1]}/visual-mode`, payload: { mode: 'animated' } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(JSON.parse(res.body).sceneVisual, { [ids[1]]: 'animated' });
+  await t.app.inject({ method: 'PUT', url: `/projects/${t.p}/scenes/${ids[1]}/visual-mode`, payload: { mode: 'still' } });
+  await t.app.inject({ method: 'PUT', url: `/projects/${t.p}/scenes/${ids[0]}/visual-mode`, payload: { mode: 'animated' } });
+  assert.deepEqual((t.engine.getProject(t.p).settings as any).sceneVisual, { [ids[1]]: 'still', [ids[0]]: 'animated' }, 'saved per scene');
+  assert.equal(JSON.stringify(t.engine.list(t.p).map((a) => [a.id, a.state, a.current_version_id])), before, 'no artifact changed');
+  assert.equal(t.seen.script + t.seen.direction, calls, 'no AI request');
+  assert.equal((await t.app.inject({ method: 'PUT', url: `/projects/${t.p}/scenes/${ids[0]}/visual-mode`, payload: { mode: 'both' } })).statusCode, 422);
+  assert.equal((await t.app.inject({ method: 'PUT', url: `/projects/${t.p}/scenes/NOPE/visual-mode`, payload: { mode: 'still' } })).statusCode, 404);
+});
