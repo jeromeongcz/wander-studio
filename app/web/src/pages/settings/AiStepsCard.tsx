@@ -41,6 +41,12 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [compare, setCompare] = useState<Compare | null>(null);
   const [comparing, setComparing] = useState(false);
+  // The active provider's own model list, when it has one (Ollama: installed models, OpenRouter: free models, Codex). Claude Code has none, so that case stays a text box.
+  const [models, setModels] = useState<{ id: string; name: string }[] | null>(null);
+  useEffect(() => {
+    setModels(null);
+    if (active) api.get<{ id: string; name: string }[]>(`/llm/providers/${active}/models`).then((m) => setModels(m.length ? m : null)).catch(() => setModels(null));
+  }, [active]);
 
   const loadConfig = async () => {
     const c = await api.get<Config>('/llm/config');
@@ -140,7 +146,15 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
               </div>
               <label>
                 <span className="ai-lab">Model</span>
-                <input aria-label={`${s.label} model`} value={d.model} placeholder={n?.model ?? 'Provider default'} onChange={(e) => set(s.id, 'model', e.target.value)} />
+                {models ? (
+                  <select aria-label={`${s.label} model`} value={d.model} onChange={(e) => set(s.id, 'model', e.target.value)}>
+                    <option value="">Provider default{n?.model ? ` (${n.model})` : ''}</option>
+                    {d.model && !models.some((m) => m.id === d.model) && <option value={d.model}>{d.model} (not in the list)</option>}
+                    {models.map((m) => <option key={m.id} value={m.id}>{m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}</option>)}
+                  </select>
+                ) : (
+                  <input aria-label={`${s.label} model`} value={d.model} placeholder={n?.model ?? 'Provider default'} onChange={(e) => set(s.id, 'model', e.target.value)} />
+                )}
                 {n && n.model_source !== 'provider default' && <span className="muted small">Now: {n.model} ({n.model_source})</span>}
               </label>
               <label>
