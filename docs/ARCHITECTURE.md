@@ -19,6 +19,8 @@ How the code is laid out and where each project rule is enforced. For design int
 
 Creative Studio (`research/creative-plan.ts`, `routes/creative.ts`) coordinates the existing script writer, storyboard drafting and direction writer as one `creative_plan` job with per-stage checkpoints, a unified scene review, an impact preview and "Approve Creative Plan". It adds no artifact kinds or tables and never approves AI output. `research/creative-config.ts` holds the one project configuration (`settings.creative` plus the existing `formats`, `cinematic` and `animatedSvg`), stale detection and the gate for Visuals & Animation; `app/shared/src/creative.ts` is the pure completion function used by both the nested stepper and the gate.
 
+`studios/ending.ts` is the one catalog of ending styles (descriptions, script guidance, closing-scene direction, motion guidance, promotional-phrase check); a call to action is one choice and never the default.
+
 Other server areas: `animation/` (the deterministic motion engine and its editors), `render/` (timeline, FFmpeg composition, QC, render cache), `audio/`, `captions/`, `providers/` (LLM, stock media, image-to-video), `research/`, `studios/` (per-stage content rules), `publish/`, `jobs.ts` (durable queue), `scene-status.ts` (per-scene freshness).
 
 ## Where the rules are enforced

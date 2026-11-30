@@ -30,10 +30,11 @@ export interface ServerConfig {
   saved: boolean; seconds: number; scenes: number; picked: number | null; per_scene_seconds: number; max_scenes: number | null; notes: string; formats: string[];
   cinematic: CinematicChoice; animatedSvg: AnimatedSvgSettings; direction: { preset: string; intensity: string; source: 'direction' | 'settings' | 'default' };
   languages: { code: string; base: boolean; required: boolean }[]; optionalLanguages: string[];
+  ending: string; ending_styles: { id: string; label: string; description: string }[];
   issues: string[]; provider_notes: string[]; applies_now: string[]; applies_later: string[];
   stale: { script: boolean; storyboard: boolean; direction: boolean };
 }
-export interface Draft { seconds: number; picked: number | null; notes: string; optionalLanguages: string[]; direction: { preset: string; intensity: string }; cinematic: CinematicChoice; animatedSvg: AnimatedSvgSettings }
+export interface Draft { ending: string; seconds: number; picked: number | null; notes: string; optionalLanguages: string[]; direction: { preset: string; intensity: string }; cinematic: CinematicChoice; animatedSvg: AnimatedSvgSettings }
 
 interface Ctx {
   server: ServerConfig | null;
@@ -52,7 +53,7 @@ interface Ctx {
 const ConfigCtx = createContext<Ctx>(null as never);
 export const useCreativeConfig = () => useContext(ConfigCtx);
 
-const fromServer = (c: ServerConfig): Draft => ({ seconds: c.seconds, picked: c.picked, notes: c.notes, optionalLanguages: c.optionalLanguages, direction: { preset: c.direction.preset, intensity: c.direction.intensity }, cinematic: { ...NO_CHOICE, ...c.cinematic }, animatedSvg: { ...DEFAULT_ANIMATED_SVG, ...c.animatedSvg } });
+const fromServer = (c: ServerConfig): Draft => ({ ending: c.ending ?? 'automatic', seconds: c.seconds, picked: c.picked, notes: c.notes, optionalLanguages: c.optionalLanguages, direction: { preset: c.direction.preset, intensity: c.direction.intensity }, cinematic: { ...NO_CHOICE, ...c.cinematic }, animatedSvg: { ...DEFAULT_ANIMATED_SVG, ...c.animatedSvg } });
 
 export function CreativeConfigProvider({ children }: { children: ReactNode }) {
   const { project, reload: reloadProject } = useProject();
@@ -79,7 +80,7 @@ export function CreativeConfigProvider({ children }: { children: ReactNode }) {
     if (!draft || errors.length) return false;
     setSaving(true);
     try {
-      await api.put(`/projects/${project.id}/creative/config`, { seconds: draft.seconds, scenes: draft.picked, notes: draft.notes, optionalLanguages: draft.optionalLanguages, direction: draft.direction, cinematic: draft.cinematic, animatedSvg: draft.animatedSvg });
+      await api.put(`/projects/${project.id}/creative/config`, { ending: draft.ending, seconds: draft.seconds, scenes: draft.picked, notes: draft.notes, optionalLanguages: draft.optionalLanguages, direction: draft.direction, cinematic: draft.cinematic, animatedSvg: draft.animatedSvg });
       setDirty(false);
       const fresh = await api.get<ServerConfig>(`/projects/${project.id}/creative/config`);
       setDraft(fromServer(fresh));
@@ -175,6 +176,20 @@ export function CreativeConfigPanel({ defaultOpen = false }: { defaultOpen?: boo
         </fieldset>
       </Section>
 
+      <Section title="Ending Style" open={defaultOpen} summary={server.ending_styles.find((e) => e.id === draft.ending)?.label ?? 'Automatic'}>
+        <div className="stack" role="radiogroup" aria-label="Ending style">
+          <p className="hint" style={{ margin: 0 }}>How the final scene ends. A call to action is never added unless you choose it. Changing this does not regenerate anything; re-run the script, storyboard or the closing scene to apply it.</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 8 }}>
+            {server.ending_styles.map((e) => (
+              <label key={e.id} className="ai-profile" style={{ display: 'block', borderRadius: 10 }} title={e.description}>
+                <input type="radio" name="ending-style" checked={draft.ending === e.id} onChange={() => set({ ending: e.id })} /> <strong>{e.label}{e.id === 'automatic' ? ' (recommended)' : ''}</strong>
+                <span className="muted small" style={{ display: 'block', fontWeight: 400, marginTop: 2 }}>{e.description}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </Section>
+
       <Section title="2. Cinematic Direction" open={defaultOpen} summary={[draft.cinematic.camera, draft.cinematic.style, draft.cinematic.transition].join(' / ')}>
         {options.data ? <CinematicDirectionFields opts={options.data} value={draft.cinematic} onChange={(v) => set({ cinematic: v })} onDone={(v) => set({ cinematic: v })} /> : options.error ? <div className="notice bad">{options.error.message}</div> : <Loading />}
       </Section>
@@ -237,12 +252,12 @@ export function ConfigSaveBar() {
 }
 
 /** What a run used (from the job's snapshot): the immutable settings, provider, model and effort. */
-export function SnapshotSummary({ snapshot, ais }: { snapshot?: { at: string; config: { seconds: number; scenes: number | null; formats: string[]; cinematic: CinematicChoice; animatedSvg: AnimatedSvgSettings; direction: { preset: string; intensity: string } } }; ais?: Record<string, { provider: string; model: string | null; reasoning?: string | null }> }) {
+export function SnapshotSummary({ snapshot, ais }: { snapshot?: { at: string; config: { ending?: string; seconds: number; scenes: number | null; formats: string[]; cinematic: CinematicChoice; animatedSvg: AnimatedSvgSettings; direction: { preset: string; intensity: string } } }; ais?: Record<string, { provider: string; model: string | null; reasoning?: string | null }> }) {
   if (!snapshot) return null;
   const c = snapshot.config;
   return (
     <p className="muted small" style={{ margin: 0 }}>
-      Settings used (fixed when this run started): {lengthLabel(c.seconds)}, {c.scenes ?? 'recommended'} scenes, {c.formats.map((f) => FORMAT_LABEL[f] ?? f).join(' + ')}, {MODE_LABEL[c.animatedSvg.mode]}, {c.animatedSvg.style}, {c.animatedSvg.complexity}; cinematic {c.cinematic.camera}/{c.cinematic.style}/{c.cinematic.transition}; motion {c.direction.preset}, {c.direction.intensity}.
+      Settings used (fixed when this run started): {c.ending ? `${c.ending.replace(/_/g, ' ')} ending, ` : ''}{lengthLabel(c.seconds)}, {c.scenes ?? 'recommended'} scenes, {c.formats.map((f) => FORMAT_LABEL[f] ?? f).join(' + ')}, {MODE_LABEL[c.animatedSvg.mode]}, {c.animatedSvg.style}, {c.animatedSvg.complexity}; cinematic {c.cinematic.camera}/{c.cinematic.style}/{c.cinematic.transition}; motion {c.direction.preset}, {c.direction.intensity}.
       {ais && Object.keys(ais).length > 0 && <> AI: {Object.entries(ais).map(([s, a]) => `${s} ${a.provider}${a.model ? ` · ${a.model}` : ''}${a.reasoning ? ` · ${a.reasoning} effort` : ''}`).join('; ')}.</>}
     </p>
   );

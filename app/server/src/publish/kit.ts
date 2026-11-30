@@ -34,7 +34,7 @@ const STOP = new Set('a an the and or of to in on for with is are was were be th
 const trunc = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).replace(/\s+\S*$/, '')}…`);
 const firstSentence = (t: string) => (t.trim().match(/^.*?[.!?…](?=\s|$)/)?.[0] ?? t).trim();
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && !STOP.has(w));
-const pretty = (k: string) => ({ hook: 'Intro', intro: 'Background', main: 'The story', payoff: 'The answer', cta: 'Wrap up', other: 'More' }[k] ?? k);
+const pretty = (k: string) => ({ hook: 'Intro', setup: 'Background', intro: 'Background', main: 'The story', development: 'The story', climax: 'The turning point', payoff: 'The answer', closing: 'The ending', cta: 'Wrap up', other: 'More' }[k] ?? k);
 
 const PINNED: Record<string, string[]> = {
   en: ['What surprised you most? Tell us in the comments!', 'Did you know this already? Let us know below.', 'Want more like this? Follow and tell us what to cover next.'],
@@ -44,7 +44,7 @@ const PINNED: Record<string, string[]> = {
 
 export function generateKit(i: KitInput): KitContent {
   const hook = i.sections.find((s) => s.kind === 'hook')?.text ?? i.sections[0]?.text ?? '';
-  const main = i.sections.find((s) => s.kind === 'main')?.text ?? '';
+  const main = i.sections.find((s) => s.kind === 'main' || s.kind === 'development')?.text ?? '';
   const cta = i.sections.find((s) => s.kind === 'cta')?.text ?? '';
   const secs = Math.max(1, Math.round(i.durationSeconds));
   const titles = [...new Set([trunc(firstSentence(hook), 70), i.topic ? (i.isShort ? `${i.topic} in ${secs} seconds` : i.topic) : '', i.topic && main ? trunc(`${i.topic}: ${firstSentence(main)}`, 70) : ''].filter(Boolean))];
@@ -136,7 +136,7 @@ export function buildKitPrompt(i: KitInput & { languageName: string }): string {
     'Rules:',
     '- Use only facts that appear in the script below; do not add claims.',
     '- Titles: 3-5 options, each at most 70 characters, no clickbait promises the video does not deliver.',
-    '- Description: a short summary, then the call to action. Do not add a Credits section; it is added automatically.',
+    '- Description: a short summary, then a call to action only if the script itself has one. Do not add a Credits section; it is added automatically.',
     '- Tags: up to 15, each at most 30 characters. Hashtags: up to 5.',
     '- Pinned comment ideas: 3 short prompts that invite replies. Thumbnail text hooks: 3, each at most 4 words.',
     i.lang === 'taglish' ? '- Write the way Filipinos actually code-switch in casual conversation; do not translate word for word.' : '',

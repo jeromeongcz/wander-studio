@@ -518,7 +518,7 @@ export class Studio {
     if (!b) throw new EngineError('NO_VERSION', 'The base script has no content yet');
     const target = this.getLocale(a.lang_code!);
     if (!target) throw new EngineError('VALIDATION', `Locale ${a.lang_code} is not registered`);
-    return buildAdaptationPrompt({ target, baseLang: b.lang, title: b.title, sections: b.sections.map(({ id, kind, text }) => ({ id, kind, text })), notes });
+    return buildAdaptationPrompt({ target, baseLang: b.lang, title: b.title, sections: b.sections.map(({ id, kind, text }) => ({ id, kind, text })), notes, ending: b.ending_style });
   }
 
   compare(scriptLangId: string) {
@@ -581,7 +581,7 @@ export class Studio {
    * newly drafted one. Scene ids of kept scenes do not change, so their pictures and approvals stay attached. The earlier version stays in
    * history. An approved storyboard is protected: it needs to be reopened first (the save refuses otherwise).
    */
-  reconcileStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown } = {}) {
+  reconcileStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown; ending?: string } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before updating the storyboard from it');
@@ -593,7 +593,7 @@ export class Studio {
     const covered = new Set(kept.map((sc) => sc.script_segment_id));
     const category = this.engine.getProject(a.project_id).category ?? undefined;
     const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
-    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined, ending: (opts.ending as never) });
     const fresh = draft.scenes.filter((sc) => !covered.has(sc.script_segment_id));
     const scenes = b.sections.flatMap((sec) => [...kept.filter((sc) => sc.script_segment_id === sec.id), ...fresh.filter((sc) => sc.script_segment_id === sec.id)]);
     const result = this.save(storyboardId, { ...current, scenes }, { actor: 'system' });
@@ -604,7 +604,7 @@ export class Studio {
    * Draft the chosen scenes again from the script (their scene ids, order and script sections stay; everything the draft writes is replaced).
    * Other scenes are untouched. Deterministic: no AI request. The earlier version stays in history; approved work needs reopening first.
    */
-  redraftStoryboardScenes(storyboardId: string, sceneIds: string[], opts: { sceneSeconds?: number; draft?: boolean; cinematic?: unknown } = {}) {
+  redraftStoryboardScenes(storyboardId: string, sceneIds: string[], opts: { sceneSeconds?: number; draft?: boolean; cinematic?: unknown; ending?: string } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before redrafting scenes from it');
@@ -614,7 +614,7 @@ export class Studio {
     if (![...wanted].every((id) => current.scenes.some((sc) => sc.scene_id === id))) throw new EngineError('VALIDATION', 'Unknown scene');
     const category = this.engine.getProject(a.project_id).category ?? undefined;
     const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
-    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds: opts.sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds: opts.sceneSeconds, direction: saved ? validateCinematic(saved) : undefined, ending: (opts.ending as never) });
     const seen = new Map<string, number>();
     let redrafted = 0;
     const scenes = current.scenes.map((sc) => {
@@ -648,7 +648,7 @@ export class Studio {
     return next;
   }
 
-  seedStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown } = {}) {
+  seedStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown; ending?: string } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (a.current_version_id) throw new EngineError('VALIDATION', 'This storyboard already has content; edit it instead of reseeding');
@@ -656,7 +656,7 @@ export class Studio {
     if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before generating a storyboard');
     const category = this.engine.getProject(a.project_id).category ?? undefined;
     const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
-    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined, ending: (opts.ending as never) });
     return this.save(storyboardId, draft, { actor: 'system' });
   }
 

@@ -4,8 +4,12 @@ import { estimate, isPreset, PRESETS } from './estimator.ts';
 import type { CalibrationSample, Estimate, PresetId } from './estimator.ts';
 import { validateCinematic, validateSceneCinematic } from './direction.ts';
 import type { CinematicSettings, SceneCinematic } from './direction.ts';
+import { ENDING_IDS, ENDINGS, promoPhrase } from './ending.ts';
+import type { EndingId } from './ending.ts';
 
-export const SECTION_KINDS = ['hook', 'intro', 'main', 'payoff', 'cta', 'other'] as const;
+// The recommended structure is hook, setup, development, climax, closing. The older kinds (intro, main, payoff, cta) stay valid so every existing
+// script, import and approval keeps working; none of the kinds is required.
+export const SECTION_KINDS = ['hook', 'setup', 'intro', 'main', 'development', 'climax', 'payoff', 'closing', 'cta', 'other'] as const;
 export type SectionKind = (typeof SECTION_KINDS)[number];
 
 export interface ScriptSection {
@@ -37,6 +41,8 @@ export interface ScriptContent {
   adaptation_notes?: string;
   characters?: ScriptCharacter[];
   cinematic_direction?: CinematicSettings; // the Cinematic Direction this script was written with
+  /** the ending style the closing was written for (an automatic choice is stored as what was chosen); older scripts have none */
+  ending_style?: EndingId;
 }
 
 const bad = (message: string, details?: unknown) => new EngineError('VALIDATION', message, details);
@@ -61,6 +67,7 @@ export function validateScriptShape(content: unknown): ScriptContent {
     if (s.cinematic !== undefined) validateSceneCinematic(s.cinematic, `Section ${s.id}`);
   }
   if (content.cinematic_direction !== undefined) validateCinematic(content.cinematic_direction);
+  if (content.ending_style !== undefined && !(ENDING_IDS as readonly string[]).includes(content.ending_style as string)) throw bad(`ending_style must be one of ${ENDING_IDS.join(', ')}`);
   if (content.characters !== undefined && !(Array.isArray(content.characters) && content.characters.every((c) => isObj(c) && typeof c.name === 'string' && typeof c.description === 'string'))) throw bad('Invalid characters');
   for (const k of ['source_version_id', 'adaptation_notes'] as const) if (content[k] !== undefined && typeof content[k] !== 'string') throw bad(`${k} must be a string`);
   if (content.hook_variants !== undefined) {
@@ -82,7 +89,12 @@ export function scriptReadiness(c: ScriptContent, samples: CalibrationSample[], 
   if (filled.length === 0) errors.push('Script has no text');
   const isShort = c.preset.startsWith('short_');
   if (isShort && filled.length && filled[0].kind !== 'hook') errors.push('Shorts scripts must open with a hook section');
-  if (isShort && !c.sections.some((s) => s.kind === 'cta')) warnings.push('No CTA section');
+  // A call to action is optional. The closing may be any natural ending; only promotional language the chosen style did not ask for is flagged.
+  const last = filled.at(-1);
+  if (last && last.kind !== 'cta' && c.ending_style !== 'call_to_action') {
+    const promo = promoPhrase(last.text);
+    if (promo) warnings.push(`The closing says "${promo}", which is promotional; the ending style is ${ENDINGS[c.ending_style ?? 'automatic'].label}. Remove it or choose the Call to Action ending.`);
+  }
   const est = scriptEstimate(c, samples, defaultWpm);
   if (est.overHardLimit) errors.push(`Estimated ${est.seconds}s exceeds the 60s Shorts limit`);
   else if (est.fit === 'over') warnings.push(`Estimated ${est.seconds}s is over the preset (${PRESETS[c.preset].label})`);

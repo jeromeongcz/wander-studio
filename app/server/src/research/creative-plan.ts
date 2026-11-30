@@ -3,6 +3,7 @@ import type { Artifact } from '../engine.ts';
 import { ensureAnimationDirection } from '../pipeline.ts';
 import { ulid } from '../../../shared/src/index.ts';
 import { mergeDrafts } from './direction-writer.ts';
+import { endingMotion } from '../studios/ending.ts';
 import { readSettings } from '../animation/service.ts';
 import { artifactImpact } from '../scene-status.ts';
 import type { JobCtx } from '../jobs.ts';
@@ -23,7 +24,7 @@ const LABEL: Record<CreativeStage, string> = { script: 'Script', storyboard: 'St
 
 export interface Snapshot {
   id: string; at: string;
-  config: { seconds: number; scenes: number | null; notes: string; formats: string[]; cinematic: unknown; animatedSvg: ReturnType<typeof readSettings>; direction: { preset: string; intensity: string }; languages: { code: string; base: boolean; required: boolean }[] };
+  config: { seconds: number; scenes: number | null; notes: string; formats: string[]; cinematic: unknown; animatedSvg: ReturnType<typeof readSettings>; direction: { preset: string; intensity: string }; languages: { code: string; base: boolean; required: boolean }[]; ending?: string };
   fingerprints: { script: string; storyboard: string; direction: string };
 }
 
@@ -104,7 +105,7 @@ export class CreativePlan {
     const patch: Record<string, unknown> = { ...(o.config ?? {}), ...(o.seconds !== undefined ? { seconds: o.seconds } : {}), ...(o.scenes !== undefined ? { scenes: o.scenes } : {}), ...(o.notes !== undefined ? { notes: o.notes } : {}) };
     const cfg = Object.keys(patch).length ? this.s.creativeConfig.save(projectId, patch) : this.s.creativeConfig.config(projectId);
     if (cfg.issues.length) bad(cfg.issues[0], { issues: cfg.issues });
-    const writer = { formats: cfg.formats, cinematic: cfg.cinematic, animation: cfg.animatedSvg };
+    const writer = { formats: cfg.formats, cinematic: cfg.cinematic, animation: cfg.animatedSvg, ending: cfg.ending };
     if (stages.includes('script')) this.s.writer.prompt(p.base.id, { seconds: cfg.seconds, scenes: cfg.picked ?? undefined, notes: cfg.notes || undefined, config: writer }); // validates the brief and the approved research
     else if (!p.base.current_version_id && stages.some((x) => x !== 'script')) throw new EngineError('NO_VERSION', 'Write or generate the script first: the storyboard and direction are planned from it.');
     if (!stages.includes('script') && stages.includes('direction') && !stages.includes('storyboard') && !p.sb.current_version_id) throw new EngineError('NO_VERSION', 'Draft the storyboard first: the direction is planned from its scenes.');
@@ -124,7 +125,7 @@ export class CreativePlan {
     if (stages.includes('direction') && cfg.animatedSvg.mode !== 'static') ais.direction = this.s.pinAI('direction', (o.ai?.direction ?? undefined) as never);
     const snapshot = {
       id: ulid(), at: new Date().toISOString(),
-      config: { seconds: cfg.seconds, scenes: cfg.picked, notes: cfg.notes, formats: cfg.formats, cinematic: cfg.cinematic, animatedSvg: cfg.animatedSvg, direction: { preset: cfg.direction.preset, intensity: cfg.direction.intensity }, languages: cfg.languages },
+      config: { seconds: cfg.seconds, scenes: cfg.picked, notes: cfg.notes, formats: cfg.formats, cinematic: cfg.cinematic, animatedSvg: cfg.animatedSvg, direction: { preset: cfg.direction.preset, intensity: cfg.direction.intensity }, languages: cfg.languages, ending: cfg.ending },
       fingerprints: cfg.fingerprints,
     };
     const params = { stages, sceneIds, replace: o.replace === true, reopen: o.reopen === true, ais, snapshot };
@@ -153,7 +154,7 @@ export class CreativePlan {
         const r = await ctx.checkpoint('creative:script', { seconds: cfg.seconds, scenes: cfg.scenes, notes: cfg.notes, snapshot: snap.fingerprints.script }, async () => {
           at(0.1, 'Writing the script with the selected AI provider.');
           // the request is abortable: cancelling stops it, and nothing is saved for a request that did not finish
-          const w = await this.s.writer.generate(p.base.id, { seconds: cfg.seconds, scenes: cfg.scenes ?? undefined, notes: cfg.notes || undefined, reopen: prm.reopen, signal: ctx.signal, jobId: ctx.job.id, config: { formats: cfg.formats, cinematic: cfg.cinematic, animation: cfg.animatedSvg } });
+          const w = await this.s.writer.generate(p.base.id, { seconds: cfg.seconds, scenes: cfg.scenes ?? undefined, notes: cfg.notes || undefined, reopen: prm.reopen, signal: ctx.signal, jobId: ctx.job.id, config: { formats: cfg.formats, cinematic: cfg.cinematic, animation: cfg.animatedSvg, ending: cfg.ending as never } });
           return { sections: w.sections, requested: w.requested ?? null };
         });
         this.s.creativeConfig.markGenerated(projectId, 'script', snap.fingerprints.script);
@@ -165,9 +166,9 @@ export class CreativePlan {
           if (p.sb.state === 'approved' && !prm.reopen) throw new EngineError('PROTECTED', 'The storyboard is approved');
           at(0.2, 'Planning scenes from the script (no AI request).');
           let detail: Record<string, number> = {};
-          if (prm.sceneIds && p.sb.current_version_id) detail = { redrafted: this.s.redraftStoryboardScenes(p.sb.id, prm.sceneIds, { draft: true, cinematic: cfg.cinematic }).redrafted };
+          if (prm.sceneIds && p.sb.current_version_id) detail = { redrafted: this.s.redraftStoryboardScenes(p.sb.id, prm.sceneIds, { draft: true, cinematic: cfg.cinematic, ending: cfg.ending as never }).redrafted };
           else {
-            const out = this.s.reconcileStoryboard(p.sb.id, undefined, { draft: true, cinematic: cfg.cinematic }) as { kept?: number; dropped?: number; added?: number };
+            const out = this.s.reconcileStoryboard(p.sb.id, undefined, { draft: true, cinematic: cfg.cinematic, ending: cfg.ending as never }) as { kept?: number; dropped?: number; added?: number };
             const total = (this.s.engine.getContent(p.sb.id) as StoryboardContent).scenes.length;
             detail = { kept: out.kept ?? 0, dropped: out.dropped ?? 0, added: out.added ?? total };
           }
@@ -199,7 +200,9 @@ export class CreativePlan {
         } else {
           const a = cfg.animatedSvg;
           const on = (v: boolean) => (v ? 'on' : 'off');
-          const prefs = `visual mode ${a.mode}; animation complexity ${a.complexity}; character animation ${on(a.character)}; environment animation ${on(a.environment)}; dialogue and lip-sync ${on(a.dialogue)}; camera motion ${on(a.camera)}; motion profile ${profile.preset}, intensity ${profile.intensity}.${a.mode === 'mixed' ? ' Animate only the scenes that benefit; leave the rest still.' : ''}`;
+          const scriptDoc = this.s.engine.getContent(p.base.id) as ScriptContent | null;
+          const ending = endingMotion(cfg.ending === 'automatic' ? scriptDoc?.ending_style : (cfg.ending as never), this.s.engine.getProject(projectId).category, scriptDoc?.title);
+          const prefs = `visual mode ${a.mode}; animation complexity ${a.complexity}; character animation ${on(a.character)}; environment animation ${on(a.environment)}; dialogue and lip-sync ${on(a.dialogue)}; camera motion ${on(a.camera)}; motion profile ${profile.preset}, intensity ${profile.intensity}. For the last scene, ${ending}.${a.mode === 'mixed' ? ' Animate only the scenes that benefit; leave the rest still.' : ''}`;
           const r = await this.s.directionWriter.run({ ...ctx, progress: (f: number, msg?: string) => at(f, msg ?? ''), params: { directionId: p.dir.id, sceneIds: ids, overwrite: prm.replace === true || !!prm.sceneIds, fresh: prm.replace === true || !!prm.sceneIds, reopen: prm.reopen === true, ai: prm.ais.direction, prefs, profile } } as JobCtx);
           done.push({ stage, summary: r as Record<string, unknown> });
         }

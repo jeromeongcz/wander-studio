@@ -15,6 +15,8 @@ import type { CinematicSettings } from '../studios/direction.ts';
 import { STYLE_IDS } from '../render/styles.ts';
 import type { StyleId } from '../render/styles.ts';
 import { parseModelJson } from './topics.ts';
+import { endingJsonHint, endingPrompt, isEnding, resolveEnding } from '../studios/ending.ts';
+import type { EndingId } from '../studios/ending.ts';
 
 export const MIN_SECONDS = 15;
 export const MAX_SECONDS = 600;
@@ -55,9 +57,11 @@ const LANGUAGE: Record<string, string> = {
 };
 
 /** Settings a Creative Studio run passes in from its snapshot, so the script is written from what was chosen when the run started and not from settings changed since. */
-export interface WriterConfig { formats?: string[]; cinematic?: unknown; animation?: unknown }
+export interface WriterConfig { formats?: string[]; cinematic?: unknown; animation?: unknown; ending?: EndingId }
 
 export interface ScriptBrief {
+  /** the requested ending style (default Automatic) */
+  ending?: EndingId;
   topic: string;
   angle?: string;
   category?: string;
@@ -89,7 +93,8 @@ export function buildScriptPrompt(b: ScriptBrief): string {
     ...(b.facts.length ? b.facts.map((f, i) => `${i + 1}. [${f.verified ? 'verified' : 'NOT verified: attribute or hedge it, e.g. "records say", "the story goes"'}] ${f.text}`) : ['(none listed: stay general and do not state specific facts)']),
     '',
     'Rules:',
-    '- The first section is the "hook" and grabs attention in one sentence. End with a "cta" section.',
+    '- The first section is the "hook" and grabs attention in one sentence. Then set up the context, develop the story and deliver its strongest moment; use as few or as many of those beats as the length allows (they are a guide, not a checklist).',
+    ...endingPrompt(b.ending ?? 'automatic', b.category, b.topic),
     '- "text" is exactly what the narrator says: spoken language, no stage directions, no emojis, no markdown.',
     '- Every section is one picture. Its "visual" is the production bible for drawing or sourcing that picture, so be very detailed and concrete:',
     '  - "setting": place, time of day, period, weather, architecture or landscape, foreground, middle ground and background.',
@@ -107,7 +112,7 @@ export function buildScriptPrompt(b: ScriptBrief): string {
     ...animationPlanPrompt(b.animation),
     '',
     'Return only JSON, with no text before or after:',
-    `{"title":"",${(b.cinematic?.style ?? 'automatic') === 'automatic' ? '"visual_style":"",' : ''}"characters":[{"name":"","description":""}],"sections":[{"kind":"hook|intro|main|payoff|cta","text":"","delivery_note":"","visual":{"setting":"","characters":"","action":"","shot":"","mood":"","props":""},"cinematic":{"camera":{"movement":""},"transition":{"type":""},"look":{"shot":"","composition":"","lighting":"","color":"","atmosphere":"","effects":{}}}}]}`,
+    `{"title":"",${endingJsonHint(b.ending ?? 'automatic')}${(b.cinematic?.style ?? 'automatic') === 'automatic' ? '"visual_style":"",' : ''}"characters":[{"name":"","description":""}],"sections":[{"kind":"hook|setup|development|climax|closing","text":"","delivery_note":"","visual":{"setting":"","characters":"","action":"","shot":"","mood":"","props":""},"cinematic":{"camera":{"movement":""},"transition":{"type":""},"look":{"shot":"","composition":"","lighting":"","color":"","atmosphere":"","effects":{}}}}]}`,
   ]
     .filter((l, i, all) => l !== '' || all[i - 1] !== '')
     .join('\n');
@@ -116,8 +121,8 @@ export function buildScriptPrompt(b: ScriptBrief): string {
 const clean = (x: unknown, max: number) => (typeof x === 'string' ? x.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
 /** Check a model answer and turn it into script content. Anything unusable is an error with the reason; nothing is padded or invented. */
-export function parseScriptAnswer(answer: string, o: { title: string; lang: string; seconds: number; cinematic?: CinematicSettings; animation?: AnimatedGenerationSettings }, dropped: string[] = []): ScriptContent {
-  const j = parseModelJson(answer) as { title?: unknown; characters?: unknown; sections?: unknown; visual_style?: unknown };
+export function parseScriptAnswer(answer: string, o: { title: string; lang: string; seconds: number; cinematic?: CinematicSettings; animation?: AnimatedGenerationSettings; ending?: EndingId; category?: string | null }, dropped: string[] = []): ScriptContent {
+  const j = parseModelJson(answer) as { title?: unknown; characters?: unknown; sections?: unknown; visual_style?: unknown; ending_style?: unknown };
   if (!j || !Array.isArray(j.sections)) throw bad('The answer has no "sections" list');
   if (j.sections.length > MAX_SECTIONS) throw bad(`The answer has too many sections (more than ${MAX_SECTIONS})`);
   const problems: string[] = [];
@@ -151,8 +156,21 @@ export function parseScriptAnswer(answer: string, o: { title: string; lang: stri
   if (problems.length) throw bad('The script came back incomplete', problems.slice(0, 8));
   if (sections.length < 2) throw bad('The script came back too short');
   sections[0].kind = 'hook';
+  // The final section is the closing. A call to action only stays one when that ending was asked for; otherwise a stray "cta" kind is a closing,
+  // and no other section is ever a call to action.
+  const requested: EndingId = o.ending ?? 'automatic';
+  let ending: EndingId = requested;
+  if (requested === 'automatic') {
+    // Automatic never picks a promotional call to action by itself
+    if (isEnding(j.ending_style) && j.ending_style !== 'automatic' && j.ending_style !== 'call_to_action') ending = j.ending_style;
+    else { if (j.ending_style !== undefined && j.ending_style !== '') dropped.push(`ending style "${String(j.ending_style).slice(0, 40)}"`); ending = resolveEnding('automatic', o.category, o.title); }
+  }
+  sections.forEach((sec, i) => { if (i < sections.length - 1 && sec.kind === 'cta') sec.kind = 'main'; });
+  const lastSection = sections[sections.length - 1];
+  if (ending === 'call_to_action') lastSection.kind = 'cta';
+  else if (lastSection.kind !== 'closing') lastSection.kind = 'closing';
   const characters: ScriptCharacter[] = (Array.isArray(j.characters) ? j.characters : []).slice(0, 20).map((c: any) => ({ name: clean(c?.name, 80), description: clean(c?.description, 900) })).filter((c) => c.name && c.description);
-  return { title: clean(j.title, 160) || o.title, lang: o.lang, preset: presetFor(o.seconds), target_seconds: o.seconds, sections, characters, ...(o.cinematic ? { cinematic_direction: o.cinematic } : {}) };
+  return { title: clean(j.title, 160) || o.title, lang: o.lang, preset: presetFor(o.seconds), target_seconds: o.seconds, sections, characters, ending_style: ending, ...(o.cinematic ? { cinematic_direction: o.cinematic } : {}) };
 }
 
 export class ScriptWriter {
@@ -184,6 +202,7 @@ export class ScriptWriter {
       words: wordBudget(seconds, this.s.wpm(lang).wpm, scenes),
       formats: o.config?.formats ?? (project.settings.formats as string[] | undefined) ?? ['vertical_9x16'],
       notes: o.notes?.trim().slice(0, 600) || undefined,
+      ending: o.config?.ending ?? ((project.settings as { creative?: { ending?: unknown } }).creative?.ending as EndingId | undefined) ?? 'automatic',
       cinematic: validateCinematic(o.config?.cinematic ?? project.settings.cinematic),
       animation: (o.config?.animation ?? project.settings.animatedSvg) as AnimatedGenerationSettings|undefined,
     };
@@ -200,7 +219,7 @@ export class ScriptWriter {
 
   private store(scriptId: string, b: ScriptBrief, answer: string, reopen?: boolean, provenance?: { provider: string; model: string | null; reasoning: string | null }) {
     const dropped: string[] = [];
-    const content = parseScriptAnswer(answer, { title: b.topic, lang: b.lang, seconds: b.seconds, cinematic: b.cinematic, animation:b.animation }, dropped);
+    const content = parseScriptAnswer(answer, { title: b.topic, lang: b.lang, seconds: b.seconds, cinematic: b.cinematic, animation:b.animation, ending: b.ending, category: b.category }, dropped);
     const saved = this.s.save(scriptId, content, { actor: 'ai', reopen, ...(provenance ? { provenance } : {}) });
     // report the real count: the person asked for a number and should see if the writer missed it
     const directed = content.sections.filter((s) => s.cinematic).length;

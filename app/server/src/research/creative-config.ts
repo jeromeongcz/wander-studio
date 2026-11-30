@@ -6,6 +6,8 @@ import { readSettings } from '../animation/service.ts';
 import { validateCinematic } from '../studios/direction.ts';
 import { PROFILE_RULES } from '../studios/animation-direction.ts';
 import type { AnimationDirectionContent } from '../studios/animation-direction.ts';
+import { ENDING_IDS, ENDINGS, isEnding } from '../studios/ending.ts';
+import type { EndingId } from '../studios/ending.ts';
 import { checkScenes, checkSeconds, maxScenes, beatsFor } from './scriptwriter.ts';
 import type { Studio } from '../services.ts';
 
@@ -17,6 +19,8 @@ import type { Studio } from '../services.ts';
  */
 export interface CreativeStored extends CreativeSettings {
   direction?: { preset?: string; intensity?: string };
+  /** how the final scene ends; absent means Automatic */
+  ending?: EndingId;
   /** fingerprints of the settings each stage was last generated with (set by Creative Studio runs) */
   basis?: Partial<Record<'script' | 'storyboard' | 'direction', string>>;
 }
@@ -26,7 +30,7 @@ const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).dige
 const bad = (m: string): never => { throw new EngineError('VALIDATION', m); };
 
 /** Settings used by Creative Studio itself, and settings only saved for Visuals & Animation (so the person can see which is which). */
-export const APPLIES_NOW = ['Video length', 'Scene count', 'Writer instructions', 'Video dimensions', 'Cinematic Direction', 'Visual generation mode', 'Visual art style', 'Custom art direction', 'Animation complexity', 'Character, environment, dialogue and camera animation', 'Motion profile and intensity', 'Required languages'];
+export const APPLIES_NOW = ['Ending style', 'Video length', 'Scene count', 'Writer instructions', 'Video dimensions', 'Cinematic Direction', 'Visual generation mode', 'Visual art style', 'Custom art direction', 'Animation complexity', 'Character, environment, dialogue and camera animation', 'Motion profile and intensity', 'Required languages'];
 export const APPLIES_LATER = ['Illustration quality', 'Animation frame rate', 'Generation strategy', 'Illustration detail', 'Advanced shading', 'Optional generation passes', 'Output tokens per text request', 'Automatic correction limit', 'Rendered artwork review and its fallback', 'Reuse of approved assets'];
 
 export class CreativeConfig {
@@ -61,17 +65,19 @@ export class CreativeConfig {
     const direction = dirContent?.profile
       ? { preset: dirContent.profile.preset ?? 'natural', intensity: dirContent.profile.intensity, source: 'direction' as const }
       : { preset: st?.direction?.preset ?? 'natural', intensity: st?.direction?.intensity ?? 'medium', source: st?.direction ? 'settings' as const : 'default' as const };
+    const ending: EndingId = isEnding(st?.ending) ? st!.ending! : 'automatic';
     const optionalLanguages = (st?.optionalLanguages ?? []).filter((l) => project.languages.includes(l) && l !== project.languages[0]);
     const provider = this.s.llm.active();
     const providerNotes: string[] = [];
     if (animated.textOutputTokenLimit && provider && !(provider as { supportsTextTokenLimit?: boolean }).supportsTextTokenLimit) providerNotes.push(`${provider.name} cannot limit output tokens, so "Output tokens per text request" will not be applied by it.`);
     if (animated.mode !== 'static' && animated.dialogue === false) providerNotes.push('Dialogue and lip-sync are off: scenes with speech will be planned without mouth motion.');
-    const fp = this.fingerprints({ seconds, picked, notes, formats, cinematic, animated, direction });
+    const fp = this.fingerprints({ seconds, picked, notes, formats, cinematic, animated, direction, ending });
     const basis = st?.basis ?? {};
     return {
       saved: st !== undefined,
       seconds, scenes, picked, per_scene_seconds: Math.round((seconds / scenes) * 10) / 10, max_scenes: Number.isInteger(seconds) ? maxScenes(seconds) : null,
       notes, formats, cinematic, animatedSvg: animated, direction,
+      ending, ending_styles: ENDING_IDS.map((id) => ({ id, label: ENDINGS[id].label, description: ENDINGS[id].description })),
       languages: project.languages.map((code: string, i: number) => ({ code, base: i === 0, required: i === 0 || !optionalLanguages.includes(code) })),
       optionalLanguages,
       issues, provider_notes: providerNotes,
@@ -82,14 +88,14 @@ export class CreativeConfig {
   }
 
   /** What each stage was made from. Settings that only matter for Visuals & Animation are left out, so changing them marks nothing stale. */
-  private fingerprints(c: { seconds: number; picked: number | null; notes: string; formats: string[]; cinematic: unknown; animated: ReturnType<typeof readSettings>; direction: { preset: string; intensity: string } }) {
+  private fingerprints(c: { seconds: number; picked: number | null; notes: string; formats: string[]; cinematic: unknown; animated: ReturnType<typeof readSettings>; direction: { preset: string; intensity: string }; ending: EndingId }) {
     const a = c.animated;
     const look = { mode: a.mode, style: a.style, customDirection: a.customDirection };
     const motion = { mode: a.mode, complexity: a.complexity, character: a.character, environment: a.environment, dialogue: a.dialogue, camera: a.camera, preset: c.direction.preset, intensity: c.direction.intensity };
     return {
-      script: hash({ seconds: c.seconds, scenes: c.picked, notes: c.notes, formats: c.formats, cinematic: c.cinematic, ...look, complexity: a.complexity, character: a.character, environment: a.environment, dialogue: a.dialogue, camera: a.camera }),
-      storyboard: hash({ formats: c.formats, cinematic: c.cinematic, ...look }),
-      direction: hash(motion),
+      script: hash({ ending: c.ending, seconds: c.seconds, scenes: c.picked, notes: c.notes, formats: c.formats, cinematic: c.cinematic, ...look, complexity: a.complexity, character: a.character, environment: a.environment, dialogue: a.dialogue, camera: a.camera }),
+      storyboard: hash({ ending: c.ending, formats: c.formats, cinematic: c.cinematic, ...look }),
+      direction: hash({ ...motion, ending: c.ending }),
     };
   }
 
@@ -117,6 +123,10 @@ export class CreativeConfig {
       if (d.preset !== undefined && !(d.preset as string in PROFILE_RULES)) bad('Unknown motion profile');
       if (d.intensity !== undefined && !INTENSITIES.includes(d.intensity as string)) bad('Motion intensity is subtle, medium or strong');
       cur.direction = { ...cur.direction, ...(d.preset !== undefined ? { preset: d.preset as string } : {}), ...(d.intensity !== undefined ? { intensity: d.intensity as string } : {}) };
+    }
+    if (patch.ending !== undefined) {
+      if (!isEnding(patch.ending)) bad(`Ending style is one of: ${ENDING_IDS.join(', ')}`);
+      cur.ending = patch.ending as EndingId;
     }
     if (patch.cinematic !== undefined) next.cinematic = validateCinematic(patch.cinematic);
     if (patch.animatedSvg !== undefined) next.animatedSvg = readSettings(patch.animatedSvg as Record<string, unknown>);
