@@ -232,6 +232,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     if (!name?.trim()) return;
     try { await api.post('/motion-presets', { name: name.trim(), edit }); presets.reload(); push('ok', `Saved the preset “${name.trim()}”.`); } catch (e) { fail(e); }
   };
+  const [rigMap, setRigMap] = useState<{ actor: string; text: string; start?: number; end?: number; joints: string[]; note: string | null }[] | null>(null);
   const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
   const [compareMode, setCompareMode] = useState(false);
@@ -884,6 +885,13 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 {planMotion && !!planMotion.characters?.length && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'characters', characters: planMotion.characters })} title="Characters approach, reach or pass, as the plan's interactions say">Apply character interactions</Btn>}
                 <span className="muted small">Matches the plan's environment motion, wind and depth layers to this artwork's named groups. Fixed rules, no AI; applying makes a new draft revision.</span>
               </div>
+              <div className="row gap wrap">
+                <Btn small onClick={async () => { try { setRigMap((await api.get<{ actions: any[] }>(`${path}/action-rig-map`)).actions); } catch (e) { fail(e); } }} title="Report which rig joints the plan's actions involve. Nothing is generated.">Match plan actions to the rig</Btn>
+              </div>
+              {rigMap && <ul className="te-findings" aria-label="Plan actions and rig joints">
+                {rigMap.length === 0 && <li><span className="grow">The plan has no timed actions for this scene.</span></li>}
+                {rigMap.map((a, i) => <li key={i}><Pill tone={a.joints.length ? 'good' : 'neutral'}>{a.joints.length ? a.joints.join(', ') : 'no joint'}</Pill><span className="grow">{a.actor}: {a.text}{a.start !== undefined ? ` (${a.start}s${a.end !== undefined ? `–${a.end}s` : ''})` : ''}{a.note ? ` — ${a.note}` : ''}</span></li>)}
+              </ul>}
               <div className="row gap wrap">
                 <Btn small onClick={async () => { try { setSecondary(await api.get(`${path}/secondary-motion`)); } catch (e) { fail(e); } }}>Suggest hair and cloth follow-through</Btn>
                 {secondary && secondary.physics.length > 0 && <Btn small kind="primary" disabled={working || motionEditBusy} onClick={() => localMotion({ operation: 'physics', physics: secondary.physics })}>Apply follow-through</Btn>}

@@ -98,7 +98,7 @@ test('separate: two characters that would collide are kept apart, only while the
   assert.equal(overlapping(animation), 0, 'afterwards they never overlap');
   assert.ok(!inspectShapes(d, animation).some((f) => f.id.startsWith('overlap')));
   const keys = tr(animation, 'tomas', 'translate').keys;
-  assert.equal(keys[0].value[0], 0, 'tomas starts where he was drawn');
+  assert.equal((keys[0].value as [number, number])[0], 0, 'tomas starts where he was drawn');
   assert.ok((keys.at(-1)!.value as [number, number])[0] > 20, 'and ends nudged out of her way');
   const steps = keys.slice(1).map((k, i) => Math.abs((k.value as [number, number])[0] - (keys[i].value as [number, number])[0]));
   assert.ok(Math.max(...steps) < 30, `a smooth nudge, not a jump: ${Math.max(...steps)}px per sample`);

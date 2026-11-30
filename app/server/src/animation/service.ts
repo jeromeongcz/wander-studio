@@ -24,7 +24,7 @@ import { buildMotionTimeline } from './motion-timeline.ts';
 import { buildCorrectionPrompt, parseCorrectionAnswer } from './ai-correction.ts';
 import { requireBudget } from '../ai-budget.ts';
 import { rigCoverage } from './rig-coverage.ts';
-import { suggestFromPlan } from './plan-motion.ts';
+import { suggestFromPlan, mapActionsToRig } from './plan-motion.ts';
 import { suggestSecondary } from './secondary.ts';
 import { replaceColour, optimizeSvg, transformLayer } from './svg-edit.ts';
 import type { Rig } from './model.ts';
@@ -141,6 +141,16 @@ export class AnimatedSvgStudio {
     const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
     const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
     return suggestFromPlan(parseArtwork(e.svg),dir?.scenes?.find(s=>s.scene_id===k.sceneId),e.duration);
+  }
+  /** Which rig joints the plan's actions involve (a report; no motion is generated). */
+  actionRigMap(id:string,index:number){
+    const k=this.locate(id,index),e=this.get(k);
+    if(!e?.rig)throw new EngineError('NOT_FOUND','This scene has no rig yet.');
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt&&dirArt.current_version_id?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const drawing=parseArtwork(e.svg),motion=e.animation?readMotion(e.animation,drawing):{duration:e.duration,tracks:[]};
+    const rig=readRig(e.rig,drawing,motion);
+    return {actions:mapActionsToRig(dir?.scenes?.find(s=>s.scene_id===k.sceneId),(rig?.joints??[]).map(j=>({id:j.id,target:j.target})))};
   }
   /** Follow-through springs for the scene's hair and clothing, from its own artwork and motion (fixed rules). Read-only. */
   secondaryMotion(id:string,index:number){

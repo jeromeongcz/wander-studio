@@ -111,3 +111,36 @@ export function suggestFromPlan(drawing: Drawing, plan: SceneDirection | undefin
   } else if (layers.length) out.unmatched.push('Depth layers are planned but the camera is static, so no parallax was suggested.');
   return out;
 }
+
+const PARTS: [RegExp, RegExp][] = [
+  [/arm|hand|wave|reach|raise|lift|hold|grab|point|offer|carry/, /arm|hand|shoulder|elbow|wrist|palm/i],
+  [/head|nod|shake|look|turn|tilt|glance/, /head|neck|skull/i],
+  [/walk|step|run|jog|stroll|stride|kick|leg|foot|hop|jump/, /leg|foot|thigh|shin|knee|ankle|hip|paw|hoof/i],
+  [/eye|blink|wink|glance|look|stare/, /eye|pupil|lid/i],
+  [/smile|frown|speak|talk|say|mouth|laugh|sing/, /mouth|lip|jaw|face/i],
+  [/breath|chest|sigh|inhale/, /chest|torso|body|ribs/i],
+  [/tail|wag/, /tail/i],
+];
+export interface ActionRigMap { actor: string; text: string; start?: number; end?: number; joints: string[]; note: string | null }
+
+/**
+ * Which rig joints each planned action probably involves, from the words of the plan (V3-CHAR-02). A report only: the plan says what
+ * happens, not which way a joint turns for this artwork, so no motion is generated from it; the mapping tells the person which joint
+ * to animate or which gesture to add, and lists actions no rig joint matches.
+ */
+export function mapActionsToRig(plan: SceneDirection | undefined, joints: { id: string; target: string }[]): ActionRigMap[] {
+  if (!plan) return [];
+  const items = [
+    ...(plan.beats ?? []).map((b) => ({ actor: b.actor, text: b.action, start: b.start, end: b.end })),
+    ...(plan.gestures ?? []).map((g) => ({ actor: g.actor, text: g.gesture, start: g.start, end: g.end })),
+    ...(plan.expressions ?? []).map((x) => ({ actor: x.actor, text: `${x.expression} face`, start: x.at, end: undefined as number | undefined })),
+  ];
+  return items.map((it) => {
+    const words = it.text.toLowerCase();
+    const found = new Set<string>();
+    for (const [wordRx, partRx] of PARTS) if (wordRx.test(words)) for (const j of joints) if (partRx.test(`${j.id} ${j.target}`)) found.add(j.id);
+    // a joint named in the action itself always counts
+    for (const j of joints) if (norm(words).includes(norm(j.id)) && norm(j.id).length > 2) found.add(j.id);
+    return { actor: it.actor, text: it.text, ...(it.start !== undefined ? { start: it.start } : {}), ...(it.end !== undefined ? { end: it.end } : {}), joints: [...found].slice(0, 6), note: found.size ? null : 'No rig joint matches these words. Add a joint for it to the rig, or animate it with a part preset.' };
+  });
+}

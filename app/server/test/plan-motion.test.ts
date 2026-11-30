@@ -83,3 +83,21 @@ test('interactions between two named things become approach, reach or pass edits
   const m = readMotion({ duration: 6, tracks: [{ target: 'lantern', property: 'opacity', keys: [{ time: 0, value: 1 }, { time: 6, value: 1 }] }] }, d);
   assert.ok(addCharacters(d, m, undefined, s.characters).animation.tracks.length >= 3);
 });
+
+test('the plan\'s actions are matched to rig joints by their words, and actions nothing matches are said so', async () => {
+  const { mapActionsToRig } = await import('../src/animation/plan-motion.ts');
+  const joints = [{ id: 'torso', target: 'torso' }, { id: 'head', target: 'head' }, { id: 'rightShoulder', target: 'armR' }, { id: 'leftKnee', target: 'shinL' }];
+  const map = mapActionsToRig(plan({
+    beats: [{ start: 0, end: 2, actor: 'Mira', action: 'walks to the stone' }],
+    gestures: [{ start: 1, end: 2, actor: 'Mira', gesture: 'raises the lantern' }, { start: 2, end: 3, actor: 'Mira', gesture: 'nods slowly' }, { start: 3, end: 4, actor: 'Mira', gesture: 'whistles a tune' }],
+    expressions: [{ at: 1, actor: 'Mira', expression: 'surprised' }],
+  }), joints);
+  const by = Object.fromEntries(map.map((m) => [m.text, m]));
+  assert.deepEqual(by['walks to the stone'].joints, ['leftKnee']);
+  assert.deepEqual(by['raises the lantern'].joints, ['rightShoulder']);
+  assert.deepEqual(by['nods slowly'].joints, ['head']);
+  assert.deepEqual(by['whistles a tune'].joints, []);
+  assert.match(by['whistles a tune'].note!, /No rig joint matches/);
+  assert.match(by['surprised face'].note!, /No rig joint matches/, 'no face joint in this rig');
+  assert.deepEqual(mapActionsToRig(undefined, joints), []);
+});
