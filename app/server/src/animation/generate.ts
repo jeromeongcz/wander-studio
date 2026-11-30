@@ -696,6 +696,8 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
     record('layered-art', 'complete');
   }
 
+  if (o.checkpoint) svg = await o.checkpoint('asset:artwork', {svg}, async()=>materialize(svg));
+
   const reviewEnabled = on('renderedReview', s.visualReview !== false && (multi || !!o.refine) && !artworkOnly);
   const reviewArtwork = async (art: string, label: string): Promise<IllustrationReview | undefined> => {
     if (!reviewEnabled) { record(label, 'skipped', 'Art review was turned off or not selected for this operation.'); return; }

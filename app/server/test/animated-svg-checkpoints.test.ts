@@ -40,7 +40,9 @@ test('confirmed generation resumes saved artwork after restart and a failed moti
     const first=await wait((await json('POST',path+'/generate',request)).job.id);
     assert.equal(first.state,'failed',JSON.stringify(first));
     assert.deepEqual([artworkCalls,motionCalls],[1,1]);
-    assert.equal(first.checkpoints.filter((s:any)=>s.state==='complete').length,1);
+    assert.equal(first.checkpoints.filter((s:any)=>s.state==='complete').length,2);
+    assert.ok(first.checkpoints.some((s:any)=>s.stage==='asset:artwork'&&s.state==='complete'));
+    assert.deepEqual(first.asset_progress,{completed:1,total:1,unit:'monolithic layered artwork'});
     assert.equal((await call('POST',`/jobs/${first.id}/retry`)).statusCode,422,'generic retry cannot bypass renewed consent');
     await app.close(); db.close(); db=openDb(filename); engine=new Engine(db); const changedWorkflow=structuredClone(firstWorkflow);changedWorkflow.providers.fixture.profiles.balanced.global={model:'exact-b'};app=buildApi(engine,{root,workflow:changedWorkflow},llm);
     assert.deepEqual([artworkCalls,motionCalls],[1,1],'restart never calls a provider');

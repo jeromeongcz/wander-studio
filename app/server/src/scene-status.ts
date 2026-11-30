@@ -19,7 +19,7 @@ export interface AnimationSource { fingerprints(storyboardId: string, sceneId: s
 function storyboardFp(engine: Engine, projectId: string, sceneId: string): string {
   const [sb] = engine.list(projectId, { kind: 'storyboard' });
   const c = sb ? (engine.getContent(sb.id) as StoryboardContent | null) : null;
-  const s = c?.scenes.find((x) => x.scene_id === sceneId);
+  const s = c?.scenes?.find((x) => x.scene_id === sceneId);
   return hash(s ? { d: s.visual_description, t: s.asset_type, v: s.visual_style ?? null, l: s.look ?? null, seg: s.script_segment_id } : null);
 }
 
@@ -85,7 +85,7 @@ export function sceneStatus(engine: Engine, projectId: string, animation?: Anima
   return (c?.scenes ?? []).flatMap((s, index) => {
     if (!s.scene_id) return [];
     const asset = assets.find((a) => a.scene_id === s.scene_id) ?? null;
-    const planned = dir?.scenes.find((x) => x.scene_id === s.scene_id);
+    const planned = dir?.scenes?.find((x) => x.scene_id === s.scene_id);
     const row = asset ? (engine.db.prepare('SELECT * FROM scene_basis WHERE artifact_id = ?').get(asset.id) as Basis | undefined) : undefined;
     const now = currentBasis(engine, projectId, s.scene_id, animation);
     const stale: string[] = [];

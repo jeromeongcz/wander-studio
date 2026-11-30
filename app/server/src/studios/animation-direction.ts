@@ -249,7 +249,7 @@ export function directionReadiness(c: AnimationDirectionContent, storyboardScene
 
 /** Fingerprints of the parts of one scene's direction that change its artwork and its motion (same split as the diff). */
 export function sceneFingerprints(dir: AnimationDirectionContent | null, sceneId: string): { artwork: string; motion: string } {
-  const s = dir?.scenes.find((x) => x.scene_id === sceneId);
+  const s = dir?.scenes?.find((x) => x.scene_id === sceneId);
   const hash = (v: unknown) => createHash('sha256').update(canonical(v)).digest('hex');
   if (!dir || !s) return { artwork: hash(null), motion: hash(null) };
   // new (schema 3) fields are added only when present, so fingerprints recorded before they existed stay valid

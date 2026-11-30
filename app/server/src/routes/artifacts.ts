@@ -11,6 +11,19 @@ export interface ArtifactsContext { studio: Studio; engine: Engine; }
 /** Artifacts: versions, approvals, content, history, impact. */
 export function registerArtifactsRoutes(app: FastifyInstance, { studio, engine }: ArtifactsContext): void {
   // ---- artifacts ----
+  app.get('/projects/:id/dependencies', async req => engine.dependencies.graph((req.params as {id:string}).id));
+  app.post('/artifacts/:id/dependencies/preview', async req => engine.dependencies.preview((req.params as {id:string}).id, body(req).content));
+  app.post('/projects/:id/dependencies/regenerate', async req => engine.tx(()=>{
+    const projectId=(req.params as {id:string}).id, b=body(req), graph=engine.dependencies.graph(projectId);
+    if(b.snapshot!==graph.snapshot)throw new EngineError('STALE_DEPENDENCY','Project changed after preview. Refresh the impact preview.');
+    if(!Array.isArray(b.ids)||!b.ids.length||!b.ids.every((id:unknown)=>graph.nodes.some(a=>a.id===id&&a.kind==='scene_asset')))throw new EngineError('VALIDATION','Select still scene artwork. Use the existing stage controls for script, audio, rigging, motion or renders.');
+    const board=engine.list(projectId,{kind:'storyboard'})[0], content=engine.getContent(board.id) as any;
+    const indexes=b.ids.map((id:string)=>content.scenes.findIndex((scene:any)=>scene.scene_id===engine.get(id).scene_id));
+    const protectedAssets=b.ids.some((id:string)=>graph.nodes.find(a=>a.id===id)?.protected);
+    if(protectedAssets && b.reopen!==true)throw new EngineError('PROTECTED','Confirm replacement of approved or manually authored scene artwork. Previous assets remain in history.');
+    return studio.sketches.start(board.id,{indexes,reopen:b.reopen===true});
+  }));
+  app.post('/projects/:id/dependencies/revalidate', async req => engine.dependencies.revalidate((req.params as {id:string}).id, body(req).ids, body(req).snapshot));
   app.get('/artifacts/:id', async (req) => {
     const { id } = req.params as { id: string };
     const a = engine.get(id);
@@ -19,7 +32,11 @@ export function registerArtifactsRoutes(app: FastifyInstance, { studio, engine }
   app.put('/artifacts/:id/content', async (req) => {
     const { id } = req.params as { id: string };
     const b = body(req);
-    return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true, baseVersionId: typeof b.base_version_id === 'string' ? b.base_version_id : undefined });
+    return engine.tx(() => {
+      if (b.snapshot !== undefined && b.snapshot !== engine.dependencies.graph(engine.get(id).project_id).snapshot)
+        throw new EngineError('STALE_DEPENDENCY', 'Project changed after preview. Refresh before saving.');
+      return studio.save(id, b.content, { actor: 'user', reopen: b.reopen === true, baseVersionId: typeof b.base_version_id === 'string' ? b.base_version_id : undefined });
+    });
   });
   app.post('/artifacts/:id/direction-impact', async (req) => ({ scenes: studio.directionImpact((req.params as { id: string }).id, body(req).content) }));
   // Requirements derived from the plan, with fixed rules (no AI); the person decides what to keep.

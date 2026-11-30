@@ -5,6 +5,7 @@ import { Btn, Card, Empty, ErrorBox, Loading, Pill } from '../../ui';
 
 interface JobSummary {
   id: string;
+  asset_progress?: {completed:number;total:number;unit:string};
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   created_at: string;
@@ -73,13 +74,13 @@ export function JobsTab() {
                   {j.error?.recovery && <p className="muted small">{j.error.recovery}</p>}
                   <div className="row gap wrap">
                     {(j.state === 'queued' || j.state === 'running') && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/cancel`); jobs.reload(); }}>Cancel</Btn>}
-                    {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>Resume saved stages</Btn>}
+                    {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>{j.kind === 'sketch_scenes' ? 'Retry failed assets' : 'Resume saved stages'}</Btn>}
                     {j.kind === 'animated_svg_generate' && ['failed', 'cancelled'].includes(j.state) && <span className="hint">Resume from this scene in Storyboard to confirm the provider and references.</span>}
                   </div>
                   {!!j.checkpoints?.length && <details><summary>{j.checkpoints.filter((s: any) => s.state === 'complete').length} saved stage(s)</summary>
                     {j.checkpoints.map((s: any) => <div key={s.stage} className="row gap wrap"><code>{s.stage}</code><span>{s.state}</span>
                       {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => {
-                        if (!confirm('Repair this stage and all following stages? Earlier saved stages will be kept.')) return;
+                        if (!confirm(j.kind === 'sketch_scenes' ? 'Repair this scene from the selected stage? Other scene checkpoints are kept.' : 'Repair this stage and all following stages? Earlier saved stages will be kept.')) return;
                         await api.post(`/jobs/${j.id}/retry`, {fromStage:s.stage}); jobs.reload();
                       }}>Repair from here</Btn>}
                     </div>)}

@@ -442,6 +442,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
         <div className="grow">
           <h3>{total} scene{total === 1 ? '' : 's'}</h3>
           <p className="muted small">{have} of {total} have a picture{c ? ` · about ${fmtSec(c.scenes.reduce((n: number, s: any) => n + s.target_duration, 0))}` : ''}. Pictures are sketches drawn by Claude; approve each one, or all at once.</p>
+          {drawing?.asset_progress && <p>{drawing.asset_progress.completed}/{drawing.asset_progress.total} scene artwork completed in this job</p>}
           <div className="bar-prog"><i style={{ width: `${total ? (have / total) * 100 : 0}%` }} /></div>
         </div>
         <div className="board-actions">

@@ -464,6 +464,11 @@ const MIGRATIONS: string[] = [
 
   // version labels and AI provenance (VER-01): which provider, model and reasoning effort made a version, and a person's own label
   `CREATE TABLE version_notes (version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE, label TEXT, provider TEXT, model TEXT, reasoning TEXT, job_id TEXT, created_at TEXT NOT NULL);`,
+  // new migration: content fingerprints consumed by each immutable artifact version.
+  `CREATE TABLE IF NOT EXISTS dependency_receipts (
+    version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+    inputs_json TEXT NOT NULL
+  );`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {
@@ -471,7 +476,11 @@ export function openDb(path: string = ':memory:'): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON;');
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  const current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  let current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  // Released main and V3 both used version 17, for different tables. Keep the V3 sequence
+  // for deployed V3 databases, replay its first step only on the released-main schema.
+  const hasTable = (name:string) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+  if (current === 17 && hasTable('dependency_receipts') && !hasTable('scene_basis')) current = 16;
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');
     try {
