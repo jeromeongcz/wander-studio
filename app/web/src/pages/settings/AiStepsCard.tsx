@@ -127,7 +127,7 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
   return (
     <Card title="AI for each step" className="ai-steps-card">
       <p className="muted small" style={{ marginTop: 0 }}>
-        Each step of a video can use its own model, reasoning effort and limits. Blank means automatic. Limits are per project; the work stops with a message when one is reached and never switches provider.
+        Each step of a video can use its own model, reasoning effort and limits. Blank means automatic. Limits are per project; the work stops with a message when one is reached and never switches provider.{active === 'claude' && ' The Claude model list is a set of suggestions kept by hand, not checked against your account.'}
       </p>
 
       {assign && (
@@ -170,7 +170,6 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
                 ) : (
                   <input aria-label={`${s.label} model`} value={d.model} placeholder={n?.model ?? 'Provider default'} onChange={(e) => set(s.id, 'model', e.target.value)} />
                 )}
-                {active === 'claude' && !models && !typing.has(s.id) && s.id === 'research' && <span className="muted small">Suggestions only: Claude Code has no list the app can check.</span>}
                 {n && n.model_source !== 'provider default' && <span className="muted small">Now: {n.model} ({n.model_source})</span>}
               </label>
               <label>

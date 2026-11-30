@@ -767,7 +767,7 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .ai-profile:has(input:checked) { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 10%, var(--panel)); }
 .ai-profile input { margin-right: 4px; }
 .ai-steps { display: flex; flex-direction: column; }
-.ai-step { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(170px, 2fr) 130px 110px 110px; gap: 12px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
+.ai-step { display: grid; grid-template-columns: minmax(150px, 1fr) 210px 130px 110px 110px; gap: 12px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
 .ai-step label { display: flex; flex-direction: column; gap: 4px; }
 .ai-step input, .ai-step select { width: 100%; box-sizing: border-box; }
 .ai-step-head { border-top: 0; padding-bottom: 4px; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
