@@ -75,15 +75,26 @@ export class JobRunner {
   private beforeStart?: (job: Job) => Promise<void>;
   private controllers = new Map<string, AbortController>();
   private pumping = false;
+  private parallel: () => number;
+  private heavy: (kind: string) => boolean;
+  private cooldownMs: number;
+  private running = new Set<string>();
+  private heavyRunning = 0;
+  /** AI jobs are not started until this time after a provider rate limit; nothing is dropped or switched */
+  private coolingUntil = 0;
+  private coolTimer: ReturnType<typeof setTimeout> | null = null;
   private sanitize: (value: unknown) => any;
   private waiters: (() => void)[] = [];
 
-  constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact, options: { stallTimeoutMs?: number; beforeStart?: (job: Job) => Promise<void> } = {}) {
+  constructor(engine: Engine, handlers: Record<string, JobHandler>, sanitize: (value: unknown) => any = redact, options: { stallTimeoutMs?: number; beforeStart?: (job: Job) => Promise<void>; /** how many jobs may run at once (1 = strictly one at a time, the default) */ parallel?: () => number; /** kinds that use the CPU hard (renders, encodes): at most one of these runs at a time */ heavy?: (kind: string) => boolean; /** how long AI jobs wait after a provider rate limit */ cooldownMs?: number } = {}) {
     this.engine = engine;
     this.sanitize = sanitize;
     this.handlers = handlers;
     this.checkpoints = new JobCheckpoints(engine, sanitize);
     this.beforeStart = options.beforeStart;
+    this.parallel = options.parallel ?? (() => 1);
+    this.heavy = options.heavy ?? (() => true);
+    this.cooldownMs = options.cooldownMs ?? 60_000;
     this.stallTimeoutMs = options.stallTimeoutMs ?? 15 * 60_000;
     if (!Number.isFinite(this.stallTimeoutMs) || this.stallTimeoutMs < 10) throw new EngineError('VALIDATION', 'Watchdog deadline must be at least 10 ms');
     // Never automatically replay a running job (it may have consumed a paid provider request).
@@ -206,9 +217,10 @@ export class JobRunner {
 
   /** Resolves when nothing is queued or running (used by tests and graceful shutdown). */
   idle(): Promise<void> {
-    const busy = this.pumping || (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND paused = 0").get() as { n: number }).n > 0;
+    const busy = this.running.size > 0 || this.nextEligible() !== undefined;
     return busy ? new Promise((res) => this.waiters.push(res)) : Promise.resolve();
   }
+
 
   private patch(id: string, p: Record<string, unknown>) {
     const keys = Object.keys(p);
@@ -225,20 +237,48 @@ export class JobRunner {
     } else update();
   }
 
-  private async pump() {
-    if (this.pumping) return;
-    this.pumping = true;
-    try {
-      for (;;) {
-        const next = this.engine.db.prepare("SELECT id FROM jobs WHERE state = 'queued' AND paused = 0 ORDER BY priority DESC, id LIMIT 1").get() as { id: string } | undefined;
-        if (!next) break;
-        await this.execute(next.id);
-      }
-    } finally {
-      this.pumping = false;
-      this.waiters.splice(0).forEach((w) => w());
+  /** The next waiting job that may start now: not paused, not held back by the heavy lane or a rate-limit cooldown. */
+  private nextEligible(): { id: string; kind: string } | undefined {
+    const rows = this.engine.db.prepare("SELECT id, kind, params_json FROM jobs WHERE state = 'queued' AND paused = 0 ORDER BY priority DESC, id").all() as { id: string; kind: string; params_json: string }[];
+    for (const r of rows) {
+      if (this.running.has(r.id)) continue;
+      if (this.heavy(r.kind) && this.heavyRunning > 0) continue;
+      if (Date.now() < this.coolingUntil && r.params_json.includes('"ai"')) continue;
+      return r;
     }
+    return undefined;
   }
+
+  private pump() { this.schedule(); }
+
+  private schedule() {
+    for (;;) {
+      if (this.running.size >= Math.max(1, Math.min(4, Math.floor(this.parallel())))) break;
+      const next = this.nextEligible();
+      if (!next) break;
+      const heavy = this.heavy(next.kind);
+      this.running.add(next.id);
+      if (heavy) this.heavyRunning++;
+      this.pumping = true;
+      void this.execute(next.id).finally(() => {
+        this.running.delete(next.id);
+        if (heavy) this.heavyRunning--;
+        this.pumping = this.running.size > 0;
+        queueMicrotask(() => this.schedule());
+      });
+    }
+    if (this.running.size === 0 && !this.nextEligible()) this.waiters.splice(0).forEach((w) => w());
+  }
+
+  /** A provider said it is rate limiting: hold waiting AI jobs for a short while (other work continues), then start them again. */
+  private coolDown() {
+    this.coolingUntil = Date.now() + this.cooldownMs;
+    if (this.coolTimer) clearTimeout(this.coolTimer);
+    this.coolTimer = setTimeout(() => { this.coolTimer = null; this.schedule(); }, this.cooldownMs + 5);
+    this.coolTimer.unref?.();
+  }
+  /** Seconds left of the current rate-limit cooldown (0 when none). */
+  cooldownSeconds(): number { return Math.max(0, Math.ceil((this.coolingUntil - Date.now()) / 1000)); }
 
   private async execute(id: string) {
     const job = this.get(id);
@@ -285,6 +325,7 @@ export class JobRunner {
         this.patch(id, { state: 'cancelled', finished_at: now(), message: 'Cancelled', log_json: JSON.stringify(log) });
       } else {
         log.push({ t: now(), level: 'error', msg: this.sanitize(`${err.code}: ${err.message}`) });
+        if (err.code === 'RATE_LIMITED') this.coolDown();
         this.patch(id, { state: 'failed', finished_at: now(), message: 'Failed', log_json: JSON.stringify(log), error: JSON.stringify(this.sanitize({ code: err.code, message: err.message, recovery: RECOVERY[err.code], classification: classifyJobError(err), details: err.details })) });
       }
     } finally {

@@ -1116,6 +1116,15 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/jobs/:id', async (req) => studio.jobs.get((req.params as { id: string }).id));
   app.post('/jobs/:id/cancel', async (req) => studio.jobs.cancel((req.params as { id: string }).id));
+  // how many jobs may run at once (default 1 = strictly one at a time); heavy render jobs still take one lane at a time
+  app.get('/jobs-settings', async () => ({ parallel: Number((studio.engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as { value: string } | undefined)?.value ?? 1), cooldown_seconds: studio.jobs.cooldownSeconds(), note: 'Renders and encodes always run one at a time. Waiting AI jobs pause for a minute after a provider rate limit; nothing is dropped or switched.' }));
+  app.put('/jobs-settings', async (req) => {
+    const n = body(req).parallel;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 4) throw new EngineError('VALIDATION', 'Run 1 to 4 jobs at once.');
+    studio.engine.db.prepare("INSERT INTO app_settings (key, value) VALUES ('jobs_parallel', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(n));
+    queueMicrotask(() => (studio.jobs as unknown as { schedule(): void }).schedule());
+    return { parallel: n };
+  });
   app.post('/jobs/:id/pause', async (req) => studio.jobs.pause((req.params as { id: string }).id));
   app.post('/jobs/:id/resume', async (req) => studio.jobs.resume((req.params as { id: string }).id));
   app.post('/jobs/:id/prioritize', async (req) => studio.jobs.prioritize((req.params as { id: string }).id));

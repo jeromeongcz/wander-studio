@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { JobsSettingsCard } from '../stages/WorkQueue';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
 import { Btn, Card, Empty, ErrorBox, Field, Icon, Loading, Modal, Pill, Tabs, fmtBytes, useToast } from '../ui';
@@ -1126,6 +1127,8 @@ export function SettingsPage() {
                 </div>
               )}
             </Card>
+
+            <JobsSettingsCard />
 
             <Card title="Disk" className="card-margin-top">
               {pf.data && (

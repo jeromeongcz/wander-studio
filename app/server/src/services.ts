@@ -96,6 +96,9 @@ function recordOrigins(before: StoryboardContent | null, after: StoryboardConten
 /** The workflow stages that have their own model setting and usage record. */
 export type AIStage = 'research' | 'script' | 'storyboard' | 'direction' | 'motion' | 'animation';
 
+/** Jobs that only wait on an AI provider (no rendering or encoding). With more than one job allowed at once these may overlap; everything else takes the single heavy lane. */
+const LIGHT_JOB_KINDS = new Set(['draft_direction', 'ai_correct_motion', 'research_topics']);
+
 export class Studio {
   engine: Engine;
   config: AppConfig;
@@ -128,7 +131,7 @@ export class Studio {
     this.cache.limit = () => { const r = engine.db.prepare("SELECT value FROM app_settings WHERE key = 'cache_max_bytes'").get() as { value: string } | undefined; return r ? Number(r.value) : null; };
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
+    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs,parallel:()=>{const r=engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as {value:string}|undefined;return r?Number(r.value):1;},heavy:(kind:string)=>!LIGHT_JOB_KINDS.has(kind)});
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
