@@ -46,6 +46,7 @@ type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'opa
  *   eyes?:      { target, max?, look: [{ time, x, y }] }  // the pupils glance toward points, clamped to `max` pixels
  *   idle?:      { target, pivot, degrees?, shift?, period?, seed?, head?: { target, pivot, degrees? } }  // standing still: a slow weight shift, a faint lean, the head answering it
  *   gestures?:  [{ target, property?, pivot?, start, end, value, in?, out?, wave? }]  // a raised arm, a nod; overlaps blend smoothly
+ *   bends?:     [{ targets: [seg1..segN], pivots: [[x,y]..], keys: [{ time, degrees, ease? }], curve? }]  // layered deformation: one total bend spread along a chain of nested segments (a spine, a tail, a tentacle), more at the tip
  *   expressions?: { groups: { name: groupId }, cues: [{ time, expression }], fade? }  // which face group shows when; `fade` seconds cross-fades instead of switching instantly
  * }
  */
@@ -100,9 +101,35 @@ export function compileCharacter(value: unknown, duration: number): Track[] {
     out.push({ target: text(e.target, 'Eye target'), property: 'translate', keys });
   }
   if (spec.idle !== undefined) out.push(...compileIdle(spec.idle, duration));
+  out.push(...compileBends(spec.bends, duration));
   out.push(...compileGestures(spec.gestures, duration));
   out.push(...compileExpressions(spec.expressions, duration));
   return out;
+}
+
+/**
+ * Layered deformation: a single bend angle is shared out along a chain of nested segments, so the whole chain curves smoothly instead
+ * of folding at one joint. `curve` 1 spreads it evenly; higher values put more of the bend toward the tip. Each segment turns about
+ * its own pivot, and because the segments are nested the turns add up down the chain.
+ */
+function compileBends(value: unknown, duration: number): Track[] {
+  if (value === undefined) return [];
+  const list: unknown[] = Array.isArray(value) && value.length >= 1 && value.length <= 6 ? value : bad('Use 1–6 bends.');
+  return list.flatMap((raw) => {
+    const b = record(raw, 'A bend');
+    const targets: unknown[] = Array.isArray(b.targets) && b.targets.length >= 2 && b.targets.length <= 12 ? b.targets : bad('A bend needs 2–12 nested segments, from the root to the tip.');
+    const pivots: unknown[] = Array.isArray(b.pivots) && b.pivots.length === targets.length ? b.pivots : bad('Give one pivot per segment.');
+    const bendKeys: unknown[] = Array.isArray(b.keys) && b.keys.length >= 1 && b.keys.length <= 40 ? b.keys : bad('Give 1–40 bend keys.');
+    const curve = num(b.curve ?? 1, 0.5, 4, 'bend curve');
+    const n = targets.length;
+    const raw0 = Array.from({ length: n }, (_, i) => ((i + 1) / n) ** curve - (i / n) ** curve); // each segment's share; they add up to 1
+    let last = -1;
+    const keys = bendKeys.map((k) => { const kk = record(k, 'A bend key'); const time = num(kk.time, 0, duration, 'bend time'); if (time <= last) bad('Bend keys must be in increasing time order.'); last = time; return { time: round(time), degrees: num(kk.degrees, -360, 360, 'bend angle'), ease: typeof kk.ease === 'string' ? kk.ease : 'smooth' }; });
+    return targets.map((t, i): Track => ({
+      target: text(t, 'A bend segment'), property: 'rotate', pivot: pair(pivots[i], 'bend pivot'),
+      keys: keys.map((k, j) => ({ time: k.time, value: round(k.degrees * raw0[i]), ...(j ? { ease: k.ease } : {}) })),
+    }));
+  });
 }
 
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };

@@ -1,4 +1,5 @@
 import { compileCharacter } from './character-presets.ts';
+import { bakeChain } from './ik-chain.ts';
 import { compileEnvironment } from './environment-presets.ts';
 import { compileCamera } from './camera-presets.ts';
 import { createHash } from 'node:crypto';
@@ -161,6 +162,23 @@ function compileIK(value:unknown,d:Drawing):unknown[] {
   });
 }
 
+function compileIKChains(value:unknown,d:Drawing):unknown[] {
+  if(value===undefined)return [];
+  if(!Array.isArray(value)||value.length>8)return bad('Use at most 8 IK chains.');
+  return value.flatMap((entry:unknown)=>{
+    const spec=record(entry);
+    const groups=Array.isArray(spec.groups)?spec.groups:bad('Name the bones of the IK chain.') as never;
+    const els=groups.map((g:unknown)=>typeof g==='string'?drawingTarget(d,g):undefined);
+    if(els.some((e:DrawingElement|undefined)=>e?.tag!=='g'||e.attr.transform))return bad('IK chain bones must be named, untransformed groups.');
+    for(let i=1;i<els.length;i++){
+      let parent=els[i]!.parent;
+      while(parent&&parent!==els[i-1]){if(parent.attr.transform)return bad('IK chain bones cannot cross an intermediate SVG transform.');parent=parent.parent;}
+      if(parent!==els[i-1])return bad('Each IK chain bone must be nested in the one before it.');
+    }
+    return bakeChain(spec as never).tracks.map(track=>({...track,id:'ik-v1-'+createHash('sha256').update(track.target+' '+track.property).digest('hex').slice(0,22)}));
+  });
+}
+
 function compileVisemes(value:unknown,d:Drawing,duration:number):unknown[] {
   if(value===undefined)return [];
   const {groups,cues}=record(value), shapes=Object.entries(record(groups));
@@ -216,7 +234,7 @@ function compileCycles(value:unknown,duration:number):unknown[] {
 export function readMotion(input:unknown,d:Drawing):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
-  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d)];
+  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileIKChains(o.ikChains,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d)];
   const walk=bakeWalk(o.walk,d,duration);
   for(const entry of authored){
     const t=record(entry);
