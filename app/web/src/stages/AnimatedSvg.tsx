@@ -234,6 +234,8 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   };
   const [secondary, setSecondary] = useState<{ physics: unknown[]; applied: string[]; skipped: string[] } | null>(null);
   const [aiFix, setAiFix] = useState('');
+  const [compareMode, setCompareMode] = useState(false);
+  const [fixMode, setFixMode] = useState<'engine' | 'ai'>('engine');
   const [allowAiRepair, setAllowAiRepair] = useState(false);
   const [aiFixBusy, setAiFixBusy] = useState(false);
   const [planMotion, setPlanMotion] = useState<{ environment?: unknown; camera?: unknown; characters?: unknown[]; applied: string[]; unmatched: string[]; needs_pivot: { target: string; why: string }[] } | null>(null);
@@ -817,7 +819,12 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               </div>
               {coverage && <ul className="te-findings">{coverage.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>}
             </div>}
-            {record.artworkApproved && record.animation && <div className="stack" aria-label="Correct motion with AI">
+            {record.artworkApproved && record.animation && <div className="row gap wrap" role="radiogroup" aria-label="Motion correction mode">
+              <b className="small">Motion correction mode</b>
+              <label className="small row gap"><input type="radio" name={`fixmode-${index}`} checked={fixMode === 'engine'} onChange={() => setFixMode('engine')} /> Animation Engine (default: local rules, no AI requests)</label>
+              <label className="small row gap"><input type="radio" name={`fixmode-${index}`} checked={fixMode === 'ai'} onChange={() => setFixMode('ai')} /> AI Assisted (opt-in: sends a request to the selected provider)</label>
+            </div>}
+            {record.artworkApproved && record.animation && fixMode === 'ai' && <div className="stack" aria-label="Correct motion with AI">
               <label>Describe the change in your own words
                 <textarea rows={2} maxLength={500} value={aiFix} placeholder="e.g. make the walk heavier, or have the wave come after he turns" onChange={e => setAiFix(e.target.value)} disabled={aiFixBusy} />
               </label>
@@ -917,7 +924,19 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                   if (!previousMotion || !confirm('Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.')) return;
                   await localMotion({ operation:'undo', sourceRevision:previousMotion.revision });
                 }}>Undo latest</Btn>}
+                {previousMotion?.hasAnimation && <Btn kind="ghost" onClick={() => setCompareMode(!compareMode)} aria-pressed={compareMode}>{compareMode ? 'Hide before / after' : 'Compare with previous'}</Btn>}
               </div>
+              {compareMode && previousMotion?.hasAnimation && (
+                <div className="row gap wrap" aria-label="Before and after" style={{ alignItems: 'flex-start' }}>
+                  {[['Before (previous revision)', previousMotion.revision], ['After (this draft)', revision ?? '']].map(([label, rev]) => (
+                    <figure key={label} style={{ margin: 0 }}>
+                      <img className="animated-preview" alt={`${label} at ${previewTime.toFixed(1)} seconds`} style={{ maxWidth: 220 }} src={url(`${path}/preview?revision=${encodeURIComponent(rev)}&time=${previewTime}`)} />
+                      <figcaption className="muted small">{label} · {previewTime.toFixed(1)}s</figcaption>
+                    </figure>
+                  ))}
+                  <p className="muted small grow">Both show the same moment. Move the preview time above to compare other moments. Nothing here changes either revision.</p>
+                </div>
+              )}
             </fieldset>}
           </> : <p className="hint">Review and approve the layered artwork before asking for motion.</p>}
           </div>

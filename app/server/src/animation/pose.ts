@@ -34,7 +34,7 @@ export function parseTransform(text: string | undefined): Mat {
   return m;
 }
 
-const worldMatrix = (el: DrawingElement): Mat => {
+export const worldMatrix = (el: DrawingElement): Mat => {
   const chain: DrawingElement[] = [];
   for (let at: DrawingElement | undefined = el; at; at = at.parent) chain.unshift(at);
   return chain.reduce<Mat>((m, e) => mul(m, parseTransform(e.attr.transform)), I);

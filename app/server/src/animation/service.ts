@@ -15,6 +15,7 @@ import { buildAnimatedSketchPrompt } from './prompts.ts';
 import { combineCharacterRigs, extractCharacter, placeCharacter, selectCharacterRig } from './character-rig.ts';
 import { bindMotionClip, exportMotionClip } from './motion-clip.ts';
 import { inspectMotion, poseAt } from './pose.ts';
+import { inspectShapes } from './shape-inspect.ts';
 import { inspectFraming, suggestTracking } from '../render/camera-framing.ts';
 import type { Camera } from '../render/motion.ts';
 import { buildMotionTimeline } from './motion-timeline.ts';
@@ -338,7 +339,9 @@ export class AnimatedSvgStudio {
     const k=this.locate(id,index),e=this.get(k);
     if(!e?.animation)return bad('This scene has no saved animation to inspect yet.');
     const drawing=parseArtwork(e.svg),motion=readMotion(e.animation,drawing);
-    return inspectMotion(drawing,motion,readRig(e.rig,drawing,motion),options);
+    const report=inspectMotion(drawing,motion,readRig(e.rig,drawing,motion),options);
+    const shapes=inspectShapes(drawing,motion);
+    return {...report,findings:[...report.findings,...shapes],passed:report.passed&&!shapes.some(f=>f.severity==='error')};
   }
   editMotion(id:string, index:number, request:Record<string,unknown>) {
     const key = this.locate(id,index);
