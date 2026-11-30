@@ -476,7 +476,7 @@ export class AnimatedSvgStudio {
     return this.put(k,{...e,artworkApproved:true,state:'approved'});
   }
   start(id:string,i:number,b:Record<string,unknown>,kind:'animated_svg_generate'|'animated_svg_render'){
-    const k=this.locate(id,i), e=this.check(k,b.revision,kind==='animated_svg_generate');
+    const k=this.locate(id,i);this.s.creativeConfig.requireComplete(k.a.project_id,kind==='animated_svg_generate'?'generating scene animation':'rendering scene animation');const e=this.check(k,b.revision,kind==='animated_svg_generate');
     // JobRunner processes every project job serially, so generation, motion, and render requests can queue safely.
     if(kind==='animated_svg_generate'){
       const operation=b.operation??'scene';

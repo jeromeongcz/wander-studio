@@ -8,7 +8,7 @@ import { LLMProviderRegistry } from '../src/providers/llm/registry.ts';
 import { newResearchContent } from '../src/studios/research.ts';
 import type { TextLLMProvider } from '../src/providers/llm/types.ts';
 
-const sections = (n: number) => ({ title: 'Story', visual_style: 'dark_folklore', characters: [], sections: Array.from({ length: n }, (_, i) => ({ kind: i === 0 ? 'hook' : i === n - 1 ? 'cta' : 'main', text: `Scene ${i} of the old lantern story.`, visual: { setting: `place ${i}`, action: 'a lantern sways' } })) });
+const sections = (n: number) => ({ title: 'Story', visual_style: 'dark_folklore', characters: [], sections: Array.from({ length: n }, (_, i) => ({ kind: i === 0 ? 'hook' : i === n - 1 ? 'cta' : 'main', text: `Scene ${i} of the old lantern story.`, visual: { setting: `place ${i}`, action: 'a lantern sways' }, animation_plan: { mode: 'animated', duration: 3, beats: [{ start: 0, end: 2, actor: 'keeper', action: 'lifts the lantern' }] } })) });
 
 function rig(opts: { scenes?: number; failDirectionOnce?: boolean; gate?: Promise<void> } = {}) {
   const calls = { script: 0, direction: 0, failed: false };
@@ -25,12 +25,12 @@ function rig(opts: { scenes?: number; failDirectionOnce?: boolean; gate?: Promis
     } } as unknown as TextLLMProvider);
   const registry = new LLMProviderRegistry(); registry.register(mk('fake')); registry.register(mk('other')); registry.setActive('fake');
   const engine = new Engine(openDb());
-  const studio = new Studio(engine, {}, registry);
+  const studio = new Studio(engine, { creativeGate: 'enforce' }, registry);
   const p = createProject(engine, { name: 'T', languages: ['en'], formats: ['vertical_9x16'] });
   const art = (k: string) => engine.list(p, { kind: k as never })[0];
   const research = { ...newResearchContent('Story'), sources: [{ id: 's1', url: 'https://example.org' }], checklist: newResearchContent('x').checklist.map((k) => ({ ...k, done: true })) };
   engine.saveVersion(art('research').id, research, { actor: 'user' }); engine.submitForReview(art('research').id, 'user'); engine.approve(art('research').id, { actor: 'user' });
-  const run = async (o: Record<string, unknown> = {}) => { const r = studio.creative.start(p, { seconds: 45, scenes: 4, ...o }); await studio.jobs.idle(); return { ...r, job: studio.jobs.get(r.job.id) }; };
+  const run = async (o: Record<string, unknown> = {}) => { const r = studio.creative.start(p, { seconds: 45, scenes: 4, config: { animatedSvg: { mode: 'animated' } }, ...o }); await studio.jobs.idle(); return { ...r, job: studio.jobs.get(r.job.id) }; };
   return { engine, studio, p, art, calls, run, registry };
 }
 
@@ -98,7 +98,7 @@ test('the plan never switches provider: a changed provider refuses the job befor
   const t = rig();
   const pin = t.studio.pinAI('script');
   t.registry.setActive('other');
-  const job = t.studio.jobs.enqueue('creative_plan', { projectId: t.p, artifactId: t.art('script_base').id, params: { stages: ['script'], seconds: 45, scenes: 4, replace: false, reopen: false, ais: { script: pin } } });
+  const job = t.studio.jobs.enqueue('creative_plan', { projectId: t.p, artifactId: t.art('script_base').id, params: { stages: ['script'], replace: false, reopen: false, ais: { script: pin }, snapshot: { id: 'x', at: '', config: { seconds: 45, scenes: 4, notes: '', formats: ['vertical_9x16'], cinematic: {}, animatedSvg: { mode: 'animated' }, direction: { preset: 'natural', intensity: 'medium' }, languages: [] }, fingerprints: { script: 'a', storyboard: 'b', direction: 'c' } } } });
   await t.studio.jobs.idle();
   assert.equal(t.studio.jobs.get(job.id).state, 'failed');
   assert.equal(t.calls.script, 0);

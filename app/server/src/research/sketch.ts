@@ -198,6 +198,7 @@ export class SketchArtist {
    */
   start(storyboardId: string, o: { indexes?: unknown; reopen?: boolean; captionSpace?: boolean } = {}) {
     let { a, content } = this.storyboard(storyboardId);
+    this.s.creativeConfig.requireComplete(a.project_id, 'drawing scenes');
     if (!content) {
       this.s.seedStoryboard(storyboardId);
       ({ a, content } = this.storyboard(storyboardId));

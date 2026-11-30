@@ -27,12 +27,13 @@ export function promptScene(sc: Scene, n: number): PromptScene {
   return { scene_id: sc.scene_id!, n, title: cut(sc.title, 80), description: cut(sc.visual_description, 400), segment: cut(sc.segment_text, 240), seconds: Math.round(Math.max(0.5, Math.min(60, sc.target_duration || 4)) * 10) / 10, ...(known ? { known } : {}) };
 }
 
-export function buildDirectionPrompt(scenes: PromptScene[], opts: { category?: string; style?: string } = {}): string {
+export function buildDirectionPrompt(scenes: PromptScene[], opts: { category?: string; style?: string; prefs?: string } = {}): string {
   const lines = scenes.map((s) => `Scene ${s.n} (scene_id "${s.scene_id}", ${s.seconds}s): ${s.title}\n  Picture: ${s.description}${s.segment ? `\n  Narration: ${s.segment}` : ''}${s.known ? `\n  Already known: ${s.known}` : ''}`);
   return [
     'You plan the motion for scenes of a short faceless video. Plan only: describe who and what moves, when, and how. Do not describe how to draw or animate it.',
     opts.category ? `Video category: ${cut(opts.category, 60)}.` : '',
     opts.style ? `Visual style: ${cut(opts.style, 160)}.` : '',
+    opts.prefs ? `Project motion preferences: ${cut(opts.prefs, 400)}` : '',
     'Stay with what each scene’s picture and narration say; do not invent new story. Use few, simple beats. If a scene works best as a still picture, set "mode":"static" and leave out the motion fields.',
     '',
     ...lines,
@@ -136,9 +137,9 @@ export function localPlan(sc: Scene): SceneDirection | null {
 }
 
 /** Plans are reused when the same scene words, project style and AI setting were already answered (V3-AI-02). */
-export function cacheKey(ps: PromptScene, ctx: { category?: string; style?: string; provider: string; model: string | null; reasoning?: string | null }): string {
+export function cacheKey(ps: PromptScene, ctx: { category?: string; style?: string; prefs?: string; provider: string; model: string | null; reasoning?: string | null }): string {
   const { scene_id: _id, n: _n, ...words } = ps;
-  return createHash('sha256').update(JSON.stringify({ v: 1, words, category: cut(ctx.category, 60), style: cut(ctx.style, 160), provider: ctx.provider, model: ctx.model, reasoning: ctx.reasoning ?? null })).digest('hex');
+  return createHash('sha256').update(JSON.stringify({ v: 1, words, category: cut(ctx.category, 60), style: cut(ctx.style, 160), ...(ctx.prefs ? { prefs: cut(ctx.prefs, 400) } : {}), provider: ctx.provider, model: ctx.model, reasoning: ctx.reasoning ?? null })).digest('hex');
 }
 
 const hasPlan = (s: SceneDirection | undefined) => !!s && !!(s.characters?.length || s.environment || s.objects?.length || s.interactions?.length || s.beats?.length || s.gestures?.length || s.expressions?.length || s.environment_motion?.length || s.prop_motion?.length || s.camera);
@@ -177,7 +178,7 @@ export class DirectionWriter {
   }
 
   /** Which of the chosen scenes need the AI: the rest are planned locally or taken from earlier identical answers. */
-  private triage(projectId: string, ids: string[], ai: { provider: string; model: string | null; reasoning?: string | null }, fresh: boolean) {
+  private triage(projectId: string, ids: string[], ai: { provider: string; model: string | null; reasoning?: string | null }, fresh: boolean, prefs?: string) {
     const { scenes, style } = this.storyboard(projectId);
     const category = this.s.engine.getProject(projectId).category ?? undefined;
     const local: SceneDirection[] = [], cached: SceneDirection[] = [], ask: { sc: Scene; n: number; key: string }[] = [];
@@ -187,7 +188,7 @@ export class DirectionWriter {
       if (!sc) continue;
       const mine = localPlan(sc);
       if (mine) { local.push(mine); continue; }
-      const key = cacheKey(promptScene(sc, n), { category, style, ...ai });
+      const key = cacheKey(promptScene(sc, n), { category, style, prefs, ...ai });
       const hit = fresh ? undefined : (this.s.engine.db.prepare('SELECT plan FROM direction_cache WHERE key = ?').get(key) as { plan: string } | undefined);
       let plan: SceneDirection | undefined;
       try { plan = hit ? validateDirectionShape({ schema: 3, mode: 'animated', scenes: [{ ...JSON.parse(hit.plan), scene_id: id }] }).scenes[0] : undefined; } catch { plan = undefined; }
@@ -222,11 +223,11 @@ export class DirectionWriter {
   }
 
   async run(ctx: JobCtx) {
-    const p = ctx.params as { directionId: string; sceneIds: string[]; overwrite?: boolean; reopen?: boolean; fresh?: boolean };
+    const p = ctx.params as { directionId: string; sceneIds: string[]; overwrite?: boolean; reopen?: boolean; fresh?: boolean; prefs?: string; profile?: { preset?: string; intensity?: string } };
     const { provider: active, model, reasoning } = this.s.resolvePinnedAI(ctx.params.ai, 'direction');
     const dir = this.s.engine.get(p.directionId);
     const project = this.s.engine.getProject(dir.project_id);
-    const t = this.triage(dir.project_id, p.sceneIds, { provider: active.id, model: model ?? null, reasoning: reasoning ?? null }, p.fresh === true);
+    const t = this.triage(dir.project_id, p.sceneIds, { provider: active.id, model: model ?? null, reasoning: reasoning ?? null }, p.fresh === true, p.prefs);
     const { scenes, style } = t;
     const picked = t.ask;
     if (picked.length) {
@@ -240,7 +241,7 @@ export class DirectionWriter {
       if (ctx.signal.aborted) throw new EngineError('CANCELLED', `Cancelled after ${drafts.length} scene(s)`);
       const batch = picked.slice(b * MAX_BATCH, (b + 1) * MAX_BATCH);
       ctx.progress(b / Math.ceil(picked.length / MAX_BATCH), `Drafting scenes ${batch[0].n} to ${batch.at(-1)!.n} of ${scenes.length}. Finished batches are kept if you cancel.`);
-      const prompt = buildDirectionPrompt(batch.map((x) => promptScene(x.sc, x.n)), { category: project.category ?? undefined, style });
+      const prompt = buildDirectionPrompt(batch.map((x) => promptScene(x.sc, x.n)), { category: project.category ?? undefined, style, prefs: p.prefs });
       const answer = await ctx.checkpoint(`direction:${batch.map((x) => x.sc.scene_id).join('-')}`, { provider: active.id, model: model ?? null, prompt }, () => { requireBudget(this.s.engine, 'direction', dir.project_id, this.s.config.aiBudgets?.direction); return metered.generateText({ prompt, model, reasoning, signal: ctx.signal }); });
       const r = parseDirectionAnswer(String(answer), new Map(batch.map((x) => [x.sc.scene_id!, x.sc.target_duration || 4])));
       drafts.push(...r.scenes); repairs.push(...r.repairs); skipped.push(...r.skipped);
@@ -252,6 +253,8 @@ export class DirectionWriter {
     if (!drafts.length && picked.length) throw new EngineError('PROVIDER_ERROR', 'The AI’s answer had no usable scene plans. Nothing was changed.');
     const existing = this.s.engine.getContent(p.directionId) as AnimationDirectionContent | null;
     const merged = mergeDrafts(existing, drafts, p.overwrite === true);
+    // a brand-new plan starts with the project's chosen motion profile; an existing plan keeps its own (the person may have edited it)
+    if (!existing && p.profile && merged.content.profile) merged.content.profile = { intensity: (p.profile.intensity ?? 'medium') as never, ...(p.profile.preset && p.profile.preset !== 'natural' ? { preset: p.profile.preset as never } : {}) };
     if (merged.applied.length) this.s.save(p.directionId, merged.content, { actor: 'ai', reopen: p.reopen, provenance: { provider: active.id, model: model ?? null, reasoning: reasoning ?? null, job_id: ctx.job.id } });
     return { drafted: merged.applied.length, kept_existing: merged.kept.length, skipped: skipped.length, repairs: repairs.slice(0, 20), local: t.local.length, reused: t.cached.length, requests: Math.ceil(picked.length / MAX_BATCH) };
   }

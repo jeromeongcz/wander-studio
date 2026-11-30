@@ -54,6 +54,7 @@ import { ProjectLifecycle } from './project-lifecycle.ts';
 import { LocaleService } from './locale-service.ts';
 import { LexiconService } from './lexicon-service.ts';
 import { CreativePlan } from './research/creative-plan.ts';
+import { CreativeConfig } from './research/creative-config.ts';
 import { jobHandlers } from './job-handlers.ts';
 import { runPreflight } from './preflight.ts';
 import { scriptEstimate } from './studios/script.ts';
@@ -116,6 +117,7 @@ export class Studio {
   sketches: SketchArtist;
   directionWriter: DirectionWriter;
   creative: CreativePlan;
+  creativeConfig: CreativeConfig;
   characters: CharacterSheets;
   llm: LLMProviderRegistry;
   animation: AnimatedSvgStudio;
@@ -144,6 +146,7 @@ export class Studio {
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
     this.directionWriter = new DirectionWriter(this);
+    this.creativeConfig = new CreativeConfig(this);
     this.creative = new CreativePlan(this);
     this.characters = new CharacterSheets(engine);
     backfillSceneBasis(engine, this.animation); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
@@ -578,7 +581,7 @@ export class Studio {
    * newly drafted one. Scene ids of kept scenes do not change, so their pictures and approvals stay attached. The earlier version stays in
    * history. An approved storyboard is protected: it needs to be reopened first (the save refuses otherwise).
    */
-  reconcileStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean } = {}) {
+  reconcileStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before updating the storyboard from it');
@@ -589,7 +592,7 @@ export class Studio {
     const dropped = current.scenes.length - kept.length;
     const covered = new Set(kept.map((sc) => sc.script_segment_id));
     const category = this.engine.getProject(a.project_id).category ?? undefined;
-    const saved = this.engine.getProject(a.project_id).settings.cinematic;
+    const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
     const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
     const fresh = draft.scenes.filter((sc) => !covered.has(sc.script_segment_id));
     const scenes = b.sections.flatMap((sec) => [...kept.filter((sc) => sc.script_segment_id === sec.id), ...fresh.filter((sc) => sc.script_segment_id === sec.id)]);
@@ -601,7 +604,7 @@ export class Studio {
    * Draft the chosen scenes again from the script (their scene ids, order and script sections stay; everything the draft writes is replaced).
    * Other scenes are untouched. Deterministic: no AI request. The earlier version stays in history; approved work needs reopening first.
    */
-  redraftStoryboardScenes(storyboardId: string, sceneIds: string[], opts: { sceneSeconds?: number; draft?: boolean } = {}) {
+  redraftStoryboardScenes(storyboardId: string, sceneIds: string[], opts: { sceneSeconds?: number; draft?: boolean; cinematic?: unknown } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before redrafting scenes from it');
@@ -610,7 +613,7 @@ export class Studio {
     const wanted = new Set(sceneIds);
     if (![...wanted].every((id) => current.scenes.some((sc) => sc.scene_id === id))) throw new EngineError('VALIDATION', 'Unknown scene');
     const category = this.engine.getProject(a.project_id).category ?? undefined;
-    const saved = this.engine.getProject(a.project_id).settings.cinematic;
+    const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
     const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds: opts.sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
     const seen = new Map<string, number>();
     let redrafted = 0;
@@ -627,14 +630,14 @@ export class Studio {
     return { ...result, redrafted };
   }
 
-  seedStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean } = {}) {
+  seedStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (a.current_version_id) throw new EngineError('VALIDATION', 'This storyboard already has content; edit it instead of reseeding');
     // `draft` (the Creative Studio pipeline) plans from a saved script that is still waiting for approval; nothing is approved by doing so
     if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before generating a storyboard');
     const category = this.engine.getProject(a.project_id).category ?? undefined;
-    const saved = this.engine.getProject(a.project_id).settings.cinematic;
+    const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
     const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
     return this.save(storyboardId, draft, { actor: 'system' });
   }
@@ -807,6 +810,7 @@ export class Studio {
   /** User approval plus the follow-ups it implies: audio approval anchors scene timing and calibrates speech rate. */
   approve(id: string, note?: string) {
     const a = this.engine.get(id);
+    if (a.kind === 'scene_asset') this.creativeConfig.requireComplete(a.project_id, 'approving scene artwork'); // direct API calls cannot skip the creative plan
     this.engine.approve(id, { actor: 'user', note });
     if (a.kind === 'scene_asset') recordBasis(this.engine, this.engine.get(id), this.animation);
     if (a.kind === 'audio' || a.kind === 'caption') this.anchorScenes(a.project_id, a.lang_code!);

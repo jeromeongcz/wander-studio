@@ -54,6 +54,9 @@ const LANGUAGE: Record<string, string> = {
   taglish: 'natural spoken Taglish, the way Filipinos actually mix Tagalog and English',
 };
 
+/** Settings a Creative Studio run passes in from its snapshot, so the script is written from what was chosen when the run started and not from settings changed since. */
+export interface WriterConfig { formats?: string[]; cinematic?: unknown; animation?: unknown }
+
 export interface ScriptBrief {
   topic: string;
   angle?: string;
@@ -159,7 +162,7 @@ export class ScriptWriter {
     this.s = studio;
   }
 
-  private brief(scriptId: string, o: { seconds: unknown; scenes?: unknown; notes?: string }): ScriptBrief {
+  private brief(scriptId: string, o: { seconds: unknown; scenes?: unknown; notes?: string; config?: WriterConfig }): ScriptBrief {
     const art = this.s.engine.get(scriptId);
     if (art.kind !== 'script_base') throw bad('Scripts are written on the base script');
     const seconds = checkSeconds(o.seconds);
@@ -179,14 +182,14 @@ export class ScriptWriter {
       seconds,
       scenes,
       words: wordBudget(seconds, this.s.wpm(lang).wpm, scenes),
-      formats: (project.settings.formats as string[] | undefined) ?? ['vertical_9x16'],
+      formats: o.config?.formats ?? (project.settings.formats as string[] | undefined) ?? ['vertical_9x16'],
       notes: o.notes?.trim().slice(0, 600) || undefined,
-      cinematic: validateCinematic(project.settings.cinematic),
-      animation: project.settings.animatedSvg as AnimatedGenerationSettings|undefined,
+      cinematic: validateCinematic(o.config?.cinematic ?? project.settings.cinematic),
+      animation: (o.config?.animation ?? project.settings.animatedSvg) as AnimatedGenerationSettings|undefined,
     };
   }
 
-  prompt(scriptId: string, o: { seconds: unknown; scenes?: unknown; notes?: string }): string {
+  prompt(scriptId: string, o: { seconds: unknown; scenes?: unknown; notes?: string; config?: WriterConfig }): string {
     return buildScriptPrompt(this.brief(scriptId, o));
   }
 
@@ -205,7 +208,7 @@ export class ScriptWriter {
   }
 
   /** Ask the active AI provider for a script and save it as a draft. */
-  async generate(scriptId: string, o: { seconds: unknown; scenes?: unknown; notes?: string; reopen?: boolean }) {
+  async generate(scriptId: string, o: { seconds: unknown; scenes?: unknown; notes?: string; reopen?: boolean; config?: WriterConfig; signal?: AbortSignal; jobId?: string }) {
     const b = this.brief(scriptId, o);
     this.guard(scriptId, o.reopen); // before spending a run
     if (this.writing.has(scriptId)) throw new EngineError('BUSY', 'This script is already being written');
@@ -216,7 +219,7 @@ export class ScriptWriter {
       const projectId = this.s.engine.get(scriptId).project_id;
       requireBudget(this.s.engine, 'script', projectId, this.s.config.aiBudgets?.script);
       const reasoning = this.s.config.aiReasoning?.script;
-      const answer = await this.s.meter(active, { stage: 'script', project_id: projectId, model: this.s.modelForStage('script'), reasoning }).generateText({ prompt: buildScriptPrompt(b), model: this.s.modelForStage('script'), reasoning });
+      const answer = await this.s.meter(active, { stage: 'script', project_id: projectId, job_id: o.jobId, model: this.s.modelForStage('script'), reasoning }).generateText({ prompt: buildScriptPrompt(b), model: this.s.modelForStage('script'), reasoning, signal: o.signal });
       return this.store(scriptId, b, answer, o.reopen, { provider: active.id, model: this.s.modelForStage('script') ?? null, reasoning: reasoning ?? null });
     } finally {
       this.writing.delete(scriptId);

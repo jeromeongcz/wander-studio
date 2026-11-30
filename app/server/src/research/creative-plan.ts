@@ -1,6 +1,9 @@
 import { EngineError } from '../engine.ts';
 import type { Artifact } from '../engine.ts';
 import { ensureAnimationDirection } from '../pipeline.ts';
+import { ulid } from '../../../shared/src/index.ts';
+import { mergeDrafts } from './direction-writer.ts';
+import { readSettings } from '../animation/service.ts';
 import { artifactImpact } from '../scene-status.ts';
 import type { JobCtx } from '../jobs.ts';
 import type { Studio } from '../services.ts';
@@ -18,8 +21,16 @@ export const CREATIVE_STAGES = ['script', 'storyboard', 'direction'] as const;
 export type CreativeStage = (typeof CREATIVE_STAGES)[number];
 const LABEL: Record<CreativeStage, string> = { script: 'Script', storyboard: 'Storyboard', direction: 'Animation Direction' };
 
+export interface Snapshot {
+  id: string; at: string;
+  config: { seconds: number; scenes: number | null; notes: string; formats: string[]; cinematic: unknown; animatedSvg: ReturnType<typeof readSettings>; direction: { preset: string; intensity: string }; languages: { code: string; base: boolean; required: boolean }[] };
+  fingerprints: { script: string; storyboard: string; direction: string };
+}
+
 export interface CreativeOptions {
   stages?: unknown;
+  /** configuration to save first (seconds, scenes, notes, optionalLanguages, direction, cinematic, animatedSvg) */
+  config?: Record<string, unknown>;
   seconds?: unknown;
   scenes?: unknown;
   notes?: string;
@@ -79,14 +90,22 @@ export class CreativePlan {
     };
   }
 
-  /** Queue the plan. Checks everything that can be checked without spending a request, then returns the job and what it will do. */
+  /**
+   * Queue the plan. Saves any configuration sent with it (validated, one authoritative copy), checks everything that can be checked without
+   * spending a request, and freezes the settings and AI pins this run will use in an immutable snapshot stored on the job. Retries reuse the
+   * snapshot, so settings changed afterwards never leak into an existing run.
+   */
   start(projectId: string, o: CreativeOptions = {}) {
     const p = this.parts(projectId);
     const stages = this.stagesOf(o.stages);
     const e = this.s.engine;
     const busy = e.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND kind = 'creative_plan' AND state IN ('queued','running')").get(projectId) as { n: number };
     if (busy.n) throw new EngineError('BUSY', 'A creative plan is already being generated for this project. Wait for it or cancel it.');
-    if (stages.includes('script')) this.s.writer.prompt(p.base.id, { seconds: o.seconds, scenes: o.scenes, notes: o.notes }); // validates the brief and the approved research
+    const patch: Record<string, unknown> = { ...(o.config ?? {}), ...(o.seconds !== undefined ? { seconds: o.seconds } : {}), ...(o.scenes !== undefined ? { scenes: o.scenes } : {}), ...(o.notes !== undefined ? { notes: o.notes } : {}) };
+    const cfg = Object.keys(patch).length ? this.s.creativeConfig.save(projectId, patch) : this.s.creativeConfig.config(projectId);
+    if (cfg.issues.length) bad(cfg.issues[0], { issues: cfg.issues });
+    const writer = { formats: cfg.formats, cinematic: cfg.cinematic, animation: cfg.animatedSvg };
+    if (stages.includes('script')) this.s.writer.prompt(p.base.id, { seconds: cfg.seconds, scenes: cfg.picked ?? undefined, notes: cfg.notes || undefined, config: writer }); // validates the brief and the approved research
     else if (!p.base.current_version_id && stages.some((x) => x !== 'script')) throw new EngineError('NO_VERSION', 'Write or generate the script first: the storyboard and direction are planned from it.');
     if (!stages.includes('script') && stages.includes('direction') && !stages.includes('storyboard') && !p.sb.current_version_id) throw new EngineError('NO_VERSION', 'Draft the storyboard first: the direction is planned from its scenes.');
     const sceneIds = o.sceneIds === undefined ? undefined : (Array.isArray(o.sceneIds) && o.sceneIds.every((x) => typeof x === 'string') ? [...new Set(o.sceneIds as string[])] : bad('sceneIds must be a list of scene ids'));
@@ -102,50 +121,60 @@ export class CreativePlan {
     if (approved.length && o.reopen !== true) throw new EngineError('PROTECTED', `${approved.map((x) => LABEL[x]).join(' and ')} ${approved.length === 1 ? 'is' : 'are'} approved. Confirm reopening to replace ${approved.length === 1 ? 'it' : 'them'} (the approved version stays in history).`, { approved });
     const ais: Record<string, unknown> = {};
     if (stages.includes('script')) ais.script = this.s.pinAI('script', (o.ai?.script ?? undefined) as never);
-    if (stages.includes('direction')) ais.direction = this.s.pinAI('direction', (o.ai?.direction ?? undefined) as never);
-    const params = { stages, seconds: o.seconds, scenes: o.scenes, notes: o.notes?.slice(0, 600), sceneIds, replace: o.replace === true, reopen: o.reopen === true, ais };
+    if (stages.includes('direction') && cfg.animatedSvg.mode !== 'static') ais.direction = this.s.pinAI('direction', (o.ai?.direction ?? undefined) as never);
+    const snapshot = {
+      id: ulid(), at: new Date().toISOString(),
+      config: { seconds: cfg.seconds, scenes: cfg.picked, notes: cfg.notes, formats: cfg.formats, cinematic: cfg.cinematic, animatedSvg: cfg.animatedSvg, direction: { preset: cfg.direction.preset, intensity: cfg.direction.intensity }, languages: cfg.languages },
+      fingerprints: cfg.fingerprints,
+    };
+    const params = { stages, sceneIds, replace: o.replace === true, reopen: o.reopen === true, ais, snapshot };
     const job = this.s.jobs.enqueue('creative_plan', { projectId, artifactId: p.base.id, params });
-    return { job, stages, impact: this.impact(projectId, { stages, sceneIds }) };
+    return { job, stages, snapshot_id: snapshot.id, impact: this.impact(projectId, { stages, sceneIds }) };
   }
 
-  /** The job body: each stage is checkpointed, so a retry resumes after the last stage that finished and never repeats it. */
+  /** The job body: each stage is checkpointed, so a retry resumes after the last stage that finished and never repeats it. Uses only the job's snapshot. */
   async run(ctx: JobCtx) {
-    const prm = ctx.params as { stages: CreativeStage[]; seconds?: unknown; scenes?: unknown; notes?: string; sceneIds?: string[]; replace?: boolean; reopen?: boolean; ais: Record<string, { provider: string; model: string | null; reasoning?: string | null }> };
+    const prm = ctx.params as { stages: CreativeStage[]; sceneIds?: string[]; replace?: boolean; reopen?: boolean; ais: Record<string, { provider: string; model: string | null; reasoning?: string | null }>; snapshot: Snapshot };
+    const snap = prm.snapshot, cfg = snap.config;
     const projectId = ctx.job.project_id;
     const done: { stage: CreativeStage; summary: Record<string, unknown> }[] = [];
     const total = prm.stages.length;
     const guard = () => { if (ctx.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled'); };
+    const mode = cfg.animatedSvg.mode;
     for (const [i, stage] of prm.stages.entries()) {
       guard();
       const p = this.parts(projectId);
       const at = (f: number, msg: string) => ctx.progress((i + f) / total, `Step ${i + 1} of ${total}: ${LABEL[stage]}. ${msg}`);
       at(0, 'Starting.');
       if (stage === 'script') {
-        // never switch provider or model silently: the plan runs with what was pinned when it was queued
+        // never switch provider, model or effort silently: the plan runs with what was pinned when it was queued
         const pin = prm.ais.script, now = this.s.pinAI('script');
-        if (!pin || pin.provider !== now.provider || (pin.model ?? null) !== (now.model ?? null)) throw new EngineError('PROVIDER_ERROR', 'The AI provider or model changed after this plan was queued. Nothing was sent. Start it again with the one you want.');
-        const r = await ctx.checkpoint('creative:script', { seconds: prm.seconds, scenes: prm.scenes, notes: prm.notes ?? null }, async () => {
+        if (!pin || pin.provider !== now.provider || (pin.model ?? null) !== (now.model ?? null) || (pin.reasoning ?? null) !== (now.reasoning ?? null)) throw new EngineError('PROVIDER_ERROR', 'The AI provider, model or effort changed after this plan was queued. Nothing was sent. Start it again with the one you want.');
+        const r = await ctx.checkpoint('creative:script', { seconds: cfg.seconds, scenes: cfg.scenes, notes: cfg.notes, snapshot: snap.fingerprints.script }, async () => {
           at(0.1, 'Writing the script with the selected AI provider.');
-          const w = await this.s.writer.generate(p.base.id, { seconds: prm.seconds, scenes: prm.scenes, notes: prm.notes, reopen: prm.reopen });
+          // the request is abortable: cancelling stops it, and nothing is saved for a request that did not finish
+          const w = await this.s.writer.generate(p.base.id, { seconds: cfg.seconds, scenes: cfg.scenes ?? undefined, notes: cfg.notes || undefined, reopen: prm.reopen, signal: ctx.signal, jobId: ctx.job.id, config: { formats: cfg.formats, cinematic: cfg.cinematic, animation: cfg.animatedSvg } });
           return { sections: w.sections, requested: w.requested ?? null };
         });
+        this.s.creativeConfig.markGenerated(projectId, 'script', snap.fingerprints.script);
         done.push({ stage, summary: r });
       } else if (stage === 'storyboard') {
-        const r = await ctx.checkpoint('creative:storyboard', { sceneIds: prm.sceneIds ?? null }, async () => {
+        const r = await ctx.checkpoint('creative:storyboard', { sceneIds: prm.sceneIds ?? null, snapshot: snap.fingerprints.storyboard }, async () => {
           const base = this.s.engine.getContent(p.base.id) as ScriptContent | null;
           if (!base) throw new EngineError('NO_VERSION', 'There is no script to plan scenes from');
           if (p.sb.state === 'approved' && !prm.reopen) throw new EngineError('PROTECTED', 'The storyboard is approved');
           at(0.2, 'Planning scenes from the script (no AI request).');
           let detail: Record<string, number> = {};
-          if (prm.sceneIds && p.sb.current_version_id) detail = { redrafted: this.s.redraftStoryboardScenes(p.sb.id, prm.sceneIds, { draft: true }).redrafted };
+          if (prm.sceneIds && p.sb.current_version_id) detail = { redrafted: this.s.redraftStoryboardScenes(p.sb.id, prm.sceneIds, { draft: true, cinematic: cfg.cinematic }).redrafted };
           else {
-            const out = this.s.reconcileStoryboard(p.sb.id, undefined, { draft: true }) as { kept?: number; dropped?: number; added?: number };
+            const out = this.s.reconcileStoryboard(p.sb.id, undefined, { draft: true, cinematic: cfg.cinematic }) as { kept?: number; dropped?: number; added?: number };
             const total = (this.s.engine.getContent(p.sb.id) as StoryboardContent).scenes.length;
             detail = { kept: out.kept ?? 0, dropped: out.dropped ?? 0, added: out.added ?? total };
           }
           const sb = this.s.engine.getContent(p.sb.id) as StoryboardContent;
           return { scenes: sb.scenes.length, ...detail };
         });
+        this.s.creativeConfig.markGenerated(projectId, 'storyboard', snap.fingerprints.storyboard);
         done.push({ stage, summary: r });
       } else {
         const sb = this.s.engine.getContent(p.sb.id) as StoryboardContent | null;
@@ -156,14 +185,32 @@ export class CreativePlan {
         // replacing: every scene in scope; otherwise only scenes with no plan yet
         const ids = prm.sceneIds ?? (prm.replace ? all : all.filter((id) => !planned.has(id)));
         if (!ids.length) { done.push({ stage, summary: { drafted: 0, note: 'Every scene already has a plan' } }); continue; }
-        const r = await this.s.directionWriter.run({ ...ctx, progress: (f: number, msg?: string) => at(f, msg ?? ''), params: { directionId: p.dir.id, sceneIds: ids, overwrite: prm.replace === true || !!prm.sceneIds, fresh: prm.replace === true || !!prm.sceneIds, reopen: prm.reopen === true, ai: prm.ais.direction } } as JobCtx);
-        done.push({ stage, summary: r as Record<string, unknown> });
+        const profile = cfg.direction;
+        if (mode === 'static') {
+          // static projects need no motion plan from an AI: every scene in scope is planned as a still, locally
+          const r = await ctx.checkpoint('creative:direction', { ids, mode, snapshot: snap.fingerprints.direction }, async () => {
+            if (p.dir.state === 'approved' && !prm.reopen) throw new EngineError('PROTECTED', 'The animation direction is approved');
+            const merged = mergeDrafts(current, ids.map((scene_id) => ({ scene_id, mode: 'static' as const })), true);
+            if (!current) merged.content.profile = { intensity: profile.intensity as never, ...(profile.preset !== 'natural' ? { preset: profile.preset as never } : {}) };
+            this.s.save(p.dir.id, merged.content, { actor: 'system', reopen: prm.reopen });
+            return { drafted: merged.applied.length, local: merged.applied.length, requests: 0, note: 'Static project: scenes planned as stills without an AI request' };
+          });
+          done.push({ stage, summary: r });
+        } else {
+          const a = cfg.animatedSvg;
+          const on = (v: boolean) => (v ? 'on' : 'off');
+          const prefs = `visual mode ${a.mode}; animation complexity ${a.complexity}; character animation ${on(a.character)}; environment animation ${on(a.environment)}; dialogue and lip-sync ${on(a.dialogue)}; camera motion ${on(a.camera)}; motion profile ${profile.preset}, intensity ${profile.intensity}.${a.mode === 'mixed' ? ' Animate only the scenes that benefit; leave the rest still.' : ''}`;
+          const r = await this.s.directionWriter.run({ ...ctx, progress: (f: number, msg?: string) => at(f, msg ?? ''), params: { directionId: p.dir.id, sceneIds: ids, overwrite: prm.replace === true || !!prm.sceneIds, fresh: prm.replace === true || !!prm.sceneIds, reopen: prm.reopen === true, ai: prm.ais.direction, prefs, profile } } as JobCtx);
+          done.push({ stage, summary: r as Record<string, unknown> });
+        }
+        this.s.creativeConfig.markGenerated(projectId, 'direction', snap.fingerprints.direction);
       }
       at(1, 'Finished.');
     }
     const p = this.parts(projectId);
     const scenes = ((this.s.engine.getContent(p.sb.id) as StoryboardContent | null)?.scenes ?? []).length;
-    return { stages: done, scenes, next: 'Review the plan and approve it yourself. Nothing was approved.' };
+    const u = this.s.engine.db.prepare('SELECT COUNT(*) AS calls, SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END) AS unreported FROM ai_usage WHERE job_id = ?').get(ctx.job.id) as { calls: number; input: number | null; output: number | null; unreported: number | null };
+    return { stages: done, scenes, usage: { requests: u.calls, input_tokens: u.input, output_tokens: u.output, requests_without_token_counts: u.unreported ?? 0 }, next: 'Review the plan and approve it yourself. Nothing was approved.' };
   }
 
   /**
@@ -210,8 +257,9 @@ export class CreativePlan {
   async approve(projectId: string) {
     const p = this.parts(projectId);
     const e = this.s.engine;
-    const order = [p.base, ...p.langs, p.sb, p.dir];
-    const approved: string[] = [], skipped: { id: string; label: string; reason: string }[] = [];
+    const optional = this.s.creativeConfig.config(projectId).optionalLanguages;
+    const order = [p.base, ...p.langs.filter((l) => !optional.includes(l.lang_code ?? '')), p.sb, p.dir];
+    const approved: string[] = [], skipped: { id: string; label: string; reason: string }[] = p.langs.filter((l) => optional.includes(l.lang_code ?? '')).map((l) => ({ id: l.id, label: l.label, reason: 'optional language (not required)' }));
     for (const a0 of order) {
       const a = e.get(a0.id);
       if (a.state === 'approved') { skipped.push({ id: a.id, label: a.label, reason: 'already approved' }); continue; }

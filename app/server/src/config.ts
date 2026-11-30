@@ -3,6 +3,12 @@ import { dirname, join } from 'node:path';
 import type { TtsConfig } from './audio/tts.ts';
 
 export interface AppConfig {
+  /**
+   * Whether Visuals & Animation actions require the creative plan to be approved. Always enforced in the running app (server.ts never sets this and
+   * no route can). The older tests of artwork and archives build projects without a creative plan, so inside `node --test` the default is off
+   * unless a test passes 'enforce' (creative-gate.test.ts and creative-plan.test.ts do).
+   */
+  creativeGate?: 'enforce' | 'off';
   /** Application root: holds projects/, shared_assets/ and cache/. */
   root: string;
   /** Override ffprobe binary (default: Homebrew ffmpeg-full, then PATH). */
@@ -50,5 +56,5 @@ export function defaultRoot(): string {
 }
 
 export function resolveConfig(c: Partial<AppConfig> = {}): AppConfig {
-  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, aiBudgets: c.aiBudgets, aiReasoning: c.aiReasoning, aiProfile: c.aiProfile, videoModelsProvider: c.videoModelsProvider, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000 };
+  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, aiBudgets: c.aiBudgets, aiReasoning: c.aiReasoning, aiProfile: c.aiProfile, videoModelsProvider: c.videoModelsProvider, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000, creativeGate: c.creativeGate };
 }
