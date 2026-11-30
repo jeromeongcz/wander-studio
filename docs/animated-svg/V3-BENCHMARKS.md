@@ -49,3 +49,9 @@ frame decoded from the video: the mean difference is 1.8 out of 255 (worst 1.9),
 - **Apple Silicon and hardware encoders (REN-03):** not available here.
 - One machine, one run each; no variance, no long (multi-minute) clip, no multi-scene composition timing beyond the existing tests.
 - 1080p timings use a 2 s clip and 720p a 4 s clip, so the multi-minute figures are extrapolated from per-frame cost and are marked as such.
+
+## A longer run (V2 REN-04)
+Run: `node scripts/benchmark-long.mjs <out-dir>`; raw numbers `V3-BENCHMARK-LONG.json`. Same machine (4 cores), one run.
+- **A 60-second layered scene** (the forest scene's 50 groups and effects compiled for 60 s; the walk finishes early, every other effect keeps running), 720x1280 at 24 fps, resvg: **1440 frames in 127.6 s wall, 49.9 s CPU, 396 MB peak, 3.6 MB file**, about 89 ms a frame, 2.1x real time. This agrees with the shorter runs (103 ms a frame at the same preset), so cost scales with frames, not with clip length.
+- **A 180-second final encode** (that clip three times, standing in for three scenes) scaled to 1080x1920 at 30 fps with an audio bed, libx264 fast, crf 20: **75.6 s wall, 277.8 s CPU (about 3.7 cores busy), 21 MB output**. The encoder uses all four cores, so a final render is CPU-bound and about 0.4x real time here.
+- **Not measured:** memory of the final encode (the measuring loop could not sample while the encode blocked it), output quality beyond the file size, and a real multi-scene composition through the whole render service (this encode is representative of its encode step, not the whole pipeline). Output quality was not judged; see the forest acceptance run for frames that were looked at.

@@ -1,0 +1,25 @@
+{
+  "when": "2026-11-30T02:40:41.744Z",
+  "machine": {
+    "cores": 4,
+    "model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "node": "v22.23.5"
+  },
+  "runs": [
+    {
+      "what": "60 s scene clip, balanced 720x1280 @24",
+      "frames": 1440,
+      "wall_s": 127.6,
+      "cpu_s": 49.94,
+      "peak_mb": 396,
+      "bytes": 3586179
+    },
+    {
+      "what": "final encode of 180 s (3 scene clips) to 1080x1920 @30 with audio",
+      "wall_s": 75.57,
+      "cpu_s": 277.75,
+      "peak_mb": 0,
+      "bytes": 21095461
+    }
+  ]
+}

@@ -92,7 +92,7 @@ Phase 4 uses smaller composition proxies, verified render caches, shared render 
 - [x] REN-01 (medium, potential concurrency issue): per-cache-key locking and request deduplication; test concurrent writers, cancellation and interrupted publication. *Done (tested): `RenderCache.ensure` now builds once per cache key: concurrent requests for the same output wait for the one build and reuse it (4 requests, 1 build), different keys build in parallel, a cancelled builder is taken over by a waiting request, a cancelled waiter simply leaves, and an interrupted or failed build publishes nothing (no partial file or manifest) and reports to every waiter. Writes were already atomic (unique temporary names, then rename).*
 - [x] REN-02 (medium, enhancement): cache cleanup and configurable storage limits; protect active renders. *Done (tested): a configurable limit (`PUT /cache/limit`, 50 MB and up, saved in the new `app_settings` table, shown and editable in Settings → Cache) is enforced before each render; pruning never runs while a render or check is running, never touches files written in the last 15 minutes or partial outputs still being written, and removes oldest finished files first. An explicit Clear cache still clears finished files. The Settings cache card was reading fields the server never sent; it now shows the real total, per-folder sizes and the limit.*
 - [ ] REN-03 (medium, verification): verify hardware acceleration on Apple Silicon, including CPU fallback.
-- [ ] REN-04 (medium, verification): benchmark longer complex multi-scene videos; record environment, timing, memory and output quality.
+- [x] REN-04 (medium, verification): benchmark longer complex multi-scene videos; record environment, timing, memory and output quality. *Done with disclosed limits: a 60-second layered scene (1440 frames) rendered in 127.6 s wall / 49.9 s CPU / 396 MB, and a 180-second 1080x1920 final encode in 75.6 s wall / 277.8 s CPU, on a 4-core machine, one run each; the encode's memory and a full multi-scene composition through the render service were not measured. Details and the environment are in `docs/animated-svg/V3-BENCHMARKS.md`.*
 
 ### Phase 4 extension — Resource-aware production queue
 
@@ -100,7 +100,7 @@ Phase 4 uses smaller composition proxies, verified render caches, shared render 
 
 ## Phase 5 — feature/production-workflow
 
-- [ ] Storyboard and multi-shot editing, continuity, reusable library, visual style, sound design, video editor, quality inspector.
+- [x] Storyboard and multi-shot editing, continuity, reusable library, visual style, sound design, video editor, quality inspector. *Audit, closed as an umbrella: storyboard and multi-scene editing, continuity (plan continuity notes, character sheets, project style and palette checks), the reusable library (assets, layers, rigs, motion presets), visual style (project style spec), sound design (mix, ambience, per-scene music, effects), the video editor (timeline editor with drag editing) and the quality inspector (timeline, shape and rendered-video checks) all exist and are individually documented above. Not part of this: authenticated mobile access and the Phase 7 modularization item, which stay open.*
 
 ### Phase 5 extension — Hybrid production quality and asset lifecycle
 
