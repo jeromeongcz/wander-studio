@@ -313,6 +313,13 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   app.post('/artifacts/:id/animated-svg/:index/restore', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.restoreRevision(id,i,body(req));});
   app.post('/artifacts/:id/animated-svg/:index/from-still', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.copyApprovedStill(id,i,body(req).revision);});
   app.post('/artifacts/:id/animated-svg/:index/approve-artwork', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.approveArtwork(id,i,body(req).revision);});
+  app.post('/artifacts/:id/animated-svg/:index/motion/correction', async(req,reply)=>{
+    const {id,i}=sceneAnimation(req),controller=new AbortController();
+    const abort=()=>controller.abort(new EngineError('CANCELLED','Motion preview cancelled'));
+    req.raw.once('aborted',abort);reply.raw.once('close',abort);
+    try{return await studio.animation.correctMotion(id,i,body(req),controller.signal);}
+    finally{req.raw.removeListener('aborted',abort);reply.raw.removeListener('close',abort);}
+  });
   app.post('/artifacts/:id/animated-svg/:index/motion/edit', async (req) => {
     const {id,i}=sceneAnimation(req);
     return studio.animation.editMotion(id,i,body(req));

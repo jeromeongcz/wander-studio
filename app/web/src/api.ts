@@ -33,7 +33,7 @@ async function request<T>(method: string, path: string, body?: unknown, init: Re
 
 export const api = {
   get: <T = any>(p: string) => request<T>('GET', p),
-  post: <T = any>(p: string, b: unknown = {}) => request<T>('POST', p, b),
+  post: <T = any>(p: string, b: unknown = {}, init:RequestInit = {}) => request<T>('POST', p, b,init),
   put: <T = any>(p: string, b: unknown) => request<T>('PUT', p, b),
   patch: <T = any>(p: string, b: unknown) => request<T>('PATCH', p, b),
   del: <T = any>(p: string) => request<T>('DELETE', p),

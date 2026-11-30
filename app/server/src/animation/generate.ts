@@ -474,7 +474,7 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
       const output = await provider.generateText({
         model, prompt: request, signal: opSignal, tools: '',
         onRequest:id=>{lastRequestId=id;o.onRequest?.(stage??'sourceReview',id);if(stage&&['baseArtwork','motion'].includes(stage)&&sentStages.has(stage))provider.reportFeedback?.(id,'retry');if(stage)sentStages.add(stage);},
-        workflowStage:({baseArtwork:'artwork',motion:'animation',artDirection:'visualDirection',composition:'visualDirection',anatomy:'minorCorrection',lighting:'minorCorrection',texture:'minorCorrection',environmentMaterials:'minorCorrection',targetedCorrections:'complexCorrection',animationPreparation:'motionPlanning'} as Record<string,WorkflowStage>)[stage??'']??'inspection',
+        workflowStage:o.refineMotion?'motionCorrection':({baseArtwork:'artwork',motion:'animation',artDirection:'visualDirection',composition:'visualDirection',anatomy:'minorCorrection',lighting:'minorCorrection',texture:'minorCorrection',environmentMaterials:'minorCorrection',targetedCorrections:'complexCorrection',animationPreparation:'motionPlanning'} as Record<string,WorkflowStage>)[stage??'']??'inspection',
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(o.onTokenUsage ? { onUsage: (usage: LLMTokenUsage) => o.onTokenUsage?.(label, usage) } : {}),
       });
