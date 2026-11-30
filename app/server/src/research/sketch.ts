@@ -1,4 +1,6 @@
 import type { TextLLMProvider } from '../providers/llm/types.ts';
+import { specText } from '../style-spec.ts';
+import type { StyleSpec } from '../style-spec.ts';
 import { requireBudget } from '../ai-budget.ts';
 import { professionalIllustrationGuidance } from '../animation/generate.ts';
 // Storyboard sketch frames: Claude (with no tools) draws one vector illustration per scene. The vector file is untrusted
@@ -266,7 +268,7 @@ export class SketchArtist {
     const format = (project.settings.formats as string[] | undefined)?.[0] ?? 'vertical_9x16';
     const size = FRAME[format] ?? FRAME.vertical_9x16;
     const captionSpace = project.settings.reserve_caption_space === true;
-    return buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: content!.scenes.length, styleNotes: content!.style_notes, captionSpace });
+    return buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: content!.scenes.length, styleNotes: [content!.style_notes, specText((project.settings as { styleSpec?: StyleSpec }).styleSpec), scene.scene_id ? this.s.characterText(a.project_id, scene.scene_id) : ''].filter(Boolean).join('\n'), captionSpace });
   }
 
   /**
@@ -334,7 +336,7 @@ export class SketchArtist {
     const size = FRAME[format] ?? FRAME.vertical_9x16;
     const scene = sb.scenes[index];
     const captionSpace = o.captionSpace ?? project.settings.reserve_caption_space === true;
-    const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: sb.style_notes, captionSpace });
+    const prompt = buildSketchPrompt(scene, { size, category: project.category ?? undefined, number: index + 1, total: sb.scenes.length, styleNotes: [sb.style_notes, specText((project.settings as { styleSpec?: StyleSpec }).styleSpec), scene.scene_id ? this.s.characterText(projectId, scene.scene_id) : ''].filter(Boolean).join('\n'), captionSpace });
     let call = 0;
     const generate = (instructions: string) => ctx.checkpoint(`sketch:${scene.scene_id}:response:${++call}`, { provider: active.id, model: model ?? null, prompt: instructions }, () => { requireBudget(this.s.engine, 'storyboard', projectId, this.s.config.aiBudgets?.storyboard); return this.s.meter(active, { stage: 'storyboard', project_id: projectId, job_id: ctx.job.id, model, reasoning: this.s.config.aiReasoning?.storyboard }).generateText({ prompt: instructions, model, reasoning: this.s.config.aiReasoning?.storyboard, signal: o.signal }); });
     let svg: string;

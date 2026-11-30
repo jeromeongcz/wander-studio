@@ -457,6 +457,10 @@ const MIGRATIONS: string[] = [
 
   // small app-wide settings that are not AI settings (for example the render cache size limit)
   `CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+
+  // reusable character identity sheets: stable ids, traits, per-trait locks, view and rig references (CON-01)
+  `CREATE TABLE character_sheets (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, traits_json TEXT NOT NULL, locks_json TEXT NOT NULL, views_json TEXT NOT NULL, rig_ref TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE INDEX idx_character_sheets_project ON character_sheets(project_id);`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

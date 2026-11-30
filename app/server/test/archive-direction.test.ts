@@ -109,3 +109,23 @@ test('a stored quality-check result travels with its render in an archive', asyn
   assert.equal((await dst.call('POST', '/archive/restore', { path: arch.json.path })).status, 201);
   assert.equal((dst.engine.db.prepare("SELECT checked_at FROM render_qc WHERE render_id = 'R1'").get() as any).checked_at, '2000-01-01T00:00:00.000Z');
 });
+
+test('character sheets and the project style round-trip through archive and restore, and a copy gets new sheet ids', async () => {
+  const src = boot();
+  const p = await planned(src);
+  const sheet = (await src.call('POST', `/projects/${p.id}/characters`, { name: 'Mira', traits: { hair: 'braid', palette: ['#cc3333'] }, locks: { hair: true } })).json;
+  await src.call('PUT' as never, `/projects/${p.id}/style-spec`, { style: { art_style: 'storybook', palette: ['#335577'], locked: true } });
+  const arch = (await src.call('POST', `/projects/${p.id}/archive`, {})).json;
+  const dst = boot();
+  assert.equal((await dst.call('POST', '/archive/restore', { path: arch.path })).status, 201);
+  const restored = (await dst.call('GET', `/projects/${p.id}/characters`)).json;
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].id, sheet.id, 'the stable id survives a same-id restore');
+  assert.deepEqual(restored[0].locks, { hair: true });
+  assert.equal((await dst.call('GET', `/projects/${p.id}/style-spec`)).json.style.art_style, 'storybook');
+  const copy = (await src.call('POST', '/archive/restore', { path: arch.path, as_copy: true })).json.projectId as string;
+  const copied = (await src.call('GET', `/projects/${copy}/characters`)).json;
+  assert.equal(copied.length, 1);
+  assert.notEqual(copied[0].id, sheet.id, 'a copy gets its own sheet id');
+  assert.equal(copied[0].name, 'Mira');
+});

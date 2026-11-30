@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { specText } from '../style-spec.ts';
+import type { StyleSpec } from '../style-spec.ts';
 import { mkdir, mkdtemp, readFile, rm, lstat, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { EngineError, canonical } from '../engine.ts';
@@ -115,7 +117,7 @@ export class AnimatedSvgStudio {
     if(!scene?.scene_id)throw new EngineError('NOT_FOUND','Save the storyboard scene first.');
     const project=this.s.engine.getProject(a.project_id);
     const format=(project.settings.formats as string[]|undefined)?.[0]??'vertical_9x16';
-    return {a,scene,sceneId:scene.scene_id,project,format,index,size:FRAME[format]??FRAME.vertical_9x16,total:c!.scenes.length,styleNotes:c!.style_notes};
+    return {a,scene,sceneId:scene.scene_id,project,format,index,size:FRAME[format]??FRAME.vertical_9x16,total:c!.scenes.length,styleNotes:[c!.style_notes,specText((project.settings as {styleSpec?:StyleSpec}).styleSpec)].filter(Boolean).join('\n')+(scene.scene_id&&this.s.characterText(a.project_id,scene.scene_id)?'\n'+this.s.characterText(a.project_id,scene.scene_id):'')};
   }
   private get(k:Key):Stored|null {
     const row=this.s.engine.db.prepare('SELECT package_json FROM animated_svg_scenes WHERE storyboard_id=? AND scene_id=?').get(k.a.id,k.sceneId) as {package_json:string}|undefined;

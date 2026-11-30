@@ -1,4 +1,5 @@
 import { requireJobResources } from './job-resources.ts';
+import { CharacterSheets } from './character-sheets.ts';
 import { AI_STAGES, REASONING } from './llm-settings.ts';
 import { profileReasoning } from './ai-profiles.ts';
 import { createHash } from 'node:crypto';
@@ -110,6 +111,7 @@ export class Studio {
   writer: ScriptWriter;
   sketches: SketchArtist;
   directionWriter: DirectionWriter;
+  characters: CharacterSheets;
   llm: LLMProviderRegistry;
   animation: AnimatedSvgStudio;
   constructor(engine: Engine, config: Partial<AppConfig> = {}, llm?: LLMProviderRegistry) {
@@ -131,8 +133,16 @@ export class Studio {
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
     this.directionWriter = new DirectionWriter(this);
+    this.characters = new CharacterSheets(engine);
     backfillSceneBasis(engine, this.animation); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
     migrateProjectsToDirection(engine); // projects made before the eight-step workflow gain an (unapproved) Animation Direction
+  }
+
+  /** Character sheets for the characters that this scene's Animation Direction plan names, as words for a drawing request. */
+  characterText(projectId: string, sceneId: string): string {
+    const [dir] = this.engine.list(projectId, { kind: 'animation_direction' });
+    const c = dir?.current_version_id ? (this.engine.getContent(dir.id) as { scenes?: { scene_id: string; characters?: string[] }[] } | null) : null;
+    return this.characters.textFor(projectId, c?.scenes?.find((s) => s.scene_id === sceneId)?.characters);
   }
 
   /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */

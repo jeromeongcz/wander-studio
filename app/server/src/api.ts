@@ -2,6 +2,8 @@ import { publicProviderConfig } from './redact.ts';
 import Fastify from 'fastify';
 import { createReadStream, existsSync } from 'node:fs';
 import { isInside } from './platform.ts';
+import { execFileSync } from 'node:child_process';
+import { ffmpegBinary } from './media.ts';
 import { join, basename, extname } from 'node:path';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { ulid } from '../../shared/src/index.ts';
@@ -25,6 +27,8 @@ import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequireme
 import { assetProgress } from './job-progress.ts';
 import { summarizeUsage } from './ai-usage.ts';
 import { budgetStatus } from './ai-budget.ts';
+import { validateStyleSpec, checkAgainstSpec, svgColours, pixelColours } from './style-spec.ts';
+import type { StyleSpec } from './style-spec.ts';
 import { benchmarkReport, compareSettings } from './ai-benchmark.ts';
 import { artifactImpact, backfillSceneBasis, renderFreshness, sceneStatus } from './scene-status.ts';
 import type { Timeline } from './render/timeline.ts';
@@ -55,6 +59,7 @@ const STATUS: Record<string, number> = {
   RENDER_INPUT: 422,
   RENDER_VERIFY: 500,
   DUPLICATE_PROJECT: 409,
+  DUPLICATE: 409,
   PREFLIGHT: 503,
   RESOURCE_LIMIT: 503,
   STALE_CHECKPOINT: 409,
@@ -889,6 +894,65 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return { stages: AI_STAGES.map((st) => ({ ...budgetStatus(studio.engine, st, project, config.aiBudgets?.[st]), reasoning: config.aiReasoning?.[st] ?? null })) };
   });
   // What every stage will use right now, where each setting comes from, and what each profile would recommend (AI-DEF-03/04/05).
+  // ---- character identity sheets (CON-01) ----
+  app.get('/projects/:id/characters', async (req) => studio.characters.list((req.params as { id: string }).id));
+  app.post('/projects/:id/characters', async (req, reply) => reply.status(201).send(studio.characters.create((req.params as { id: string }).id, body(req))));
+  app.put('/characters/:id', async (req) => studio.characters.update((req.params as { id: string }).id, body(req)));
+  app.delete('/characters/:id', async (req) => { studio.characters.delete((req.params as { id: string }).id); return { ok: true }; });
+  // do the scenes that name a character still carry that character's colours?
+  app.get('/artifacts/:id/character-check', async (req) => {
+    const a = studio.engine.get((req.params as { id: string }).id);
+    if (a.kind !== 'storyboard') throw new EngineError('VALIDATION', 'Not a storyboard');
+    const sheets = studio.characters.list(a.project_id);
+    const [dir] = studio.engine.list(a.project_id, { kind: 'animation_direction' });
+    const plan = dir?.current_version_id ? (studio.engine.getContent(dir.id) as { scenes?: { scene_id: string; characters?: string[] }[] } | null)?.scenes ?? [] : [];
+    const content = studio.engine.getContent(a.id) as { scenes?: { scene_id?: string; title?: string }[] } | null;
+    const animated = studio.animation.list(a.id) as ({ svg?: string } | null)[];
+    const rows: unknown[] = [];
+    for (const [i, sc] of (content?.scenes ?? []).entries()) {
+      const names = new Set((plan.find((p) => p.scene_id === sc.scene_id)?.characters ?? []).map((n) => n.toLowerCase()));
+      const svg = animated[i]?.svg;
+      for (const sheet of sheets.filter((s) => names.has(s.name.toLowerCase()))) {
+        const r = svg ? studio.characters.paletteCoverage(sheet, svgColours(svg)) : { coverage: null, missing: [], finding: null };
+        rows.push({ index: i, scene_id: sc.scene_id, title: sc.title, character_id: sheet.id, character: sheet.name, has_picture: !!svg, ...r });
+      }
+    }
+    return { characters: sheets.length, checks: rows, note: 'Colours are read from layered animated artwork; a picture drawn as a still is not read here.' };
+  });
+  // ---- project visual style (CON-02) ----
+  app.get('/projects/:id/style-spec', async (req) => ({ style: ((studio.engine.getProject((req.params as { id: string }).id).settings as { styleSpec?: StyleSpec }).styleSpec) ?? null }));
+  app.put('/projects/:id/style-spec', async (req) => {
+    const id = (req.params as { id: string }).id;
+    const p = studio.engine.getProject(id);
+    const spec = body(req).style === null ? null : validateStyleSpec(body(req).style);
+    const { styleSpec: _old, ...rest } = p.settings as Record<string, unknown>;
+    studio.engine.db.prepare('UPDATE projects SET settings_json = ? WHERE id = ?').run(JSON.stringify(spec ? { ...rest, styleSpec: spec } : rest), id);
+    return { style: spec, note: 'Applies to drawings made from now on. Existing and approved scenes are not changed.' };
+  });
+  // how close each scene's colours are to the project palette, before the person approves it
+  app.get('/artifacts/:id/style-check', async (req) => {
+    const a = studio.engine.get((req.params as { id: string }).id);
+    if (a.kind !== 'storyboard') throw new EngineError('VALIDATION', 'Not a storyboard');
+    const spec = (studio.engine.getProject(a.project_id).settings as { styleSpec?: StyleSpec }).styleSpec;
+    const content = studio.engine.getContent(a.id) as { scenes?: { scene_id?: string; title?: string; visual_style?: string }[] } | null;
+    const animated = studio.animation.list(a.id) as ({ svg?: string } | null)[];
+    const sketches = studio.sketches.list(a.id) as ({ asset_id?: string } | null)[];
+    const scenes = [];
+    for (const [i, sc] of (content?.scenes ?? []).entries()) {
+      let used: { colour: string; count: number }[] | null = null;
+      if (animated[i]?.svg) used = svgColours(animated[i]!.svg!);
+      else if (sketches[i]?.asset_id) {
+        try {
+          const asset = studio.assets.get(sketches[i]!.asset_id!);
+          const raw = execFileSync(ffmpegBinary(studio.config.ffprobePath), ['-v', 'error', '-i', join(studio.config.root, asset.rel_path), '-vf', 'scale=24:24:flags=area', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 20 });
+          used = pixelColours(raw);
+        } catch { used = null; }
+      }
+      const r = used ? checkAgainstSpec(used, spec, sc.visual_style) : { checked: false, palette_match: null, off_palette: [], findings: [] };
+      scenes.push({ index: i, scene_id: sc.scene_id, title: sc.title, has_picture: !!used, ...r });
+    }
+    return { has_spec: !!spec, locked: !!spec?.locked, scenes };
+  });
   app.get('/ai/assignments', async () => ({
     profile: config.aiProfile ?? 'balanced',
     profiles: Object.entries(PROFILE_INFO).map(([id, v]) => ({ id, ...v, stages: AI_STAGES.map((stage) => ({ stage, ...profileRecommendation(id, stage) })) })),
