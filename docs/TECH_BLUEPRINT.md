@@ -1,6 +1,6 @@
 # Wander AI Director — Technical Blueprint (Phase 0)
 
-Status: draft for user review. No application code exists yet.
+Status: original design, kept for intent and known gaps. Stale in places (the database is `node:sqlite`, not better-sqlite3/Drizzle; the stack table below is the Phase 0 choice). For how the code is laid out now, see `ARCHITECTURE.md`.
 
 ## Host (audited 2026-11-25)
 Apple M1 (arm64), 16 GB RAM, 211 GB free, Node 22.23, npm 10.9, git, Homebrew.
