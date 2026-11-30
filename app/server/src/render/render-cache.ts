@@ -26,7 +26,29 @@ export class RenderCache {
     return fingerprint;
   }
 
-  async ensure(path: string, build: (temporary: string) => Promise<void>, signal?: AbortSignal) {
+  // one build per cache key at a time: a second request for the same output waits for the first and reuses it (REN-01)
+  private inflight = new Map<string, Promise<{ path: string; cached: boolean; hash: string }>>();
+
+  async ensure(path: string, build: (temporary: string) => Promise<void>, signal?: AbortSignal): Promise<{ path: string; cached: boolean; hash: string }> {
+    for (;;) {
+      signal?.throwIfAborted();
+      const running = this.inflight.get(path);
+      if (!running) break;
+      try {
+        const done = await running;
+        return { ...done, cached: true };
+      } catch (e) {
+        // the other request failed or was cancelled. If this one was not cancelled it takes over; a real failure of the build is not hidden.
+        const code = (e as { code?: string; name?: string }).code ?? (e as Error).name;
+        if (code !== 'CANCELLED' && code !== 'AbortError') throw e;
+      }
+    }
+    const mine = this.build(path, build, signal);
+    this.inflight.set(path, mine);
+    try { return await mine; } finally { if (this.inflight.get(path) === mine) this.inflight.delete(path); }
+  }
+
+  private async build(path: string, build: (temporary: string) => Promise<void>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const manifest = path + '.verified.json';
     try {

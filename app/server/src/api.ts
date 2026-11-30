@@ -1039,7 +1039,15 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
     return reply.status(202).send(studio.jobs.retry((req.params as { id: string }).id, {fromStage:body(req).fromStage}));
   });
   app.delete('/jobs/:id', async (req) => studio.jobs.delete((req.params as { id: string }).id));
-  app.get('/cache', async () => studio.cache.stats());
+  app.get('/cache', async () => ({ ...(await studio.cache.stats()), limit_bytes: studio.cache.limit(), busy: studio.cache.isBusy() }));
+  app.put('/cache/limit', async (req) => {
+    const mb = body(req).max_mb;
+    if (mb === null) { studio.engine.db.prepare("DELETE FROM app_settings WHERE key = 'cache_max_bytes'").run(); return { limit_bytes: null }; }
+    if (typeof mb !== 'number' || !Number.isFinite(mb) || mb < 50 || mb > 1_000_000) throw new EngineError('VALIDATION', 'Choose a limit from 50 MB to 1,000,000 MB, or null for none.');
+    const bytes = Math.round(mb * 1024 * 1024);
+    studio.engine.db.prepare("INSERT INTO app_settings (key, value) VALUES ('cache_max_bytes', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(bytes));
+    return { limit_bytes: bytes, ...(await studio.cache.enforceLimit()) };
+  });
   app.post('/cache/prune', async (req) => {
     const b = body(req);
     return studio.cache.prune({ olderThanDays: b.older_than_days, maxBytes: b.max_bytes });

@@ -16,6 +16,10 @@ const PRUNABLE = ['scene_clips', 'mix', 'effects', 'ass', 'preview', 'uploads'];
 /** Scene clips, mixes and caption scripts are rebuildable, so pruning them only costs re-render time. Nothing outside cache/ is ever touched. */
 export class CacheService {
   config: AppConfig;
+  /** true while a render or quality check is running: nothing is pruned then, so an output being written or read is never removed */
+  isBusy: () => boolean = () => false;
+  /** the configured storage limit in bytes (null = none), kept by the caller */
+  limit: () => number | null = () => null;
   constructor(config: AppConfig) {
     this.config = config;
   }
@@ -48,10 +52,20 @@ export class CacheService {
     return { total_bytes: total, dirs };
   }
 
-  async prune(opts: { olderThanDays?: number; maxBytes?: number } = {}) {
+  /** Keep the cache within the configured limit, oldest files first. A no-op without a limit or while a render is running. */
+  async enforceLimit(ignoreBusy = false) {
+    const max = this.limit();
+    if (max === null) return { skipped: 'no limit set' as const, removed_files: 0, freed_bytes: 0 };
+    return this.prune({ maxBytes: max, ignoreBusy });
+  }
+
+  async prune(opts: { olderThanDays?: number; maxBytes?: number; ignoreBusy?: boolean } = {}) {
+    // protect active work: never prune while a render runs, and never touch anything written in the last 15 minutes
+    if (!opts.ignoreBusy && this.isBusy()) return { skipped: 'a render is running; nothing was removed' as const, removed_files: 0, freed_bytes: 0 };
+    const FRESH = 15 * 60_000;
     const cutoff = opts.olderThanDays !== undefined ? Date.now() - opts.olderThanDays * 86_400_000 : null;
     const all: F[] = [];
-    for (const d of PRUNABLE) all.push(...(await this.files(d)));
+    for (const d of PRUNABLE) all.push(...(await this.files(d)).filter((f) => (f.tmp ? Date.now() - f.mtime > 3_600_000 : Date.now() - f.mtime > FRESH || opts.maxBytes === 0)));
     const doomed = new Set<F>();
     for (const f of all) {
       if (f.tmp && Date.now() - f.mtime > 3_600_000) doomed.add(f); // abandoned partial output

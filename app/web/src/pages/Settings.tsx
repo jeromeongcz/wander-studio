@@ -1109,15 +1109,20 @@ export function SettingsPage() {
               {cache.error && <ErrorBox error={cache.error} />}
               {cache.data && (
                 <div className="form">
-                  <div className="row gap" style={{ marginBottom: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                  <p className="muted small" style={{ margin: 0 }}>Rebuildable renders, mixes and previews. Removing them only costs re-render time; your projects and approved assets are never touched.</p>
+                  <div className="row gap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
                     <strong>Total size</strong>
-                    <span>{fmtBytes(cache.data.totalBytes)}</span>
+                    <span>{fmtBytes(cache.data.total_bytes ?? 0)}</span>
                   </div>
-                  <div className="row gap" style={{ marginBottom: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-                    <strong>Asset count</strong>
-                    <span>{cache.data.assetCount}</span>
-                  </div>
-                  <Btn small kind="danger" onClick={() => api.post('/cache/clear').then(() => { cache.reload(); push('ok', 'Cache cleared'); })}>Clear cache</Btn>
+                  {(cache.data.dirs ?? []).map((d: { name: string; files: number; bytes: number }) => (
+                    <div key={d.name} className="row gap small muted" style={{ justifyContent: 'space-between' }}><span>{d.name}</span><span>{d.files} file{d.files === 1 ? '' : 's'} · {fmtBytes(d.bytes)}</span></div>
+                  ))}
+                  <Field label="Keep the cache under (MB)" hint="Blank means no limit. Oldest files go first; files from the last 15 minutes and anything being written are never removed, and nothing is removed while a render runs.">
+                    <input aria-label="Cache limit in MB" inputMode="numeric" defaultValue={cache.data.limit_bytes ? Math.round(cache.data.limit_bytes / 1048576) : ''} key={String(cache.data.limit_bytes)}
+                      onBlur={(e) => { const v = e.target.value.trim(); api.put('/cache/limit', { max_mb: v === '' ? null : Number(v) }).then(() => { cache.reload(); push('ok', v === '' ? 'Cache limit removed' : 'Cache limit saved'); }).catch((err) => push('error', err instanceof Error ? err.message : 'Could not save')); }} />
+                  </Field>
+                  {cache.data.busy && <p className="small muted" role="status" style={{ margin: 0 }}>A render is running, so clearing is paused.</p>}
+                  <Btn small kind="danger" disabled={!!cache.data.busy} onClick={() => api.post('/cache/prune', { max_bytes: 0 }).then((r: any) => { cache.reload(); push('ok', r?.skipped ? String(r.skipped) : `Freed ${fmtBytes(r?.freed_bytes ?? 0)}`); })}>Clear cache</Btn>
                 </div>
               )}
             </Card>

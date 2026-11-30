@@ -454,6 +454,9 @@ const MIGRATIONS: string[] = [
 
   // saved motion edits (procedural, physics, interactions, characters) to reuse on other scenes; local only, no project data beyond group names
   `CREATE TABLE motion_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, edit_json TEXT NOT NULL, created_at TEXT NOT NULL);`,
+
+  // small app-wide settings that are not AI settings (for example the render cache size limit)
+  `CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

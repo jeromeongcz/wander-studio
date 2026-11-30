@@ -122,6 +122,8 @@ export class Studio {
     this.archive = new ArchiveService(engine, this.config);
     this.publish = new PublishService(this);
     this.cache = new CacheService(this.config);
+    this.cache.isBusy = () => (engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running' AND kind IN ('render_composition','batch_render','qc_render','animated_svg_render')").get() as { n: number }).n > 0;
+    this.cache.limit = () => { const r = engine.db.prepare("SELECT value FROM app_settings WHERE key = 'cache_max_bytes'").get() as { value: string } | undefined; return r ? Number(r.value) : null; };
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
     this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
@@ -217,6 +219,8 @@ export class Studio {
       },
       render_composition: async (ctx) => {
         await requireHealthy(this.config, { fontsOk: undefined });
+        const others = (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running' AND id != ? AND kind IN ('render_composition','batch_render','qc_render','animated_svg_render')").get(ctx.job.id) as { n: number }).n;
+        if (!others) await this.cache.enforceLimit(true).catch(() => undefined); // keep the cache within its limit before writing more, never while another render runs
         ctx.log(`Rendering ${ctx.params.compositionId}`);
         return this.renderComposition(ctx.params.compositionId, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
       },
