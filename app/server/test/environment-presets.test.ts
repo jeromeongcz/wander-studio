@@ -206,3 +206,18 @@ test('particles each wander on their own loop and twinkle; the same seed gives t
   assert.ok(t0.every((k) => Math.abs((k.value as number[])[0]) <= 30.01 && Math.abs((k.value as number[])[1]) <= 30.01), 'stays within its reach');
   assert.throws(() => readMotion({ duration: 8, environment: { effects: [{ kind: 'particles', targets: [] }] } }, tentacle), /1–24/);
 });
+
+
+test('a creature\'s limbs swing in time with its steps, about their own joints, and loop with the path', () => {
+  const limbArt = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600"><g id="beast"><path d="M0 0h20v12H0z"/><g id="legA"><path d="M2 12h3v10H2z"/></g><g id="legB"><path d="M14 12h3v10h-3z"/></g></g></svg>`);
+  const spec = { effects: [{ kind: 'creature', target: 'beast', path: [[0, 0], [120, 0]], gait: 'walk', period: 6, limbs: [{ target: 'legA', pivot: [3, 12], degrees: 30 }, { target: 'legB', pivot: [15, 12], degrees: 30 }] }] };
+  const m = readMotion({ duration: 6, environment: spec }, limbArt);
+  const a = m.tracks.find((x) => x.target === 'legA')!, b = m.tracks.find((x) => x.target === 'legB')!;
+  const vals = (tr: typeof a) => tr.keys.map((k) => k.value as number);
+  assert.ok(Math.max(...vals(a).map(Math.abs)) > 20 && Math.max(...vals(a).map(Math.abs)) <= 30.01, 'swings about its limit');
+  assert.deepEqual(a.pivot, [3, 12]);
+  assert.equal(a.keys[0].value, a.keys.at(-1)!.value, 'loops with the path');
+  assert.notDeepEqual(vals(a), vals(b), 'the two legs are out of step');
+  assert.deepEqual(readMotion({ duration: 6, environment: spec }, limbArt), m, 'deterministic');
+  assert.throws(() => readMotion({ duration: 6, environment: { effects: [{ ...spec.effects[0], limbs: [] }] } }, limbArt), /1–8 limbs/);
+});

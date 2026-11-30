@@ -274,5 +274,20 @@ function creatureTracks(duration: number, e: Record<string, unknown>, rand: () =
     tracks.push({ target: mirror, property: 'translate', keys: keys.map((k) => ({ ...k })) });
     tracks.push({ target, property: 'visibility' as Track['property'], keys: vis((v) => v === 1) }, { target: mirror, property: 'visibility' as Track['property'], keys: vis((v) => v === 0) });
   }
+  // limbs: parts of the creature (legs, wings, a tail) that swing in time with its steps, each about its own joint; they loop with the path
+  if (e.limbs !== undefined) {
+    if (!Array.isArray(e.limbs) || e.limbs.length < 1 || e.limbs.length > 8) bad('Give 1–8 limbs.');
+    (e.limbs as unknown[]).forEach((raw, k) => {
+      const l = record(raw, 'A limb');
+      const swing = num(l.degrees ?? 25, 1, 90, 'limb swing'), lag = num(l.phase ?? (k % 2 ? 0.5 : 0), 0, 1, 'limb phase');
+      const limbKeys: Track['keys'] = [];
+      for (let c = 0; c < cycles; c++) for (let i = 0; i < PER_CYCLE; i++) {
+        const u = (((i / PER_CYCLE) + phase) % 1 + 1) % 1;
+        limbKeys.push({ time: round(Math.min(duration, (c * PER_CYCLE + i) * (period / PER_CYCLE))), value: round(swing * Math.sin(2 * Math.PI * (u * steps * (gait === 'fly' ? 2 : 1) + lag))), ease: 'linear' });
+      }
+      limbKeys.push({ time: duration, value: limbKeys[0].value, ease: 'linear' });
+      tracks.push({ target: name(l.target, 'A limb'), property: 'rotate', pivot: pair(l.pivot, 'limb pivot'), keys: limbKeys });
+    });
+  }
   return tracks;
 }

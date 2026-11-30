@@ -162,3 +162,18 @@ test('a cast shadow thrown by a light angle is pushed sideways and stretched by 
   const m = readMotion({ duration: 2.6, tracks: [...src.tracks, ...low.tracks] as never }, art);
   assert.ok(m.tracks.length >= 3);
 });
+
+
+test('a reflection can ripple: its width wobbles gently about the waterline and the wobble loops', () => {
+  const src = readMotion({ duration: 4.8, tracks: [{ target: 'walker', property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: 4.8, value: [60, 0], ease: 'smooth' }] }] }, art);
+  const { tracks } = compileInteractions(art, src, undefined, { reflection: { target: 'print1', source: 'walker', waterline: 400, ripple: { amount: 0.05, period: 2.4, pivot: [30, 400] } } });
+  const wobble = tracks.find((x) => x.target === 'print1' && x.property === 'scale')!;
+  const widths = wobble.keys.map((k) => (k.value as [number, number])[0]);
+  assert.ok(Math.max(...widths) <= 1.0501 && Math.min(...widths) >= 0.9499, 'within the amount');
+  assert.ok(Math.max(...widths) - Math.min(...widths) > 0.08, 'and it really wobbles');
+  assert.equal(widths[0], widths.at(-1), 'the wobble loops');
+  assert.deepEqual(wobble.pivot, [30, 400]);
+  assert.ok((wobble.keys.map((k) => (k.value as [number, number])[1])).every((h) => h === 1), 'only the width changes');
+  assert.ok(tracks.some((x) => x.target === 'print1' && x.property === 'translate'), 'the mirroring itself is still there');
+  assert.throws(() => compileInteractions(art, src, undefined, { reflection: { target: 'print1', source: 'walker', waterline: 400, ripple: { amount: 0.5 } } }), /ripple amount/);
+});

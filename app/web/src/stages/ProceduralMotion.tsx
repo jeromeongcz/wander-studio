@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Btn, Field } from '../ui';
 
 type Joint = { id: string; target: string; pivot: [number, number] };
-type FieldDef = { key: string; label: string; kind: 'target' | 'pivot' | 'num' | 'target2' | 'choice'; min?: number; max?: number; step?: number; fallback?: number; optional?: boolean; options?: [string, string][] };
+type FieldDef = { key: string; label: string; kind: 'target' | 'pivot' | 'num' | 'target2' | 'choice' | 'list'; min?: number; max?: number; step?: number; fallback?: number; optional?: boolean; options?: [string, string][] };
 interface Kind { id: string; group: 'Character' | 'Environment' | 'Physics' | 'Contact' | 'Camera'; label: string; hint: string; fields: FieldDef[] }
 
 const T = (label = 'Part (SVG group)'): FieldDef => ({ key: 'target', label, kind: 'target' });
@@ -25,7 +25,7 @@ const KINDS: Kind[] = [
   { id: 'dust', group: 'Contact', label: 'Dust at footfalls', hint: 'A puff at every step, placed where the foot lands. Needs a rig with foot joints.', fields: [T('Dust group (top level)'), N('size', 'Size', 1, 4, 1.5), N('seconds', 'Seconds', 0.15, 3, 0.5)] },
   { id: 'splash', group: 'Contact', label: 'Splash at footfalls', hint: 'A puff that rises and fades at every step (puddles, water).', fields: [T('Splash group (top level)'), N('rise', 'Rise (px)', 0, 300, 30, 1), N('seconds', 'Seconds', 0.15, 3, 0.5)] },
   { id: 'shadow', group: 'Contact', label: 'Contact shadow', hint: 'A shadow under the body that shrinks and fades when it leaves the ground.', fields: [T('Shadow group (top level)'), N('fall', 'Falloff', 0, 1, 0.5, 0.1), N('opacity', 'Opacity', 0.05, 1, 0.5, 0.05)] },
-  { id: 'reflection', group: 'Contact', label: 'Reflection in water', hint: 'A mirrored copy of another part’s moving and turning about the waterline. Draw the reflection as its own group.', fields: [T('Reflection group (top level)'), { key: 'source', label: 'Reflected part (already moving)', kind: 'target2' }, { key: 'waterline', label: 'Waterline y', kind: 'num', min: -10000, max: 10000, step: 1 }] },
+  { id: 'reflection', group: 'Contact', label: 'Reflection in water', hint: 'A mirrored copy of another part’s moving and turning about the waterline. Draw the reflection as its own group.', fields: [T('Reflection group (top level)'), { key: 'source', label: 'Reflected part (already moving)', kind: 'target2' }, { key: 'waterline', label: 'Waterline y', kind: 'num', min: -10000, max: 10000, step: 1 }, N('ripple', 'Ripple (0 = none)', 0, 0.12, 0, 0.01)] },
   { id: 'cast_shadow', group: 'Contact', label: 'Cast shadow', hint: 'A shadow group that moves with another part, offset along the light.', fields: [T('Shadow group (top level)'), { key: 'source', label: 'Casting part (already moving)', kind: 'target2' }, N('ox', 'Offset x', -500, 500, 12, 1), N('oy', 'Offset y', -500, 500, 6, 1)] },
   { id: 'vegetation', group: 'Contact', label: 'Vegetation bends as someone passes', hint: 'Turns away from the body while it is near and springs back.', fields: [T('Grass or bush group'), P, { key: 'x', label: 'Where it grows (x)', kind: 'num', min: -10000, max: 10000, step: 1 }, N('radius', 'Reach (px)', 5, 1000, 60, 1), N('degrees', 'Bend (degrees)', 1, 45, 14, 1)] },
   { id: 'parallax', group: 'Camera', label: 'Depth parallax / camera shot', hint: 'Layers travel by their depth, so a flat drawing reads as deep. Pick top-level groups for the far, middle and near layers; leave unused ones empty.', fields: [
@@ -36,6 +36,9 @@ const KINDS: Kind[] = [
   { id: 'spring', group: 'Physics', label: 'Follow-through spring', hint: 'A part trails its driver, overshoots and settles (hair, a cape). The driver must already turn.', fields: [T('Trailing part'), { key: 'follow', label: 'Driver (already turning)', kind: 'target2' }, N('stiffness', 'Stiffness', 2, 40, 14, 1), N('damping', 'Damping', 0.05, 1.5, 0.35, 0.05), N('gain', 'Gain', 0, 3, 1), N('windStrength', 'Wind (0 = none)', 0, 1, 0, 0.1)] },
   { id: 'drop', group: 'Physics', label: 'Drop and bounce', hint: 'Falls under gravity, lands, bounces lower each time and rests.', fields: [T('Falling part'), { key: 'from', label: 'Height (px)', kind: 'num', min: 1, max: 4000, step: 1, fallback: 300 }, N('start', 'Starts at (s)', 0, 60, 0), N('restitution', 'Bounciness', 0, 0.9, 0.45, 0.05)] },
   { id: 'attach', group: 'Physics', label: 'Attach to a moving part', hint: 'A held prop repeats its driver’s turning and moving exactly.', fields: [T('Held part'), { key: 'to', label: 'Driver (already moving)', kind: 'target2' }] },
+  { id: 'particles', group: 'Environment', label: 'Particles (fireflies, sparks, dust)', hint: 'Each listed group wanders on its own small loop and twinkles. Draw one group per particle.', fields: [{ key: 'list', label: 'Particle groups (comma separated)', kind: 'list' }, N('reach', 'Reach (px)', 1, 400, 24, 1), N('seed', 'Variation seed', 0, 9999, 1, 1)] },
+  { id: 'throw', group: 'Physics', label: 'Throw (projectile)', hint: 'Leaves its drawn place at the given speeds, falls, lands on the chosen surface (or the floor), bounces and rests.', fields: [T('Thrown part'), { key: 'vx', label: 'Speed across (px/s)', kind: 'num', min: -3000, max: 3000, step: 10, fallback: 150 }, { key: 'vy', label: 'Speed up (px/s)', kind: 'num', min: -3000, max: 3000, step: 10, fallback: 200 }, { key: 'onTop', label: 'Lands on (group)', kind: 'target2', optional: true }] },
+  { id: 'separate', group: 'Contact', label: 'Keep two characters apart', hint: 'Nudges the second character away from the first only while their drawn shapes would overlap. The second must not be moved by a solved walk.', fields: [{ key: 'a', label: 'First character', kind: 'target2' }, { key: 'b', label: 'Second character (nudged)', kind: 'target2' }, N('margin', 'Keep this far apart (px)', 0, 200, 6, 1)] },
 ];
 
 /**
@@ -56,7 +59,7 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply, onSavePreset
   };
   const needsTarget = k.fields.some((f) => f.key === 'target');
   const layerCount = ['bg', 'mid', 'fg'].filter((x) => values[x]).length;
-  const ready = (needsTarget ? !!target : k.id === 'parallax' ? layerCount > 0 : true) && k.fields.every((f) => (f.kind === 'pivot' ? !!pivot() : f.kind === 'target2' ? (f.optional || !!values[f.key]) : f.kind === 'choice' ? true : f.optional ? true : f.kind === 'num' ? values[f.key] !== undefined && values[f.key] !== '' || f.fallback !== undefined : !!values[f.key]));
+  const ready = (needsTarget ? !!target : k.id === 'parallax' ? layerCount > 0 : true) && k.fields.every((f) => (f.kind === 'list' ? !!(values[f.key] ?? '').trim() : f.kind === 'pivot' ? !!pivot() : f.kind === 'target2' ? (f.optional || !!values[f.key]) : f.kind === 'choice' ? true : f.optional ? true : f.kind === 'num' ? values[f.key] !== undefined && values[f.key] !== '' || f.fallback !== undefined : !!values[f.key]));
 
   const build = (): Record<string, unknown> => {
     const num = (f: FieldDef) => (values[f.key] !== undefined && values[f.key] !== '' ? Number(values[f.key]) : f.optional ? undefined : f.fallback);
@@ -68,18 +71,21 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply, onSavePreset
       if (values.direction) spec.direction = values.direction;
       return { operation: 'procedural', camera: { parallax: spec } };
     }
+    if (k.id === 'particles') return { operation: 'procedural', environment: { effects: [{ kind: 'particles', targets: (values.list ?? '').split(/[\s,]+/).filter(Boolean), ...(values.reach ? { reach: Number(values.reach) } : {}), ...(values.seed ? { seed: Number(values.seed) } : {}) }] } };
+    if (k.id === 'separate') return { operation: 'characters', characters: [{ kind: 'separate', a: values.a, b: values.b, ...(values.margin ? { margin: Number(values.margin) } : {}) }] };
     const base: Record<string, unknown> = { target };
     for (const f of k.fields) {
       if (f.kind === 'num') { const v = num(f); if (v !== undefined) base[f.key] = v; }
       if (f.kind === 'pivot') base.pivot = pivot();
     }
     if (k.group === 'Character') return { operation: 'procedural', character: { [k.id]: base } };
-    if (k.id === 'reflection') return { operation: 'interactions', interactions: { reflection: { target, source: values.source, waterline: base.waterline } } };
+    if (k.id === 'reflection') return { operation: 'interactions', interactions: { reflection: { target, source: values.source, waterline: base.waterline, ...(typeof base.ripple === 'number' && base.ripple > 0 ? { ripple: { amount: base.ripple } } : {}) } } };
     if (k.id === 'cast_shadow') return { operation: 'interactions', interactions: { cast_shadow: { target, source: values.source, offset: [base.ox ?? 12, base.oy ?? 6] } } };
     if (k.group === 'Contact') return { operation: 'interactions', interactions: k.id === 'vegetation' ? { vegetation: [base] } : { [k.id]: base } };
     if (k.group === 'Environment') return { operation: 'procedural', environment: { effects: [{ kind: k.id, ...base }] } };
     if (k.id === 'spring') { const { target: t, windStrength, ...rest } = base as Record<string, unknown>; return { operation: 'physics', physics: [{ kind: 'spring', target: t, follow: { target: values.follow }, ...rest, ...(typeof windStrength === 'number' && windStrength > 0 ? { wind: { strength: windStrength } } : {}) }] }; }
     if (k.id === 'attach') return { operation: 'physics', physics: [{ kind: 'attach', target, to: values.to }] };
+    if (k.id === 'throw') { const { onTop: _o, ...rest } = base as Record<string, unknown>; return { operation: 'physics', physics: [{ kind: 'throw', ...rest, ...(values.onTop ? { onTop: values.onTop } : {}) }] }; }
     return { operation: 'physics', physics: [{ kind: 'drop', ...base }] };
   };
 
@@ -104,6 +110,8 @@ export function ProceduralMotion({ layerIds, joints, busy, onApply, onSavePreset
               {layerIds.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
           </Field>
+        ) : f.kind === 'list' ? (
+          <Field key={f.key} label={f.label}><input aria-label={f.label} value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} placeholder="spark1, spark2, spark3" /></Field>
         ) : f.kind === 'pivot' ? (
           joint ? <span key="pivot" className="muted small">Pivot from rig joint {joint.id}: {joint.pivot.join(', ')}</span> : (
             <span key="pivot" className="row gap">

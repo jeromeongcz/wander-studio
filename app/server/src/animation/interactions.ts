@@ -3,6 +3,7 @@
 // or from explicit contact events (for example a drop's impact times), and stored as ordinary motion tracks on the
 // artwork groups you name. Deterministic, no AI. Occlusion (hiding the subject behind foreground art) is not here: tracks
 // cannot change drawing order, so it needs the artwork layered that way.
+import { groupBounds } from './bounds.ts';
 import { EngineError } from '../engine.ts';
 import { footContacts } from './pose.ts';
 import type { Contact } from './pose.ts';
@@ -176,6 +177,16 @@ export function compileInteractions(drawing: Drawing, motion: Motion, rig: Rig |
       claim(target, 'rotate');
       const pv = turn.pivot ?? [0, 0];
       tracks.push({ target, property: 'rotate', pivot: [pv[0], round(2 * water - pv[1])] as Pt, keys: turn.keys.map((k) => ({ ...k, value: typeof k.value === 'number' ? round(-k.value) : k.value })) });
+      made++;
+    }
+    if (r.ripple !== undefined) {
+      // a gentle wobble of the reflection's width about the waterline: the surface is not a perfect mirror. Loops cleanly.
+      const w = record(r.ripple, 'The ripple');
+      const amount = num(w.amount ?? 0.03, 0.002, 0.12, 'ripple amount'), cycles = Math.max(1, Math.round(motion.duration / num(w.period ?? 2.4, 0.5, 20, 'ripple period')));
+      const centre = Array.isArray(w.pivot) && w.pivot.length === 2 ? [num(w.pivot[0], -10000, 10000, 'ripple pivot'), num(w.pivot[1], -10000, 10000, 'ripple pivot')] as Pt : (() => { const b = groupBounds(drawing, target); return b ? [round((b.x0 + b.x1) / 2), round(water)] as Pt : bad('Give the ripple a pivot [x,y]: the reflection\'s shapes cannot be measured.'); })();
+      const n = Math.min(76, cycles * 8), phase = Math.floor(num(w.seed ?? 1, 0, 2 ** 31, 'ripple seed')) * 0.6180339887 % 1;
+      claim(target, 'scale');
+      tracks.push({ target, property: 'scale', pivot: centre, keys: Array.from({ length: n + 1 }, (_, k) => ({ time: round((k * motion.duration) / n), value: [round(1 + amount * Math.sin(2 * Math.PI * (k / n * cycles + phase))), 1] as Pt, ease: 'smooth' })) });
       made++;
     }
     items.push({ kind: 'reflection', target, tracks: made });
