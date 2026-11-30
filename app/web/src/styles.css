@@ -828,3 +828,18 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .scene-overview-still .scene-media { max-width: none; width: 100%; }
 .scene-animation-full { width: 100%; box-sizing: border-box; }
 @media (max-width: 760px) { .seg { width: 100%; } .seg button { flex: 1; } }
+
+/* Animated SVG scene studio: step tabs run horizontally across the top; the scene direction uses the full card width */
+.animated-svg-studio { display: flex; flex-direction: column; grid-template-columns: none; gap: 12px; }
+.animated-svg-studio > .tabs { grid-column: auto; grid-row: auto; position: static; flex-direction: row; width: 100%; overflow-x: auto; padding: 4px; gap: 4px; box-sizing: border-box; }
+.animated-svg-studio > .tabs button { justify-content: center; width: auto; flex: 1 1 0; min-width: max-content; text-align: center; }
+.animated-studio-main { grid-column: auto; width: 100%; }
+.scene-animation-full { padding-inline: 18px; }
+.scene-animation-full > .stack { width: 100%; }
+.scene-animation-full .rv-track { max-width: none; width: 100%; }
+.scene-animation-full .rv-track li { white-space: nowrap; }
+@media (max-width: 760px) { .scene-animation-full { padding-inline: 12px; } .scene-animation-full .rv-track li { white-space: normal; font-size: 10.5px; } }
+@media (max-width: 560px) {
+  .animated-svg-studio > .tabs button { min-width: 0; padding: 8px 4px; font-size: 12px; gap: 4px; }
+  .animated-svg-studio > .tabs .animated-step-number { display: none; }
+}
