@@ -3,6 +3,7 @@ import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
 import { Btn, Card, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
+import { ArtifactBar } from '../actions';
 import { ConfigSaveBar, CreativeConfigPanel, SnapshotSummary, useCreativeConfig } from './CreativeConfig';
 import { ManualScript } from './ScriptWriter';
 
@@ -194,9 +195,13 @@ export function CreativeStudio() {
       ) : <Loading what="Loading scenes" />}
 
       <Card title="Review and approve">
-        <div className="row gap wrap" style={{ marginBottom: 8 }}>
-          {parts.map(({ stage, part, a }) => <a key={stage} className="row gap" href={href(project.id, part)} style={{ alignItems: 'center' }}>{LABEL[stage]} {a ? <StateBadge state={a.state as never} /> : null}</a>)}
-          {r?.languages.map((l) => <a key={l.id} className="row gap" href={href(project.id, 'localize')} style={{ alignItems: 'center' }}>{l.lang} script <StateBadge state={l.state as never} /></a>)}
+        <div className="stack" style={{ marginBottom: 10 }}>
+          {[find('script_base'), ...project.artifacts.filter((a) => a.kind === 'script_lang'), find('storyboard'), find('animation_direction')].filter(Boolean).map((a) => (
+            <ArtifactBar key={a!.id} artifact={a!} onChanged={() => { reload(); review.reload(); }}>
+              <a className="btn btn-ghost btn-sm" href={href(project.id, a!.kind === 'script_base' ? 'script' : a!.kind === 'script_lang' ? 'localize' : a!.kind === 'storyboard' ? 'storyboard' : 'direction')}>Open</a>
+              {a!.kind === 'script_lang' && cfg.server?.optionalLanguages.includes(a!.lang_code ?? '') && <Pill>Optional</Pill>}
+            </ArtifactBar>
+          ))}
         </div>
         <p className="muted small" style={{ marginTop: 0 }}>Each part can still be approved on its own in its tab. This approves every part that is ready, in order, and stops at the first one that is not. Only you can approve.</p>
         <div className="row gap">
