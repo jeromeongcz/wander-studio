@@ -209,3 +209,25 @@ test('a run has a flight phase: both feet leave the ground every step, while a p
   assert.equal(wsamples.filter(([l, r]) => l < wground - 3 && r < wground - 3).length, 0, 'a walk always keeps a foot down (no flight)');
   assert.throws(() => readMotion({ duration: 3, walk: { ...walk, gait: 'sprint' } }, art), /walk, stroll, jog or run/);
 });
+
+test('a long straight sweep and a dead stop are noted; an arc and a settle are not', () => {
+  const noted = (keys: { time: number; value: number; ease?: string }[], tr: unknown[] = []) => {
+    const m = readMotion({ duration: 3, tracks: [{ target: 'pelvis', property: 'rotate', pivot: [0, 130], keys }, ...tr] }, art);
+    return inspectMotion(art, m, readRig({ joints: [{ id: 'hip', target: 'pelvis', pivot: [0, 130] }] }, art, m)).findings.map((f) => f.id);
+  };
+  // follow-through: a quick 50 degree turn that stops dead, versus one that overshoots and settles
+  assert.ok(noted([{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 1.12, value: 50, ease: 'linear' }, { time: 1.2, value: 50, ease: 'linear' }, { time: 3, value: 50 }]).includes('no-follow-through:hip'));
+  assert.ok(!noted([{ time: 0, value: 0 }, { time: 1, value: 0 }, { time: 1.12, value: 56, ease: 'smooth' }, { time: 1.4, value: 48, ease: 'smooth' }, { time: 1.8, value: 50, ease: 'smooth' }, { time: 3, value: 50 }]).includes('no-follow-through:hip'), 'overshoot and settle');
+  assert.ok(!noted([{ time: 0, value: 0 }, { time: 1.5, value: 50, ease: 'smooth' }, { time: 3, value: 50 }]).includes('no-follow-through:hip'), 'a slow turn is not a dead stop');
+});
+
+test('a joint that sweeps a long way in a dead-straight line is noted; the same distance along an arc is not', () => {
+  const ids = (keys: { time: number; value: [number, number]; ease?: string }[]) => {
+    const m = readMotion({ duration: 4, tracks: [{ target: 'pelvis', property: 'translate', keys }] }, art);
+    return inspectMotion(art, m, readRig({ joints: [{ id: 'hip', target: 'pelvis', pivot: [0, 130] }] }, art, m)).findings.map((f) => f.id);
+  };
+  assert.ok(ids([{ time: 0, value: [0, 0] }, { time: 4, value: [150, 0], ease: 'smooth' }]).includes('straight-path:hip'));
+  const arc = ids([{ time: 0, value: [0, 0] }, { time: 1, value: [40, -35], ease: 'smooth' }, { time: 2, value: [80, -50], ease: 'smooth' }, { time: 3, value: [120, -35], ease: 'smooth' }, { time: 4, value: [150, 0], ease: 'smooth' }]);
+  assert.ok(!arc.includes('straight-path:hip'), 'an arc is fine');
+  assert.ok(!ids([{ time: 0, value: [0, 0] }, { time: 4, value: [20, 0], ease: 'smooth' }]).includes('straight-path:hip'), 'a short move is fine');
+});

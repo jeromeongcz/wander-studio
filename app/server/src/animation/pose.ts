@@ -163,6 +163,43 @@ export function inspectMotion(drawing: Drawing, motion: Motion, rig: Rig | undef
     const windup = after.some((v) => Math.sign(v) === -Math.sign(swing) && Math.abs(v) >= 2);
     if (!windup) findings.push({ id: `no-anticipation:${j.id}`, severity: 'info', at: round(t0), message: `${j.id} turns ${Math.abs(swing).toFixed(0)}° within half a second at ${t0.toFixed(1)}s with no small wind-up the other way first, which can look stiff. A few degrees back before the move gives it anticipation.` });
   }
+  // arcs: a joint that travels a long way in a perfectly straight line looks mechanical; living parts move in curves (a note, not a fault)
+  for (const j of rig.joints) {
+    if (FOOT.test(j.id) || FOOT.test(j.target)) continue; // planted feet and steps have their own rules
+    const pts = series.map((q) => q.pose.get(j.id)!);
+    const moving = pts.filter((_, i) => i === 0 || Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) > 0.05);
+    if (moving.length < 8) continue;
+    let run: typeof pts = [pts[0]]; let found = false;
+    const flush = () => {
+      if (run.length >= 8 && !found) {
+        const a = run[0], b = run.at(-1)!, chord = Math.hypot(b.x - a.x, b.y - a.y);
+        if (chord > 0.12 * diag) {
+          const dev = Math.max(...run.map((q) => Math.abs((b.x - a.x) * (a.y - q.y) - (a.x - q.x) * (b.y - a.y)) / chord));
+          if (dev < 0.012 * chord) { found = true; findings.push({ id: `straight-path:${j.id}`, severity: 'info', message: `${j.id} travels ${chord.toFixed(0)} px in an almost perfectly straight line, which reads as mechanical. Arms and heads usually move in a gentle arc.` }); }
+        }
+      }
+      run = [];
+    };
+    for (let i = 1; i < pts.length; i++) {
+      run.push(pts[i - 1]);
+      const turn = i >= 2 ? (pts[i].x - pts[i - 1].x) * (pts[i - 1].x - pts[i - 2].x) + (pts[i].y - pts[i - 1].y) * (pts[i - 1].y - pts[i - 2].y) : 1;
+      if (turn < 0) flush(); // reversed direction: a new stroke
+    }
+    run.push(pts.at(-1)!); flush();
+  }
+  // follow-through: a part that turns fast and then stops dead in a single frame, with no settle, looks stiff (a note, not a fault)
+  for (const j of rig.joints) {
+    const deg = series.map((q) => q.pose.get(j.id)!.degrees);
+    const dt = series.length > 1 ? series[1].t - series[0].t : 1 / 8;
+    for (let i = 2; i < deg.length - 3; i++) {
+      const v0 = Math.abs(deg[i - 1] - deg[i - 2]) / dt, v1 = Math.abs(deg[i] - deg[i - 1]) / dt;
+      const after = Math.max(...[1, 2, 3].map((k) => Math.abs(deg[i + k] - deg[i + k - 1]) / dt));
+      if (v0 > 150 && v1 < 6 && after < 6) {
+        const overshoot = Math.sign(deg[i - 1] - deg[i - 2]) * (deg[i + 3] - deg[i]);
+        if (overshoot <= 0.5) { findings.push({ id: `no-follow-through:${j.id}`, severity: 'info', at: round(series[i].t), message: `${j.id} turns at about ${v0.toFixed(0)}°/s and then stops dead at ${series[i].t.toFixed(1)}s. A little overshoot and settle (follow-through) makes it feel weighted.` }); break; }
+      }
+    }
+  }
   // mechanical motion: a long slide at one constant speed with no easing reads as a machine, not a living thing (a note, not a fault)
   for (const tr of motion.tracks) {
     if (tr.property !== 'translate' || tr.keys.length < 2 || tr.id?.startsWith('walk-v1-') || tr.id?.startsWith('ik-')) continue;
