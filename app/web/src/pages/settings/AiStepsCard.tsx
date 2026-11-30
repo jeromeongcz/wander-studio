@@ -10,6 +10,18 @@ const STEPS: { id: string; label: string; what: string }[] = [
   { id: 'motion', label: 'Motion correction', what: 'Fixing animated motion on request' },
   { id: 'animation', label: 'Animated artwork', what: 'Drawing artwork and motion' },
 ];
+// Claude Code gives the app no model list it can read, so these are suggestions kept by hand (aliases Claude Code accepts, and the current
+// model ids); "Other" lets anything else be typed. Nothing here is verified against the account until a job runs.
+const CLAUDE_SUGGESTIONS: { id: string; name: string }[] = [
+  { id: 'opus', name: 'Opus (latest alias)' },
+  { id: 'sonnet', name: 'Sonnet (latest alias)' },
+  { id: 'haiku', name: 'Haiku (latest alias)' },
+  { id: 'claude-fable-5-2', name: 'Fable 5.2' },
+  { id: 'claude-opus-5-5', name: 'Opus 5.5' },
+  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+  { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
+];
+const OTHER = '__other__';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 interface Row { model: string; reasoning: string; calls: string; seconds: string }
@@ -43,9 +55,10 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
   const [comparing, setComparing] = useState(false);
   // The active provider's own model list, when it has one (Ollama: installed models, OpenRouter: free models, Codex). Claude Code has none, so that case stays a text box.
   const [models, setModels] = useState<{ id: string; name: string }[] | null>(null);
+  const [typing, setTyping] = useState<Set<string>>(new Set()); // steps whose model is being typed instead of picked
   useEffect(() => {
     setModels(null);
-    if (active) api.get<{ id: string; name: string }[]>(`/llm/providers/${active}/models`).then((m) => setModels(m.length ? m : null)).catch(() => setModels(null));
+    if (active && active !== 'claude') api.get<{ id: string; name: string }[]>(`/llm/providers/${active}/models`).then((m) => setModels(m.length ? m : null)).catch(() => setModels(null));
   }, [active]);
 
   const loadConfig = async () => {
@@ -108,6 +121,7 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
       </Card>
     );
   }
+  const list = models ?? (active === 'claude' ? CLAUDE_SUGGESTIONS : null);
   const now = (id: string) => assign?.stages.find((x) => x.stage === id);
   const stepName = (id: string) => STEPS.find((s) => s.id === id)?.label ?? id;
   return (
@@ -146,15 +160,17 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
               </div>
               <label>
                 <span className="ai-lab">Model</span>
-                {models ? (
-                  <select aria-label={`${s.label} model`} value={d.model} onChange={(e) => set(s.id, 'model', e.target.value)}>
+                {list && !typing.has(s.id) ? (
+                  <select aria-label={`${s.label} model`} value={d.model} onChange={(e) => { if (e.target.value === OTHER) setTyping((t) => new Set(t).add(s.id)); else set(s.id, 'model', e.target.value); }}>
                     <option value="">Provider default{n?.model ? ` (${n.model})` : ''}</option>
-                    {d.model && !models.some((m) => m.id === d.model) && <option value={d.model}>{d.model} (not in the list)</option>}
-                    {models.map((m) => <option key={m.id} value={m.id}>{m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}</option>)}
+                    {d.model && !list.some((m) => m.id === d.model) && <option value={d.model}>{d.model} (not in the list)</option>}
+                    {list.map((m) => <option key={m.id} value={m.id}>{m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}</option>)}
+                    {active === 'claude' && <option value={OTHER}>Other (type a name)…</option>}
                   </select>
                 ) : (
                   <input aria-label={`${s.label} model`} value={d.model} placeholder={n?.model ?? 'Provider default'} onChange={(e) => set(s.id, 'model', e.target.value)} />
                 )}
+                {active === 'claude' && !models && !typing.has(s.id) && s.id === 'research' && <span className="muted small">Suggestions only: Claude Code has no list the app can check.</span>}
                 {n && n.model_source !== 'provider default' && <span className="muted small">Now: {n.model} ({n.model_source})</span>}
               </label>
               <label>
