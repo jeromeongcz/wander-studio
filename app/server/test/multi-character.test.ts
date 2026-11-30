@@ -54,7 +54,7 @@ test('pass: two characters swap places and arc apart; invalid or unmeasurable re
   assert.throws(() => compileCharacters(d, m, [{ kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2, gap: 5 }, { kind: 'approach', actor: 'rock', target: 'tomas', start: 0, end: 2 }]), /already has a translate track/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'tomas', start: 0, end: 1 }]), /shoulder pivot/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'reach', actor: 'mira', arm: 'mira_arm', target: 'rock', start: 0, end: 1, pivot: [110, 164], limit: 10 }]), /too far round/);
-  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach, a pass, a push, a face or a swap/);
+  assert.throws(() => compileCharacters(d, m, [{ kind: 'dance' }]), /approach, a reach, a pass, a push, a separate, a face or a swap/);
   assert.throws(() => compileCharacters(d, m, []), /1–8/);
 });
 
@@ -86,4 +86,32 @@ test('push: the prop slides and rolls, then rests where it stopped; refused when
   assert.match(report.items[0].detail, /pushes rock 90px right and it rolls 360°/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'push', actor: 'mira', prop: 'rock', start: 0, end: 1, distance: 0 }]), /at least 1px/);
   assert.throws(() => compileCharacters(d, m, [{ kind: 'push', actor: 'mira', prop: 'blob', start: 0, end: 1, distance: 50, spin: 90 }]), /cannot be measured/);
+});
+
+test('separate: two characters that would collide are kept apart, only while they would overlap, with a smooth nudge', async () => {
+  const { inspectShapes, boxSeries } = await import('../src/animation/shape-inspect.ts');
+  const overlapping = (m: ReturnType<typeof readMotion>) => { const ts = Array.from({ length: 49 }, (_, i) => i / 8); const b = boxSeries(d, m, ['mira', 'tomas'], ts); return ts.filter((_, i) => { const A = b.get('mira')![i], B = b.get('tomas')![i]; return Math.min(A.x1, B.x1) > Math.max(A.x0, B.x0) && Math.min(A.y1, B.y1) > Math.max(A.y0, B.y0); }).length; };
+  const slide = (target: string, to: [number, number], t1 = 4) => ({ target, property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: t1, value: to, ease: 'smooth' }] });
+  const base = readMotion({ duration: 6, tracks: [slide('mira', [240, 0])] }, d);
+  assert.ok(overlapping(base) > 5, 'without the edit they pass through each other');
+  const { animation, report } = addCharacters(d, base, undefined, [{ kind: 'separate', a: 'mira', b: 'tomas', margin: 6 }]);
+  assert.equal(overlapping(animation), 0, 'afterwards they never overlap');
+  assert.ok(!inspectShapes(d, animation).some((f) => f.id.startsWith('overlap')));
+  const keys = tr(animation, 'tomas', 'translate').keys;
+  assert.equal(keys[0].value[0], 0, 'tomas starts where he was drawn');
+  assert.ok((keys.at(-1)!.value as [number, number])[0] > 20, 'and ends nudged out of her way');
+  const steps = keys.slice(1).map((k, i) => Math.abs((k.value as [number, number])[0] - (keys[i].value as [number, number])[0]));
+  assert.ok(Math.max(...steps) < 30, `a smooth nudge, not a jump: ${Math.max(...steps)}px per sample`);
+  assert.match(report.items[0].detail, /tomas is nudged away from mira by up to \d+px, only while they would overlap/);
+  assert.equal(tr(animation, 'mira', 'translate').keys.length, 2, 'the other character is untouched');
+  // refusals
+  assert.throws(() => addCharacters(d, readMotion({ duration: 6, tracks: [slide('mira', [10, 0])] }, d), undefined, [{ kind: 'separate', a: 'mira', b: 'tomas' }]), /nothing to separate/);
+  assert.throws(() => addCharacters(d, base, undefined, [{ kind: 'separate', a: 'mira', b: 'tomas', max: 5 }]), /more than 5px/);
+  assert.throws(() => addCharacters(d, base, undefined, [{ kind: 'separate', a: 'mira', b: 'mira' }]), /Two different/);
+  assert.throws(() => addCharacters(d, base, undefined, [{ kind: 'separate', a: 'mira', b: 'blob' }]), /cannot be measured/);
+  // an existing path of the second character is kept and nudged, not replaced
+  const both = readMotion({ duration: 6, tracks: [slide('mira', [240, 0]), slide('tomas', [0, -30])] }, d);
+  const nudged = addCharacters(d, both, undefined, [{ kind: 'separate', a: 'mira', b: 'tomas' }]).animation;
+  assert.equal(nudged.tracks.filter((t) => t.target === 'tomas' && t.property === 'translate').length, 1);
+  assert.ok((tr(nudged, 'tomas', 'translate').keys.at(-1)!.value as [number, number])[1] < -29, 'his own upward path is still there');
 });

@@ -4,6 +4,7 @@
 import { EngineError } from '../engine.ts';
 import { groupBounds } from './bounds.ts';
 import { sampleTrack } from './model.ts';
+import { boxSeries } from './shape-inspect.ts';
 import type { Drawing, Motion, MotionTrack } from './model.ts';
 
 const bad = (message: string): never => { throw new EngineError('VALIDATION', message); };
@@ -12,7 +13,10 @@ const num = (v: unknown, lo: number, hi: number, what: string): number => (typeo
 const name = (v: unknown, what: string): string => (typeof v === 'string' && v.length > 0 && v.length <= 80 ? v : bad(`${what} must name an SVG group.`));
 const round = (x: number) => Number(x.toFixed(3)) + 0; // + 0 turns -0 into 0
 
+type Point = [number, number];
 export interface CharacterReport { items: { kind: string; actor: string; detail: string }[] }
+/** Tracks the edit replaces (target|property): used by `separate`, which rewrites a character's own translate track. */
+export interface CharacterResult { tracks: MotionTrack[]; report: CharacterReport; replaces: string[] }
 
 /**
  * spec = [
@@ -20,15 +24,17 @@ export interface CharacterReport { items: { kind: string; actor: string; detail:
  *   { kind: 'reach', actor, arm, target, start, end, hold?, pivot?, limit? }  // the arm turns about its shoulder to point at the target, holds, and returns
  *   { kind: 'pass', a, b, start, end, offset? }                              // the two swap places; one arcs up, the other down, so they do not overlap
  *   { kind: 'push', actor, prop, start, end, distance, spin? }                // the actor pushes a prop: it slides `distance` px (negative = left) and eases to a stop; `spin` degrees rolls it (a ball, a barrel)
+ *   { kind: 'separate', a, b, margin?, max? }                                // keep two moving characters from overlapping: b is nudged away from a only while they would collide
  *   { kind: 'face', actor, mirror, at }                                      // turn round: the mirrored copy of the art replaces the actor at `at`
  *   { kind: 'swap', hide, show, at }                                         // pass behind or in front: a copy drawn in the other layer order replaces this one
  * ]
  */
-export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknown): { tracks: MotionTrack[]; report: CharacterReport } {
+export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknown): CharacterResult {
   const list: unknown[] = Array.isArray(spec) && spec.length >= 1 && spec.length <= 8 ? spec : bad('Give 1–8 character interactions.');
   const duration = motion.duration;
   const tracks: MotionTrack[] = [];
   const report: CharacterReport = { items: [] };
+  const replaces: string[] = [];
   const taken = new Set(motion.tracks.map((t) => `${t.target}|${t.property}`));
   const claim = (target: string, property: string) => {
     if (!drawing.ids.has(target) || drawing.ids.get(target)!.tag !== 'g') bad(`${target} is not a named SVG group.`);
@@ -116,6 +122,34 @@ export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknow
         tracks.push({ target: prop, property: 'rotate', pivot: [round((b.x0 + b.x1) / 2), round((b.y0 + b.y1) / 2)], keys: hold([{ time: 0, value: 0 }, { time: start, value: 0 }, { time: end, value: round(spin), ease: 'smooth' }, { time: duration, value: round(spin) }]) });
       }
       report.items.push({ kind: 'push', actor, detail: `${actor} pushes ${prop} ${Math.abs(distance).toFixed(0)}px ${distance > 0 ? 'right' : 'left'}${spin ? ` and it rolls ${spin}°` : ''}, easing to a stop` });
+    } else if (e.kind === 'separate') {
+      const a = name(e.a, 'The first character'), b = name(e.b, 'The second character');
+      if (a === b) bad('Two different characters can be kept apart.');
+      const margin = num(e.margin ?? 6, 0, 200, 'margin'), maxPush = num(e.max ?? 160, 1, 1000, 'largest push');
+      const own = motion.tracks.find((x) => x.target === b && x.property === 'translate');
+      if (own?.id?.startsWith('walk-v1-')) bad(`${b} is moved by the walk, whose steps are solved exactly. Keep ${a} apart instead, or move ${b} with its own path.`);
+      for (const id of [a, b]) if (!groupBounds(drawing, id)) bad(`The shapes in ${id} cannot be measured (rotations, arcs or text), so it cannot be kept clear of another character.`);
+      const fps = 12, n = Math.min(76, Math.max(4, Math.ceil(duration * fps)));
+      const times = Array.from({ length: n + 1 }, (_, i) => round((i * duration) / n));
+      const series = boxSeries(drawing, motion, [a, b], times);
+      const A = series.get(a)!, B = series.get(b)!;
+      // how far b must move, at each time, to clear a: along the axis where they overlap least
+      const need = times.map((_, i) => {
+        const ox = Math.min(A[i].x1, B[i].x1) - Math.max(A[i].x0, B[i].x0) + margin, oy = Math.min(A[i].y1, B[i].y1) - Math.max(A[i].y0, B[i].y0) + margin;
+        if (ox <= 0 || oy <= 0) return [0, 0] as Point;
+        return ox <= oy ? [((B[i].x0 + B[i].x1) / 2 >= (A[i].x0 + A[i].x1) / 2 ? 1 : -1) * ox, 0] as Point : [0, ((B[i].y0 + B[i].y1) / 2 >= (A[i].y0 + A[i].y1) / 2 ? 1 : -1) * oy] as Point;
+      });
+      if (!need.some((v) => v[0] || v[1])) bad(`${a} and ${b} never come within ${margin}px of each other, so there is nothing to separate.`);
+      // widen each push over its neighbours (so b eases away before the contact and back after it), then smooth; the push is never less than needed
+      const widen = need.map((_, i) => [0, 1].map((ax) => { let best = 0; for (let k = Math.max(0, i - 3); k <= Math.min(n, i + 3); k++) if (Math.abs(need[k][ax]) > Math.abs(best)) best = need[k][ax] * (1 - Math.abs(k - i) * 0.12); return best; }) as Point);
+      const push = widen.map((_, i) => [0, 1].map((ax) => { const lo = widen[Math.max(0, i - 1)][ax], hi = widen[Math.min(n, i + 1)][ax]; const sm = (lo + 2 * widen[i][ax] + hi) / 4; return Math.abs(sm) < Math.abs(need[i][ax]) ? need[i][ax] : sm; }) as Point);
+      if (push.some((v) => Math.hypot(v[0], v[1]) > maxPush)) bad(`Keeping ${a} and ${b} apart would move ${b} more than ${maxPush}px. Change one path, or allow a larger push.`);
+      const baseAt = (t: number): Point => (own ? (sampleTrack(own, t) as Point) : [0, 0]);
+      const keys = times.map((t, i) => { const bv = baseAt(t); return { time: t, value: [round(bv[0] + push[i][0]), round(bv[1] + push[i][1])] as Point, ...(i ? { ease: 'linear' } : {}) }; });
+      if (own) replaces.push(`${b}|translate`); else claim(b, 'translate');
+      tracks.push({ target: b, property: 'translate', keys });
+      const biggest = Math.max(...push.map((v) => Math.hypot(v[0], v[1])));
+      report.items.push({ kind: 'separate', actor: b, detail: `${b} is nudged away from ${a} by up to ${biggest.toFixed(0)}px, only while they would overlap` });
     } else if (e.kind === 'face' || e.kind === 'swap') {
       // negative scales are not allowed and tracks cannot change drawing order, so turning round and passing behind something
       // are both done with a second copy of the artwork: one copy is shown before `at`, the other from then on
@@ -130,7 +164,7 @@ export function compileCharacters(drawing: Drawing, motion: Motion, spec: unknow
       const moving = motion.tracks.find((x) => x.target === first && x.property === 'translate');
       if (moving) { claim(second, 'translate'); tracks.push({ target: second, property: 'translate', keys: moving.keys.map((k) => ({ ...k })) }); }
       report.items.push({ kind: e.kind, actor: first, detail: `${second} replaces ${first} at ${at.toFixed(1)}s${moving ? ' and repeats its movement' : ''}` });
-    } else bad('A character interaction is an approach, a reach, a pass, a push, a face or a swap.');
+    } else bad('A character interaction is an approach, a reach, a pass, a push, a separate, a face or a swap.');
   }
-  return { tracks, report };
+  return { tracks, report, replaces };
 }

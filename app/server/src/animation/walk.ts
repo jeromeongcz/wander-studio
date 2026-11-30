@@ -17,18 +17,21 @@ const lerp=(a:number,b:number,t:number)=>a+(b-a)*t;
 /**
  * A gait scales the walk the author described: `stroll` is slower and shorter, `jog` is quicker with longer strides, higher
  * knees and a stronger bob and arm swing. It is still the same planted-foot walk (one foot is always on the ground, so
- * this is a jog, not a sprint with a flight phase), which is why the feet cannot slide. Scaling is bounded so a rig that
+ * this is a jog), which is why the feet cannot slide. A run is different: it has a flight phase (see runSample). Scaling is bounded so a rig that
  * could walk does not suddenly overreach; if it would, the usual reach check explains what to shorten.
  */
 const GAITS:Record<string,{seconds:number;length:number;lift:number;bob:number;swing:number}>={
   walk:{seconds:1,length:1,lift:1,bob:1,swing:1},
   stroll:{seconds:1.35,length:.7,lift:.7,bob:.6,swing:.6},
   jog:{seconds:.6,length:1.35,lift:1.6,bob:1.8,swing:1.5},
+  // a run has a flight phase: for the last part of every step neither foot touches the ground (see runSample)
+  run:{seconds:.42,length:1.9,lift:2.2,bob:2.4,swing:1.9},
 };
+const FLIGHT=.35; // the share of each running step with both feet off the ground
 function withGait(spec:Record<string,unknown>):Record<string,unknown>{
   if(spec.gait===undefined)return spec;
   const g=typeof spec.gait==='string'?GAITS[spec.gait]:undefined;
-  if(!g)return fail('Choose a gait: walk, stroll or jog.');
+  if(!g)return fail('Choose a gait: walk, stroll, jog or run.');
   const base=(key:string,fallback:number)=>typeof spec[key]==='number'?spec[key] as number:fallback;
   return {...spec,stepSeconds:Math.max(.2,base('stepSeconds',0)*g.seconds),stepLength:base('stepLength',0)*g.length,lift:base('lift',0)*g.lift,bob:Math.min(100,base('bob',0)*g.bob),armSwing:Math.min(50,base('armSwing',14)*g.swing)};
 }
@@ -36,6 +39,7 @@ export function bakeWalk(value:unknown,d:Drawing,duration:number):{tracks:Motion
   const protectedTransforms=new Set<string>();
   if(value===undefined)return {tracks:[],protectedTransforms};
   const spec=withGait(object(value));
+  const running=object(value).gait==='run';
   const start=num(spec.start??0,0,duration,'start');
   const stepSeconds=num(spec.stepSeconds,.2,4,'step duration');
   const steps=num(spec.steps,1,4,'step count');
@@ -126,12 +130,49 @@ export function bakeWalk(value:unknown,d:Drawing,duration:number):{tracks:Motion
     });
     return {translation,poses,plantedWorld,active,armSwing:swing*Math.cos(Math.PI*progress)*sign};
   }
+  /**
+   * A run: the foot on the ground (stance) stays planted for the first part of the step and does not slide, then toes off and trails
+   * up while the other leg swings forward in the air; for the last FLIGHT share of the step neither foot is down and the body rises.
+   * The swinging leg lands exactly where the next stance foot is planted, so planted feet never slide.
+   */
+  function runSample(progress:number){
+    const i=Math.min(steps-1,Math.floor(progress)), f=progress-i;
+    const active=i%2, stance=1-active, stanceEnd=1-FLIGHT;
+    const easedEdge=(x:number)=>{const fraction=x/.18;return .18*fraction*fraction*(2-fraction);};
+    const travel=progress<.18?easedEdge(progress):progress>steps-.18?steps-easedEdge(steps-progress):progress;
+    const air=f>stanceEnd?(f-stanceEnd)/FLIGHT:0;
+    const rise=f>stanceEnd?Math.sin(Math.PI*air):-.25*Math.sin(Math.PI*f/stanceEnd); // negative: the body dips while a foot carries it
+    const translation:Point=[sign*stride*travel||0,-bob*rise||0];
+    const toeOff=(u:number)=>({dx:sign*stride*.45*smooth(u),up:lift*.7*Math.sin(Math.PI*u*.9)});
+    const plantedWorld:Point[]=[];
+    const poses=legs.map((leg,k)=>{
+      let world:Point;
+      if(k===stance){
+        const x=i===0?leg.seedX:leg.hip[0]+sign*stride*(i+.5);
+        if(f<=stanceEnd)world=[x,ground];
+        else{const t=toeOff(air);world=[x+t.dx,ground-t.up];}
+      }else{
+        // the swing leg: starts where its last toe-off ended (or at its seed on the first step) and lands where the next stance foot goes
+        const prevX=i===0?leg.seedX:leg.hip[0]+sign*stride*(i-.5)+toeOff(1).dx, prevUp=i===0?0:toeOff(1).up;
+        const landX=leg.hip[0]+sign*stride*(i+1.5), s=smooth(f);
+        world=[lerp(prevX,landX,s),ground-lerp(prevUp,0,s)-lift*Math.sin(Math.PI*s)];
+      }
+      plantedWorld.push(world);
+      const result=solveTwoBoneIK({origin:leg.hip,target:[world[0]-translation[0],world[1]-translation[1]],
+        upperLength:leg.thigh,lowerLength:leg.shin,restDegrees:90,bend:leg.stepSign===1?'clockwise':'counterclockwise'});
+      if(!result.reachable)return fail('A running foot cannot reach its target. Shorten the stride, reduce lift or body rise, or raise the ground.');
+      return [result.upperDegrees||0,result.lowerDegrees||0,-(result.upperDegrees+result.lowerDegrees)||0];
+    });
+    return {translation,poses,plantedWorld,active,armSwing:swing*Math.cos(Math.PI*progress)*sign,grounded:f<=stanceEnd};
+  }
   const perStep=18, count=steps*perStep;
-  const samples=Array.from({length:count+1},(_,i)=>sample(i/perStep));
+  const sampler=running?runSample:(p:number)=>({...sample(p),grounded:true});
+  const samples=Array.from({length:count+1},(_,i)=>sampler(i/perStep));
   // Linear baked rotations have tiny between-key error. Verify support-foot position at
   // subframes across the actual exported track interpolation and fail when a rig is too close to singular.
   for(let k=0;k<count;k++)for(const f of [.25,.5,.75]){
-    const a=samples[k],b=samples[k+1],base=sample((k+f)/perStep);
+    const a=samples[k],b=samples[k+1],base=sampler((k+f)/perStep);
+    if(!base.grounded||!a.grounded||!b.grounded)continue; // in flight, and in the sample interval where the foot toes off, nothing is held planted
     const j=1-base.active,leg=legs[j],u=rad(90+lerp(a.poses[j][0],b.poses[j][0],f));
     const l=u+rad(lerp(a.poses[j][1],b.poses[j][1],f));
     const x=leg.hip[0]+lerp(a.translation[0],b.translation[0],f)+leg.thigh*Math.cos(u)+leg.shin*Math.cos(l);

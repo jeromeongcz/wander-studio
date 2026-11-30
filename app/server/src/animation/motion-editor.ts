@@ -214,8 +214,9 @@ export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: 
 /** Add contact effects (footprints, dust, splash, shadow, vegetation response) worked out from the clip's own pose. The clip's tracks are kept. */
 export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: CharacterReport } {
   if (!input) return bad('Save an animation before adding character interactions to it.');
-  const { tracks, report } = compileCharacters(drawing, input, spec);
-  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  const { tracks, report, replaces } = compileCharacters(drawing, input, spec);
+  const kept = input.tracks.filter((t) => !replaces.includes(`${t.target}|${t.property}`));
+  const animation = readMotion({ duration: input.duration, tracks: [...kept, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }

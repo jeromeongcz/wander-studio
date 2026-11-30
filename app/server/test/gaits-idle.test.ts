@@ -37,7 +37,7 @@ test('a jog is the same planted-foot walk made quicker, longer and higher, and t
 test('a stroll is slower and shorter; an unknown gait is refused; leaving the gait out changes nothing', () => {
   const stroll = go('stroll', 4), walk = go('walk', 4);
   assert.ok(Math.max(...stroll.m.tracks.flatMap((t) => t.keys.map((k) => k.time)).filter((t) => t < 4)) > Math.max(...walk.m.tracks.flatMap((t) => t.keys.map((k) => k.time)).filter((t) => t < 4)), 'slower');
-  assert.throws(() => readMotion({ duration: 3, walk: { ...base, gait: 'sprint' } }, art), /walk, stroll or jog/);
+  assert.throws(() => readMotion({ duration: 3, walk: { ...base, gait: 'sprint' } }, art), /walk, stroll, jog or run/);
   assert.equal(JSON.stringify(go(undefined).m), JSON.stringify(go('walk').m), 'a plain walk and gait "walk" are identical');
   assert.ok(inspectMotion(art, stroll.m, stroll.rig).max_slip_px < 0.75);
 });

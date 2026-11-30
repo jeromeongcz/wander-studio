@@ -82,3 +82,23 @@ export function inspectShapes(drawing: Drawing, motion: Motion, opts: { fps?: nu
   }
   return findings;
 }
+
+/** Where the named parts' shapes are (an axis-aligned box in picture coordinates) at each of the given times. A part that cannot be measured is left out. */
+export function boxSeries(drawing: Drawing, motion: Motion, ids: string[], times: number[]): Map<string, Box[]> {
+  const [W, H] = drawing.size;
+  const out = new Map<string, Box[]>();
+  const parts = ids.flatMap((id) => {
+    const el = drawing.ids.get(id);
+    const b = el?.tag === 'g' ? groupBounds(drawing, id) : null;
+    if (!el || !b) return [];
+    const own = parseTransform(el.attr.transform);
+    return [{ id, el, inner: { x0: b.x0 - own[4], y0: b.y0 - own[5], x1: b.x1 - own[4], y1: b.y1 - own[5] } }];
+  });
+  for (const p of parts) out.set(p.id, []);
+  for (const t of times) {
+    const frame = parseArtwork(drawFrame(drawing, motion, t, W, H));
+    for (const p of parts) out.get(p.id)!.push(boxOf(worldMatrix(frame.ids.get(p.id) ?? p.el), p.inner));
+  }
+  return out;
+}
+export type { Box };

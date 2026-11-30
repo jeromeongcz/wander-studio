@@ -187,3 +187,25 @@ test('a long slide at constant speed with no easing is noted as mechanical, with
   assert.deepEqual(slide([{ time: 0, value: [0, 0] }, { time: 0.5, value: [150, 0] }]), [], 'a quick one is fine');
   assert.deepEqual(slide([{ time: 0, value: [0, 0] }, { time: 1, value: [30, 0] }, { time: 3, value: [150, 0] }]), [], 'changing speed is not constant');
 });
+
+test('a run has a flight phase: both feet leave the ground every step, while a planted foot still never slides', () => {
+  const runSpec = { ...walk, gait: 'run', steps: 4, stepSeconds: 0.5, stepLength: 20, lift: 9, bob: 3 };
+  const m = readMotion({ duration: 3, walk: runSpec }, art);
+  const rig = readRig(rigSpec, art, m)!;
+  const feet = (t: number) => { const p = poseAt(art, m, rig, t); const f = (id: string) => p.find((q) => q.id === id)!; return { l: f('leftFoot'), r: f('rightFoot') }; };
+  const samples = Array.from({ length: 121 }, (_, i) => ({ t: 0.2 + (i / 120) * 0.2 + (i / 120) * 0, ...feet(0.2 + (i / 120) * 1.4) }));
+  const ground = Math.max(...samples.flatMap((s) => [s.l.y, s.r.y]));
+  const airborne = samples.filter((s) => s.l.y < ground - 3 && s.r.y < ground - 3);
+  assert.ok(airborne.length >= 12, `both feet are off the ground for part of the stride: ${airborne.length} samples`);
+  const planted = samples.filter((s) => s.l.y > ground - 0.5 || s.r.y > ground - 0.5);
+  assert.ok(planted.length >= 20, 'and there are stretches with a foot on the ground');
+  const report = inspectMotion(art, m, rig);
+  assert.ok(report.max_slip_px < 1, `planted feet do not slide: ${report.max_slip_px}px`);
+  assert.deepEqual(report.findings.filter((f) => f.severity === 'error'), [], 'no errors in the run');
+  const walking = readMotion({ duration: 3, walk: { ...walk, steps: 4, stepSeconds: 0.5 } }, art);
+  const wrig = readRig(rigSpec, art, walking)!;
+  const wsamples = Array.from({ length: 80 }, (_, i) => { const p = poseAt(art, walking, wrig, 0.2 + i * 0.02); return [p.find((q) => q.id === 'leftFoot')!.y, p.find((q) => q.id === 'rightFoot')!.y]; });
+  const wground = Math.max(...wsamples.flat());
+  assert.equal(wsamples.filter(([l, r]) => l < wground - 3 && r < wground - 3).length, 0, 'a walk always keeps a foot down (no flight)');
+  assert.throws(() => readMotion({ duration: 3, walk: { ...walk, gait: 'sprint' } }, art), /walk, stroll, jog or run/);
+});
