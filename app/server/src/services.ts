@@ -13,10 +13,8 @@ import { validateResearchShape, researchReadiness } from './studios/research.ts'
 import type { ResearchContent } from './studios/research.ts';
 import { validateScriptShape, scriptReadiness } from './studios/script.ts';
 import type { ScriptContent } from './studios/script.ts';
-import { resolveWpm, FALLBACK_WPM } from './studios/estimator.ts';
-import type { CalibrationSample } from './studios/estimator.ts';
 import { buildAdaptationPrompt, compareScripts, detectMix, languageFitWarnings, ttsText } from './studios/locales.ts';
-import type { LexiconEntry, Locale } from './studios/locales.ts';
+import type { Locale } from './studios/locales.ts';
 import { validateStoryboardShape, storyboardReadiness, draftScenes, buildStoryboardPrompt, profileFor } from './studios/storyboard.ts';
 import type { Scene, StoryboardContent } from './studios/storyboard.ts';
 import { validateCameraOverride, validateTransitionOverride } from './render/resolve.ts';
@@ -52,11 +50,13 @@ import { JobRunner } from './jobs.ts';
 import { ResearchService } from './research/service.ts';
 import { ScriptWriter } from './research/scriptwriter.ts';
 import { SketchArtist } from './research/sketch.ts';
-import type { JobHandler } from './jobs.ts';
-import { requireHealthy, runPreflight } from './preflight.ts';
+import { ProjectLifecycle } from './project-lifecycle.ts';
+import { LocaleService } from './locale-service.ts';
+import { LexiconService } from './lexicon-service.ts';
+import { jobHandlers } from './job-handlers.ts';
+import { runPreflight } from './preflight.ts';
 import { scriptEstimate } from './studios/script.ts';
-import { mkdir, writeFile, rename, rm, readdir, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfig } from './config.ts';
 import { LLMProviderRegistry } from './providers/llm/registry.ts';
@@ -117,10 +117,16 @@ export class Studio {
   characters: CharacterSheets;
   llm: LLMProviderRegistry;
   animation: AnimatedSvgStudio;
+  lifecycle: ProjectLifecycle;
+  locales: LocaleService;
+  lexicon: LexiconService;
   constructor(engine: Engine, config: Partial<AppConfig> = {}, llm?: LLMProviderRegistry) {
     this.engine = engine;
     this.config = resolveConfig(config);
     this.llm = llm ?? new LLMProviderRegistry();
+    this.lifecycle = new ProjectLifecycle(engine, this.config);
+    this.locales = new LocaleService(engine, this.config);
+    this.lexicon = new LexiconService(engine, this.config);
     this.assets = new AssetService(engine, this.config);
     this.audio = new AudioService(engine, this.config);
     this.render = new RenderService(engine, this.assets, this.audio, this.config);
@@ -131,7 +137,7 @@ export class Studio {
     this.cache.limit = () => { const r = engine.db.prepare("SELECT value FROM app_settings WHERE key = 'cache_max_bytes'").get() as { value: string } | undefined; return r ? Number(r.value) : null; };
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs,parallel:()=>{const r=engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as {value:string}|undefined;return r?Number(r.value):1;},heavy:(kind:string)=>!LIGHT_JOB_KINDS.has(kind)});
+    this.jobs = new JobRunner(engine, jobHandlers(this), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs,parallel:()=>{const r=engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as {value:string}|undefined;return r?Number(r.value):1;},heavy:(kind:string)=>!LIGHT_JOB_KINDS.has(kind)});
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
@@ -216,66 +222,6 @@ export class Studio {
   }
 
   /** Background job kinds. Heavy ones run a preflight first and report readable diagnostics when the environment cannot cope. */
-  private jobHandlers(): Record<string, JobHandler> {
-    const guard = (ctx: { signal: AbortSignal }) => {
-      if (ctx.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled');
-    };
-    return {
-      ai_correct_motion: async (ctx) => this.animation.runAiCorrection(ctx),
-      qc_render: async (ctx) => {
-        const renderId = String(ctx.params.renderId ?? '');
-        ctx.progress(0.05, 'Measuring the finished video (blank and frozen frames, silence, loudness, size)');
-        const report = await this.render.qc(renderId, ctx.signal);
-        guard(ctx);
-        this.render.saveQc(renderId, report, ctx.job.id);
-        return { passed: report.passed, findings: report.findings.length };
-      },
-      render_composition: async (ctx) => {
-        await requireHealthy(this.config, { fontsOk: undefined });
-        const others = (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running' AND id != ? AND kind IN ('render_composition','batch_render','qc_render','animated_svg_render')").get(ctx.job.id) as { n: number }).n;
-        if (!others) await this.cache.enforceLimit(true).catch(() => undefined); // keep the cache within its limit before writing more, never while another render runs
-        ctx.log(`Rendering ${ctx.params.compositionId}`);
-        return this.renderComposition(ctx.params.compositionId, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
-      },
-      batch_render: async (ctx) => {
-        await requireHealthy(this.config);
-        const { langs, formats } = ctx.params as { langs?: string[]; formats?: string[] };
-        const comps = this.engine.list(ctx.job.project_id, { kind: 'composition', state: 'approved' }).filter((c) => (!langs || langs.includes(c.lang_code!)) && (!formats || formats.includes(c.format!)));
-        const items: { id: string; label: string; ok: boolean; error?: { code: string; message: string } }[] = [];
-        for (const [i, c] of comps.entries()) {
-          guard(ctx);
-          ctx.progress(i / Math.max(1, comps.length), `Rendering ${c.label}`);
-          try {
-            await this.renderComposition(c.id, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal });
-            items.push({ id: c.id, label: c.label, ok: true });
-            ctx.log(`${c.label}: rendered`);
-          } catch (e) {
-            if ((e as EngineError).code === 'CANCELLED') throw e;
-            const err = e as EngineError;
-            items.push({ id: c.id, label: c.label, ok: false, error: { code: err.code ?? 'INTERNAL', message: err.message } });
-            ctx.log(`${c.label}: ${err.message}`, 'error');
-          }
-        }
-        const failed = items.filter((x) => !x.ok);
-        if (failed.length) throw new EngineError('BATCH_PARTIAL', `${failed.length} of ${items.length} renders failed; the others finished`, items);
-        return { items, note: comps.length ? undefined : 'No approved compositions to render' };
-      },
-      research_topics: async (ctx) => this.research.run(ctx.params.batchId, ctx),
-      sketch_scenes: async (ctx) => this.sketches.run(ctx),
-      draft_direction: async (ctx) => this.directionWriter.run(ctx),
-      animated_svg_generate: async (ctx) => this.animation.generate(ctx),
-      animated_svg_render: async (ctx) => this.animation.render(ctx),
-      align_captions: async (ctx) => {
-        guard(ctx);
-        ctx.progress(0.1, 'Matching the script words to the narration');
-        return this.alignCaptions(ctx.params.captionId, { method: ctx.params.method, reopen: ctx.params.reopen === true });
-      },
-      synthesize_narration: async (ctx) => {
-        guard(ctx);
-        return this.synthesizeNarration(ctx.params.audioId, { voice: ctx.params.voice, sectionIds: ctx.params.sectionIds, reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
-      },
-    };
-  }
 
   applyCaptionStyle(captionId: string, templateId: string, opts: { reopen?: boolean } = {}) {
     const t = this.templates.get(templateId);
@@ -295,51 +241,45 @@ export class Studio {
     return this.save(scriptId, { title: o.title, lang: o.lang, preset: o.preset, sections }, { actor: 'user' });
   }
 
-  // ---- locale registry ----
-  listLocales(): Locale[] {
-    return (this.engine.db.prepare('SELECT * FROM locales ORDER BY builtin DESC, code').all() as unknown as Locale[]).map((l) => ({ ...l }));
+  listLocales(...a: Parameters<LocaleService['listLocales']>) {
+    return this.locales.listLocales(...a);
   }
 
-  getLocale(code: string): Locale | undefined {
-    const l = this.engine.db.prepare('SELECT * FROM locales WHERE code = ?').get(code) as unknown as Locale | undefined;
-    return l && { ...l };
+  getLocale(...a: Parameters<LocaleService['getLocale']>) {
+    return this.locales.getLocale(...a);
   }
 
-  upsertLocale(code: string, name: string, bcp47: string, defaultWpm: number): Locale {
-    if (!LOCALE_CODE.test(code)) throw new EngineError('VALIDATION', 'Locale code must be lowercase letters/digits/-/_ (2-16 chars)');
-    if (!name.trim() || !bcp47.trim()) throw new EngineError('VALIDATION', 'name and bcp47 are required');
-    if (!(defaultWpm >= 60 && defaultWpm <= 300)) throw new EngineError('VALIDATION', 'default_wpm must be between 60 and 300');
-    const existing = this.getLocale(code);
-    if (existing?.builtin) throw new EngineError('PROTECTED', `Built-in locale ${code} cannot be modified`);
-    this.engine.db
-      .prepare('INSERT INTO locales (code, name, bcp47, default_wpm, builtin) VALUES (?,?,?,?,0) ON CONFLICT(code) DO UPDATE SET name = excluded.name, bcp47 = excluded.bcp47, default_wpm = excluded.default_wpm')
-      .run(code, name.trim(), bcp47.trim(), Math.round(defaultWpm));
-    return this.getLocale(code)!;
+  upsertLocale(...a: Parameters<LocaleService['upsertLocale']>) {
+    return this.locales.upsertLocale(...a);
   }
 
-  assertLocales(codes: string[]) {
-    const unknown = codes.filter((c) => !this.getLocale(c));
-    if (unknown.length) throw new EngineError('VALIDATION', `Unregistered locale(s): ${unknown.join(', ')}`);
+  assertLocales(...a: Parameters<LocaleService['assertLocales']>) {
+    return this.locales.assertLocales(...a);
   }
 
-  defaultWpm(lang: string): number {
-    return this.getLocale(lang)?.default_wpm ?? FALLBACK_WPM;
+  defaultWpm(...a: Parameters<LocaleService['defaultWpm']>) {
+    return this.locales.defaultWpm(...a);
   }
 
-  // ---- calibration ----
-  samples(lang: string): CalibrationSample[] {
-    return this.engine.db.prepare('SELECT words, seconds FROM speech_calibration WHERE lang_code = ? ORDER BY created_at DESC LIMIT 50').all(lang) as unknown as CalibrationSample[];
+  samples(...a: Parameters<LocaleService['samples']>) {
+    return this.locales.samples(...a);
   }
 
-  addCalibration(lang: string, words: number, seconds: number) {
-    if (!(words >= 5) || !(seconds > 0)) throw new EngineError('VALIDATION', 'Calibration needs words >= 5 and seconds > 0');
-    this.engine.db.prepare('INSERT INTO speech_calibration (id, lang_code, words, seconds, created_at) VALUES (?,?,?,?,?)').run(ulid(), lang, words, seconds, new Date().toISOString());
-    return this.wpm(lang);
+  addCalibration(...a: Parameters<LocaleService['addCalibration']>) {
+    return this.locales.addCalibration(...a);
   }
 
-  wpm(lang: string) {
-    return resolveWpm(lang, this.samples(lang), this.defaultWpm(lang));
+  wpm(...a: Parameters<LocaleService['wpm']>) {
+    return this.locales.wpm(...a);
   }
+
+
+
+
+
+
+
+
 
   // ---- saving and review ----
   /** Restore an earlier version as a new one. A direction goes through its own save so only the scenes it changes are revised. */
@@ -572,36 +512,21 @@ export class Studio {
     return { ...detectMix(text), warnings: languageFitWarnings(content.lang, text), heuristic: true };
   }
 
-  // ---- pronunciation ----
-  listLexicon(projectId: string, lang: string): (LexiconEntry & { id: string })[] {
-    return (this.engine.db.prepare('SELECT id, term, respelling FROM pronunciation_entries WHERE project_id = ? AND lang_code = ? ORDER BY term').all(projectId, lang) as any[]).map((r) => ({ ...r }));
+  listLexicon(...a: Parameters<LexiconService['listLexicon']>) {
+    return this.lexicon.listLexicon(...a);
   }
 
-  /** Changing pronunciation changes how narration is generated, so it marks that language's audio (and downstream) for revision. Display text and other languages are untouched. */
-  private lexiconChanged(projectId: string, lang: string): string[] {
-    const [audio] = this.engine.list(projectId, { kind: 'audio', lang_code: lang });
-    return audio ? this.engine.invalidate(audio.id, 'Pronunciation lexicon changed') : [];
+  setLexicon(...a: Parameters<LexiconService['setLexicon']>) {
+    return this.lexicon.setLexicon(...a);
   }
 
-  setLexicon(projectId: string, lang: string, term: string, respelling: string) {
-    if (!term.trim() || !respelling.trim()) throw new EngineError('VALIDATION', 'term and respelling are required');
-    if (!this.engine.getProject(projectId).languages.includes(lang)) throw new EngineError('VALIDATION', `Project has no language ${lang}`);
-    return this.engine.tx(() => {
-      this.engine.db
-        .prepare('INSERT INTO pronunciation_entries (id, project_id, lang_code, term, respelling, created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id, lang_code, term) DO UPDATE SET respelling = excluded.respelling')
-        .run(ulid(), projectId, lang, term.trim(), respelling.trim(), new Date().toISOString());
-      return { invalidated: this.lexiconChanged(projectId, lang) };
-    });
+  deleteLexicon(...a: Parameters<LexiconService['deleteLexicon']>) {
+    return this.lexicon.deleteLexicon(...a);
   }
 
-  deleteLexicon(entryId: string) {
-    return this.engine.tx(() => {
-      const e = this.engine.db.prepare('SELECT project_id, lang_code FROM pronunciation_entries WHERE id = ?').get(entryId) as { project_id: string; lang_code: string } | undefined;
-      if (!e) throw new EngineError('NOT_FOUND', 'Lexicon entry not found');
-      this.engine.db.prepare('DELETE FROM pronunciation_entries WHERE id = ?').run(entryId);
-      return { invalidated: this.lexiconChanged(e.project_id, e.lang_code) };
-    });
-  }
+
+
+
 
   ttsPreview(scriptLangId: string) {
     const { a, content } = this.scriptLang(scriptLangId);
@@ -1052,75 +977,14 @@ export class Studio {
     return result;
   }
 
-  // ---- deleting a project ----
-  private async dirSize(dir: string): Promise<{ files: number; bytes: number }> {
-    let files = 0;
-    let bytes = 0;
-    if (!existsSync(dir)) return { files, bytes };
-    for (const e of await readdir(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) {
-        const r = await this.dirSize(p);
-        files += r.files;
-        bytes += r.bytes;
-      } else if (e.isFile()) {
-        files++;
-        bytes += (await stat(p)).size;
-      }
-    }
-    return { files, bytes };
+  deletionPreview(...a: Parameters<ProjectLifecycle['deletionPreview']>) {
+    return this.lifecycle.deletionPreview(...a);
   }
 
-  /** What deleting a project would remove, shown to the person before they confirm. */
-  async deletionPreview(projectId: string) {
-    const p = this.engine.getProject(projectId);
-    const count = (sql: string) => (this.engine.db.prepare(sql).get(projectId) as { n: number }).n;
-    const disk = await this.dirSize(join(this.config.root, 'projects', `proj_${projectId}`));
-    return {
-      id: p.id,
-      name: p.name,
-      artifacts: count('SELECT COUNT(*) AS n FROM artifacts WHERE project_id = ?'),
-      approved: count("SELECT COUNT(*) AS n FROM artifacts WHERE project_id = ? AND state = 'approved'"),
-      assets: count('SELECT COUNT(*) AS n FROM assets WHERE project_id = ?'),
-      audio_clips: count('SELECT COUNT(*) AS n FROM audio_clips WHERE project_id = ?'),
-      renders: count('SELECT COUNT(*) AS n FROM renders WHERE project_id = ?'),
-      active_jobs: count("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND state IN ('queued','running')"),
-      files: disk.files,
-      bytes: disk.bytes,
-      keeps: ['Items you added to the shared library', 'Export packages and archives already saved under exports/'],
-    };
+  deleteProject(...a: Parameters<ProjectLifecycle['deleteProject']>) {
+    return this.lifecycle.deleteProject(...a);
   }
 
-  /**
-   * Permanently delete a project and its files. Irreversible, so it needs the exact project name, and it
-   * refuses while the project has queued or running jobs. Files are moved aside first and only removed after
-   * the database change succeeds; if the database change fails they are moved back.
-   */
-  async deleteProject(projectId: string, confirmName: unknown) {
-    const p = this.engine.getProject(projectId);
-    if (typeof confirmName !== 'string' || confirmName !== p.name) throw new EngineError('VALIDATION', 'Type the project name exactly to confirm deletion');
-    const active = (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND state IN ('queued','running')").get(projectId) as { n: number }).n;
-    if (active) throw new EngineError('BUSY', `This project has ${active} queued or running job(s). Cancel them or wait, then try again.`);
-    const dir = join(this.config.root, 'projects', `proj_${projectId}`);
-    const trash = join(this.config.root, 'cache', `trash_${ulid()}`);
-    let moved = false;
-    if (existsSync(dir)) {
-      await mkdir(join(this.config.root, 'cache'), { recursive: true });
-      await rename(dir, trash);
-      moved = true;
-    }
-    try {
-      this.engine.tx(() => {
-        const scenes = this.engine.db.prepare('SELECT scene_id FROM artifacts WHERE project_id = ? AND scene_id IS NOT NULL').all(projectId) as { scene_id: string }[];
-        for (const s of scenes) this.engine.db.prepare('DELETE FROM scene_timing WHERE scene_id = ?').run(s.scene_id);
-        this.engine.db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
-      });
-    } catch (e) {
-      if (moved) await rename(trash, dir);
-      throw e;
-    }
-    let cleanup: 'removed' | 'left in cache' = 'removed';
-    if (moved) await rm(trash, { recursive: true, force: true }).catch(() => (cleanup = 'left in cache'));
-    return { deleted: true, name: p.name, files_removed: moved, cleanup };
-  }
+
+
 }
