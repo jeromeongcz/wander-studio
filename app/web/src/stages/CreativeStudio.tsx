@@ -3,8 +3,9 @@ import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
 import { Btn, Card, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
-import { ArtifactBar } from '../actions';
-import { ConfigSaveBar, CreativeConfigPanel, SnapshotSummary, useCreativeConfig } from './CreativeConfig';
+import { aggregate } from '../pipeline';
+import { creativeStatus } from '../../../shared/src/creative';
+import { CreativeConfigPanel, SnapshotSummary, useCreativeConfig } from './CreativeConfig';
 import { ManualScript } from './ScriptWriter';
 
 type Stage = 'script' | 'storyboard' | 'direction';
@@ -95,13 +96,40 @@ export function CreativeStudio() {
 
   return (
     <>
+      {(() => {
+        // the same review bar every other step has (state, track, save on the left, the deliberate approval on the right)
+        const st = creativeStatus({ artifacts: project.artifacts, languages: project.languages, settings: project.settings as never, configIssues: cfg.errors });
+        const mine = project.artifacts.filter((x) => ['script_base', 'storyboard', 'animation_direction'].includes(x.kind) || (x.kind === 'script_lang' && !(cfg.server?.optionalLanguages ?? []).includes(x.lang_code ?? '')));
+        const agg = st.complete ? 'approved' : aggregate(mine);
+        const state = agg === 'none' ? 'not_started' : agg;
+        const look = st.complete ? { icon: 'check', title: 'Creative plan approved by you.', hint: 'Visuals & Animation is open. Reopening any part asks first.', reached: 3 }
+          : state === 'awaiting_review' ? { icon: 'clock', title: 'Parts of the plan await your decision.', hint: 'Open each tab to check it, or approve the whole plan below.', reached: 1 }
+          : state === 'needs_revision' || state === 'failed' || state === 'rejected' ? { icon: 'alert', title: 'Needs another pass.', hint: st.blockers[0] ?? 'Update the parts marked for revision.', reached: 0 }
+          : { icon: 'spark', title: state === 'not_started' ? 'Ready when you are.' : 'Plan in progress.', hint: st.blockers[0] ?? 'Review the parts, then approve the plan.', reached: 0 };
+        return (
+          <section className={`review rv-${state}`} aria-label="Review: Creative plan">
+            <span className="rv-icon" aria-hidden="true"><Icon name={look.icon} /></span>
+            <div className="rv-main">
+              <div className="row gap wrap"><h3>Creative plan</h3><StateBadge state={state as never} /><span className="muted small">{st.completed}/{st.total} completed</span></div>
+              <p className="rv-msg">{look.title} <span className="muted">{look.hint}</span></p>
+              <ol className="rv-track">{['Draft', 'In review', 'Approved'].map((label, i) => <li key={label} className={i < look.reached ? 'done' : i === look.reached ? 'now' : ''} aria-current={i === look.reached ? 'step' : undefined}>{label}</li>)}</ol>
+            </div>
+            <div className="rv-actions rv-actions-forward">
+              <div className="rv-save-action"><Btn disabled={!cfg.dirty || !!cfg.errors.length || cfg.saving} onClick={async () => { if (await cfg.save()) push('ok', 'Configuration saved. Nothing was regenerated.'); }}>{cfg.saving ? 'Saving…' : 'Save configuration'}</Btn></div>
+              {!st.complete && <Btn kind="primary" disabled={!plan || live || !!everyoneApproved} onClick={() => setApproving(true)}>Approve Creative Plan <Icon name="arrow" small /></Btn>}
+              {cfg.dirty && <div className="rv-more"><Btn small kind="ghost" onClick={cfg.discard}>Discard changes</Btn></div>}
+            </div>
+          </section>
+        );
+      })()}
       <Card title="Plan & Configuration">
         <p className="muted small" style={{ marginTop: 0 }}>
           Choose everything once. The same settings are used by Script, Storyboard and Animation Direction, and by the Script tab. This only plans: pictures, rigging and animation are made in Visuals &amp; Animation, and generated work is never approved for you.
         </p>
         {!researchOk && <div className="notice warn">Approve the topic in Research Studio first: the script is written from it.</div>}
         <CreativeConfigPanel />
-        <div style={{ marginTop: 10 }}><ConfigSaveBar /></div>
+        {cfg.server && (cfg.server.stale.script || cfg.server.stale.storyboard || cfg.server.stale.direction) && <p className="small" style={{ margin: '8px 0 0' }}><Pill tone="warn">{[cfg.server.stale.script && 'script', cfg.server.stale.storyboard && 'storyboard', cfg.server.stale.direction && 'motion plan'].filter(Boolean).join(', ')} made with other settings</Pill> Regenerate to apply them; nothing changes until you do.</p>}
+        {cfg.dirty && <p className="muted small" style={{ margin: '8px 0 0' }}>Unsaved changes. Save them with the button above, or generate (which saves first).</p>}
         {cfg.server && <p className="muted small" style={{ margin: '8px 0 0' }}>Uses the AI settings you already chose: Script {ai('script')}; Animation Direction {ai('direction')}. <a href="#/settings">Change in Settings</a>.</p>}
       </Card>
 
@@ -197,16 +225,14 @@ export function CreativeStudio() {
       <Card title="Review and approve">
         <div className="stack" style={{ marginBottom: 10 }}>
           {[find('script_base'), ...project.artifacts.filter((a) => a.kind === 'script_lang'), find('storyboard'), find('animation_direction')].filter(Boolean).map((a) => (
-            <ArtifactBar key={a!.id} artifact={a!} onChanged={() => { reload(); review.reload(); }}>
-              <a className="btn btn-ghost btn-sm" href={href(project.id, a!.kind === 'script_base' ? 'script' : a!.kind === 'script_lang' ? 'localize' : a!.kind === 'storyboard' ? 'storyboard' : 'direction')}>Open</a>
+            <div key={a!.id} className="row gap wrap" style={{ alignItems: 'center' }}>
+              <a href={href(project.id, a!.kind === 'script_base' ? 'script' : a!.kind === 'script_lang' ? 'localize' : a!.kind === 'storyboard' ? 'storyboard' : 'direction')}><strong>{a!.label}</strong></a>
+              <StateBadge state={a!.state} />
               {a!.kind === 'script_lang' && cfg.server?.optionalLanguages.includes(a!.lang_code ?? '') && <Pill>Optional</Pill>}
-            </ArtifactBar>
+            </div>
           ))}
         </div>
-        <p className="muted small" style={{ marginTop: 0 }}>Each part can still be approved on its own in its tab. This approves every part that is ready, in order, and stops at the first one that is not. Only you can approve.</p>
-        <div className="row gap">
-          <Btn kind="primary" disabled={!plan || live || !!everyoneApproved} onClick={() => setApproving(true)}>{everyoneApproved ? 'Creative plan approved' : 'Approve Creative Plan'}</Btn>
-        </div>
+        <p className="muted small" style={{ marginTop: 0 }}>Each part can still be approved on its own in its tab. The Approve Creative Plan button at the top approves every part that is ready, in order, and stops at the first one that is not. Only you can approve.</p>
         {approval?.stopped && <div className="notice warn" role="status" style={{ marginTop: 8 }}><strong>Stopped at {approval.stopped.label}.</strong> {approval.approved.length ? `Approved first: ${approval.approved.join(', ')}. ` : ''}{approval.stopped.errors.join(' ')}</div>}
       </Card>
 

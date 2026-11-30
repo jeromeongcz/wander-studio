@@ -303,7 +303,6 @@ function CreativeNav({ projectId, partId }: { projectId: string; partId: string 
   const st = creativeStatus({ artifacts: project.artifacts, languages: project.languages, settings: settingsOf(project) as never });
   return (
     <div className="stack" style={{ gap: 6 }}>
-      <div className="row gap" style={{ alignItems: 'center' }}><strong>Creative Studio</strong><span className="muted small">{st.complete ? 'Approved: Visuals & Animation is open' : `${st.completed}/${st.total} completed`}</span></div>
       <div className="tabs" role="tablist" aria-label="Creative Studio">
         {st.steps.map((s) => {
           const on = PART_OF[s.id] === partId;
@@ -316,7 +315,6 @@ function CreativeNav({ projectId, partId }: { projectId: string; partId: string 
           );
         })}
       </div>
-      {!st.complete && st.blockers[0] && <p className="muted small" style={{ margin: 0 }}>To open Visuals &amp; Animation: {st.blockers[0]}.</p>}
     </div>
   );
 }
