@@ -1,7 +1,7 @@
 import { availableParallelism } from 'node:os';
 import { RenderCache } from './render-cache.ts';
 import { RenderScheduler } from './scheduler.ts';
-import { probeEncoder, requestedEncoder } from './encoder.ts';
+import { probeEncoder, encoderCandidate,encodeWithFallback } from './encoder.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
@@ -61,9 +61,10 @@ export class RenderService {
   ffmpeg: string;
   ffprobe: string;
 
-  readonly scheduler = new RenderScheduler();
+  readonly scheduler:RenderScheduler;
   private verifiedCache = new RenderCache();
-  private hardwareAvailable: boolean | undefined;
+  readonly encoderDecisions:{requested:string;actual:string;fallback:boolean;at:string}[]=[];
+  private encoderSupport=new Map<string,Promise<boolean>>();
   private previewFrames = new Map<string, Buffer>();
 
   constructor(engine: Engine, assets: AssetService, audio: AudioService, config: AppConfig) {
@@ -71,6 +72,7 @@ export class RenderService {
     this.assets = assets;
     this.audio = audio;
     this.config = config;
+    this.scheduler=new RenderScheduler({leaseRoot:join(config.root,'cache')});
     this.ffmpeg = ffmpegBinary(config.ffprobePath);
     this.ffprobe = ffprobeBinary(config.ffprobePath);
   }
@@ -346,7 +348,7 @@ export class RenderService {
     picture.push('format=yuv420p');
     const args = [...inputs, '-filter_complex', [...graph.filters, `[${graph.out}]${picture.join(',')}[v]`].join(';'), '-map', '[v]', '-t', seconds.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-movflags', '+faststart'];
     const out = this.cache('preview', `scene_${createHash('sha256').update(JSON.stringify({args,hashes})).digest('hex').slice(0, 32)}.mp4`);
-    await this.verifiedCache.ensure(out, tmp => this.runVideo([...args, tmp], 180_000));
+    await this.verifiedCache.ensure(out, (tmp,sharedSignal) => this.runVideo([...args, tmp],180_000,sharedSignal));
     return readFile(out);
   }
 
@@ -378,7 +380,7 @@ export class RenderService {
       ...(s.look ? { look: s.look } : {}),
     };
     const out = this.cache('scene_clips', `${sceneClipKey(spec)}.mp4`);
-    return this.verifiedCache.ensure(out, tmp => this.runVideo(sceneClipArgs(spec, tmp, cpuThreads), 300_000, signal), signal);
+    return this.verifiedCache.ensure(out, (tmp,sharedSignal) => this.runVideo(sceneClipArgs(spec,tmp,cpuThreads),300_000,sharedSignal), signal);
   }
 
   private async ensureMix(tl: Timeline, signal?: AbortSignal): Promise<string> {
@@ -398,7 +400,7 @@ export class RenderService {
     for (const path of graph.inputs) inputs.push((await this.verifiedCache.fingerprint(path)).hash);
     const key = createHash('sha256').update(JSON.stringify({ filter: graph.filter, inputs })).digest('hex').slice(0, 32);
     const out = this.cache('mix', `${key}.wav`);
-    await this.verifiedCache.ensure(out, tmp => this.runVideo([...graph.inputs.flatMap(p => ['-i', p]), '-filter_complex', graph.filter, '-map', graph.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', tmp], 300_000, signal), signal);
+    await this.verifiedCache.ensure(out, (tmp,sharedSignal) => this.runVideo([...graph.inputs.flatMap(p => ['-i', p]), '-filter_complex', graph.filter, '-map', graph.out, '-ar', '44100', '-ac', '2', '-c:a','pcm_s16le',tmp],300_000,sharedSignal), signal);
     return out;
   }
 
@@ -406,7 +408,7 @@ export class RenderService {
   private async effectSounds(tl: Timeline, signal?: AbortSignal) {
     const make = async (name: string, args: string[]) => {
       const out = this.cache('effects', name);
-      await this.verifiedCache.ensure(out, temp => this.runVideo([...args, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', temp], 120_000, signal), signal);
+      await this.verifiedCache.ensure(out, (temp,sharedSignal) => this.runVideo([...args,'-ar','44100','-ac','2','-c:a','pcm_s16le',temp],120_000,sharedSignal), signal);
       return out;
     };
     const hit = await make('hit_v1.wav', ['-f', 'lavfi', '-i', 'sine=frequency=52:duration=0.6', '-f', 'lavfi', '-i', 'anoisesrc=color=brown:amplitude=0.9:duration=0.18:seed=7', '-filter_complex', '[0:a]volume=3,afade=t=out:st=0.03:d=0.57:curve=exp[a];[1:a]afade=t=out:st=0.01:d=0.17[b];[a][b]amix=inputs=2:normalize=0:duration=longest']);
@@ -462,21 +464,20 @@ export class RenderService {
     filters.push(`[${last}]format=yuv420p[vout]`);
     // film grain costs a lot of bits: cap the rate so an effects render stays a normal upload size
     const rate = tl.format.bitrate ? ['-b:v', tl.format.bitrate] : tl.effects ? ['-crf', '23', '-maxrate', '12M', '-bufsize', '24M'] : ['-crf', '20'];
-    const candidate = requestedEncoder();
-    if (candidate && this.hardwareAvailable === undefined) this.hardwareAvailable = await probeEncoder(this.ffmpeg, candidate, signal);
+    const candidate=encoderCandidate();
+    const probe=()=>{
+      if(!candidate)return Promise.resolve(false);
+      const key=this.ffmpeg+':'+candidate;
+      if(!this.encoderSupport.has(key))this.encoderSupport.set(key,probeEncoder(this.ffmpeg,candidate));
+      return this.encoderSupport.get(key)!;
+    };
     const inputs = [...clips.flatMap(c => ['-i', c]), '-i', mix, '-filter_complex', filters.join(';'), '-map', '[vout]', '-map', `${clips.length}:a`, '-t', tl.duration.toFixed(3)];
     const output = ['-pix_fmt', 'yuv420p', '-r', String(fps), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out];
-    if (candidate && this.hardwareAvailable) {
-      try {
-        await this.runVideo([...inputs, '-c:v', candidate, '-b:v', tl.format.bitrate ?? '8M', ...output], 900_000, signal);
-        await this.verify(out, tl, signal);
-        return;
-      } catch {
-        signal?.throwIfAborted();
-        this.hardwareAvailable = false;
-      }
-    }
-    await this.runVideo([...inputs, '-c:v', 'libx264', '-threads', String(cpuThreads), '-preset', 'medium', ...rate, ...output], 900_000, signal);
+    await encodeWithFallback({candidate,probe,signal,onChoice:(actual,fallback)=>{this.encoderDecisions.push({requested:candidate??'libx264',actual,fallback,at:new Date().toISOString()});if(this.encoderDecisions.length>20)this.encoderDecisions.shift();},
+      hardware:async()=>{await this.runVideo([...inputs,'-c:v',candidate!,'-b:v',tl.format.bitrate??'8M',...output],900_000,signal);await this.verify(out,tl,signal);},
+      discard:async()=>{if(candidate)this.encoderSupport.set(this.ffmpeg+':'+candidate,Promise.resolve(false));await rm(out,{force:true});},
+      cpu:()=>this.runVideo([...inputs,'-c:v','libx264','-threads',String(cpuThreads),'-preset','medium',...rate,...output],900_000,signal),
+    });
 
   }
 
