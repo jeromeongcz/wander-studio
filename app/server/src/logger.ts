@@ -63,3 +63,8 @@ export function fileSink(file: string, maxBytes = 5 * 1024 * 1024): LogSink {
 }
 
 export const nullLogger: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+
+// Services that have an Engine but no direct line to the API (usage ledger, research) log through the logger attached to it.
+const byEngine = new WeakMap<object, Logger>();
+export const attachLogger = (engine: object, logger: Logger): void => { byEngine.set(engine, logger); };
+export const loggerFor = (engine: object): Logger => byEngine.get(engine) ?? nullLogger;

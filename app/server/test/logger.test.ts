@@ -81,3 +81,23 @@ test('job state changes are logged with ids and error codes, not parameters', as
   assert.equal(c.lines.find((l) => l.state === 'failed').code, 'VALIDATION');
   assert.ok(!JSON.stringify(c.lines).includes('hunter2'));
 });
+
+test('AI calls and research results are logged by ids and numbers only, never prompts or answers', async () => {
+  const { metered } = await import('../src/ai-usage.ts');
+  const { attachLogger } = await import('../src/logger.ts');
+  const c = capture('debug');
+  const engine = new Engine(openDb());
+  attachLogger(engine, createLogger((l) => c.lines.push(JSON.parse(l)), { level: 'debug' }));
+  const fake = { id: 'fake', async generateText(a: { prompt: string }) { if (a.prompt.includes('fail')) throw Object.assign(new Error('x'), { code: 'RATE_LIMITED' }); return 'the secret answer'; } } as never;
+  const p = metered(engine, fake as { id: string; generateText: (a: { prompt: string }) => Promise<string> } as never, { stage: 'script' }) as { generateText: (a: { prompt: string }) => Promise<string> };
+  await p.generateText({ prompt: 'my private prompt' });
+  await p.generateText({ prompt: 'fail please' }).catch(() => {});
+  const calls = c.lines.filter((l) => l.event === 'ai.call');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].ok, true);
+  assert.equal(calls[1].ok, false);
+  assert.equal(calls[1].code, 'RATE_LIMITED');
+  assert.equal(calls[0].provider, 'fake');
+  const text = JSON.stringify(c.lines);
+  assert.ok(!text.includes('private prompt') && !text.includes('secret answer'));
+});

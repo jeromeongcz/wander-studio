@@ -1,3 +1,4 @@
+import { loggerFor } from '../logger.ts';
 import { requireJobResources } from '../job-resources.ts';
 import { requireBudget } from '../ai-budget.ts';
 import type { Studio } from '../services.ts';
@@ -120,6 +121,7 @@ export class ResearchService {
   }
 
   private finish(batchId: string, state: string, message: string, rejected: unknown[] = []) {
+    loggerFor(this.s.engine)[state === 'failed' ? 'warn' : 'info']('research.finish', { batch: batchId, state, rejected: rejected.length });
     this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, this.s.diagnostic(message), JSON.stringify(this.s.diagnostic(rejected)), now(), batchId);
   }
 

@@ -39,7 +39,7 @@ Phases 1–10 as in the v2.2 plan, with one addition: a throwaway vertical slice
 
 ## Logs and accessibility checks
 - Server events go to `data/logs/wander.jsonl` as one JSON object per line (`t`, `level`, `event`, fields). `WANDER_LOG_LEVEL` (`debug|info|warn|error`, default `info`) filters; the file rotates at 5 MB to `wander.jsonl.1`.
-- What is logged: server start, one line per API request (method, route pattern, status, milliseconds; successes only at `debug`), unexpected errors, unhandled rejections, and job state changes (job id, kind, project id, state, error code). Never request bodies, query strings, headers, job parameters or results.
+- What is logged: server start, one line per API request (method, route pattern, status, milliseconds; successes only at `debug`), unexpected errors, unhandled rejections, job state changes (job id, kind, project id, state, error code), every AI call (`ai.call`: stage, provider, model, ids, milliseconds, ok, error code, token counts) and research batch results (`research.finish`). Never request bodies, query strings, headers, job parameters or results.
 - Everything passes `scrubText`: credentials (via `redact.ts`), e-mail addresses (`[email]`) and the home folder (`~`). Long strings are cut at 2000 characters. A failing log write never affects the work.
 - `npm run test:a11y` (needs the built web UI and Chromium) is a mechanical accessibility floor, not an audit.
 

@@ -3,12 +3,15 @@
 // NULL, never as zero, so "unavailable" and "none used" stay different. No prompts or answers are stored, only numbers.
 import { ulid } from '../../shared/src/index.ts';
 import { Engine } from './engine.ts';
+import { loggerFor } from './logger.ts';
 import type { LLMTokenUsage, TextLLMProvider } from './providers/llm/types.ts';
 
 export interface UsageInfo { project_id?: string | null; job_id?: string | null; stage: string; model?: string | null; reasoning?: string | null }
 export interface UsageRow { id: string; project_id: string | null; job_id: string | null; stage: string; provider: string; model: string | null; reasoning: string | null; input_tokens: number | null; output_tokens: number | null; total_tokens: number | null; cost_usd: number | null; duration_ms: number; ok: number; error_code: string | null; recorded_at: string }
 
 export function recordUsage(engine: Engine, row: Omit<UsageRow, 'id' | 'recorded_at'>): void {
+  // Numbers and ids only: never the prompt or the answer.
+  loggerFor(engine)[row.ok ? 'info' : 'warn']('ai.call', { stage: row.stage, provider: row.provider, model: row.model, project: row.project_id, job: row.job_id, ms: Math.round(row.duration_ms), ok: Boolean(row.ok), code: row.error_code ?? undefined, input_tokens: row.input_tokens, output_tokens: row.output_tokens });
   engine.db.prepare(`INSERT INTO ai_usage (id, project_id, job_id, stage, provider, model, reasoning, input_tokens, output_tokens, total_tokens, cost_usd, duration_ms, ok, error_code, recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(ulid(), row.project_id, row.job_id, row.stage, row.provider, row.model, row.reasoning, row.input_tokens, row.output_tokens, row.total_tokens, row.cost_usd, Math.max(0, Math.round(row.duration_ms)), row.ok, row.error_code, new Date().toISOString());
 }

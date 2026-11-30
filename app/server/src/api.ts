@@ -15,7 +15,7 @@ import { registerAudioRoutes } from './routes/audio.ts';
 import { registerRenderingRoutes } from './routes/rendering.ts';
 import { registerTemplatesRoutes } from './routes/templates.ts';
 import { registerLlmRoutes } from './routes/llm.ts';
-import { nullLogger, type Logger } from './logger.ts';
+import { attachLogger, nullLogger, type Logger } from './logger.ts';
 import Fastify from 'fastify';
 import { isInside } from './platform.ts';
 import { join, basename, extname } from 'node:path';
@@ -78,6 +78,7 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   const studio = new Studio(engine, config, registry);
   const assets = studio.assets;
   studio.jobs.logger = logger;
+  attachLogger(engine, logger);
   // The UI calls /api/...; strip the prefix so every route works with or without it.
   const app = Fastify({ logger: false, rewriteUrl: (req) => (req.url?.startsWith('/api/') ? req.url.slice(4) : (req.url ?? '/')) });
 
