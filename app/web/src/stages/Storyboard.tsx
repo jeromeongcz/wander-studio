@@ -470,6 +470,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                       <b>{s.title?.trim() || `Scene ${i + 1}`}</b>
                       {s.draft && <span className="draft-note" title="Written automatically from the script. Edit the description to mark it as yours.">Draft: not edited by you yet</span>}
                       {plan && dirty && <span className="draft-note">Changes are not saved: press Save storyboard at the top.</span>}
+                      {plan && <span className="sb-facts muted small">{[fmtSec(s.target_duration), words(s.camera.movement), s.transition_in && s.transition_in !== 'cut' ? `${words(s.transition_in)} in` : 'cut in'].join(' · ')}</span>}
                     </span>
                   </span>
                   <div className="tool-row">
@@ -485,19 +486,39 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                   </div>
                 </header>
                 <div className="scene-workspace">
-                <div className="scene-overview">
+                <div className={plan ? "sb-wrap" : "scene-overview"}>
                 {!plan && picture(i)}
-                {plan && <div className="scene-body">
-                <details className="scene-settings">
-                  <summary><span className="scene-settings-title"><span className="scene-settings-icon"><Icon name="gear" small /></span><span><strong>Scene settings</strong><small>Script, visuals, camera and timing</small></span></span><span className="scene-settings-summary"><Pill>{fmtSec(s.target_duration)}</Pill><Pill>{words(s.camera.movement)}</Pill>{sketches.data?.[i] && <StateBadge state={sketches.data[i].state} />}</span></summary>
-                  <div className="scene-settings-content">
-                  {s.segment_text && <div className="scene-cue"><span>Script cue</span><p>“{s.segment_text}”</p></div>}
-                  <div className="scene-main"><Field label="What the viewer sees" wide><textarea value={s.visual_description} onChange={(e) => setScene(i, { visual_description: e.target.value, draft: false })} /></Field></div>
-                  {s.look && <p className="muted small">{directionSummary({ look: s.look })}</p>}
-                  <div className="form">
-                  <Field label="Scene title"><input value={s.title} onChange={(e) => setScene(i, { title: e.target.value })} /></Field>
+                {plan ? (
+                <div className="sb-plan">
+                  <div className="sb-plan-main">
+                    <section className="sb-block" aria-label="Narration">
+                      <h4>Narration</h4>
+                      {s.segment_text && <blockquote className="sb-quote">“{s.segment_text}”</blockquote>}
+                      <div className="sb-grid sb-one">
                   <Field label="Script section"><select value={s.script_segment_id} onChange={(e) => setScene(i, { script_segment_id: e.target.value })}>{sections.map((x) => <option key={x.id} value={x.id}>{x.kind}: {x.text.slice(0, 28)}</option>)}</select></Field>
+                      </div>
+                    </section>
+                    <section className="sb-block" aria-label="What the viewer sees">
+                      <h4>What the viewer sees</h4>
+                  <div className="scene-main"><Field label="Picture description" wide><textarea value={s.visual_description} onChange={(e) => setScene(i, { visual_description: e.target.value, draft: false })} /></Field></div>
+                      {s.look && <p className="muted small">{directionSummary({ look: s.look })}</p>}
+                    </section>
+                  </div>
+                  <aside className="sb-plan-side">
+                    <section className="sb-block" aria-label="Timing and camera">
+                      <h4>Timing &amp; camera</h4>
+                      <div className="sb-grid">
                   <Field label="Duration (s)"><input type="number" step={0.1} min={0.5} value={s.target_duration} onChange={(e) => setScene(i, { target_duration: Number(e.target.value) })} /></Field>
+                  <Field label="Transition in"><select value={s.transition_in ?? 'cut'} onChange={(e) => setScene(i, { transition_in: e.target.value, transition_settings: undefined })}>{transitions.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>
+                  <Field label="Camera"><select value={s.camera.movement} onChange={(e) => setScene(i, { camera: { ...s.camera, movement: e.target.value, direction: directions(e.target.value)[0] } })}>{moves.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
+                  {directions(s.camera.movement).length > 0 && <Field label="Direction"><select value={s.camera.direction ?? ''} onChange={(e) => setScene(i, { camera: { ...s.camera, direction: e.target.value } })}>{directions(s.camera.movement).map((d) => <option key={d}>{d}</option>)}</select></Field>}
+                  <Field label="Intensity"><select value={s.camera.intensity ?? 'subtle'} onChange={(e) => setScene(i, { camera: { ...s.camera, intensity: e.target.value } })}>{['subtle', 'medium', 'strong'].map((d) => <option key={d}>{d}</option>)}</select></Field>
+                      </div>
+                    </section>
+                    <details className="sb-block sb-more">
+                      <summary><strong>More scene settings</strong><span className="muted small"> · title, visual type, look, sound effects</span></summary>
+                      <div className="sb-grid">
+                  <Field label="Scene title"><input value={s.title} onChange={(e) => setScene(i, { title: e.target.value })} /></Field>
                   <Field label="Visual type"><select value={s.asset_type} onChange={(e) => setScene(i, { asset_type: e.target.value })}>{ASSET_TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}</select></Field>
                   {project.settings.animatedSvg?.mode === 'mixed' && <Field label="Scene production mode">
                     <select value={s.animation_plan?.mode ?? 'auto'} onChange={e => {
@@ -512,15 +533,12 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                     </select>
                   </Field>}
                   <Field label="Look"><input value={s.visual_style ?? ''} onChange={(e) => setScene(i, { visual_style: e.target.value })} /></Field>
-                  <Field label="Camera"><select value={s.camera.movement} onChange={(e) => setScene(i, { camera: { ...s.camera, movement: e.target.value, direction: directions(e.target.value)[0] } })}>{moves.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
-                  {directions(s.camera.movement).length > 0 && <Field label="Direction"><select value={s.camera.direction ?? ''} onChange={(e) => setScene(i, { camera: { ...s.camera, direction: e.target.value } })}>{directions(s.camera.movement).map((d) => <option key={d}>{d}</option>)}</select></Field>}
-                  <Field label="Intensity"><select value={s.camera.intensity ?? 'subtle'} onChange={(e) => setScene(i, { camera: { ...s.camera, intensity: e.target.value } })}>{['subtle', 'medium', 'strong'].map((d) => <option key={d}>{d}</option>)}</select></Field>
-                  <Field label="Transition in"><select value={s.transition_in ?? 'cut'} onChange={(e) => setScene(i, { transition_in: e.target.value, transition_settings: undefined })}>{transitions.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>
                   <Field label="Sound effects (comma separated)"><input value={(s.sfx_cues ?? []).join(', ')} onChange={(e) => setScene(i, { sfx_cues: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></Field>
-                  </div>
-                  </div>
-                </details>
-                </div>}
+                      </div>
+                    </details>
+                  </aside>
+                </div>
+                ) : null}
                 </div>
                 {!plan && <section className="scene-animation">
                 {direction(i)}

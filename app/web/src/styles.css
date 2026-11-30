@@ -803,3 +803,18 @@ textarea.vis { min-height: 0; field-sizing: content; }
 
 .stepper.nested { border-radius: 12px; padding: 10px 8px 8px; margin-top: 4px; }
 .stepper.nested .step-sub { display: block; }
+
+/* Storyboard scenes: planning layout (narration and picture description on the left, timing and camera on the right) */
+.sb-plan { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; padding: 16px 18px 18px; align-items: start; }
+.sb-plan-main, .sb-plan-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.sb-block { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sb-block > h4 { margin: 0; }
+.sb-quote { margin: 0; padding: 2px 0 2px 12px; border-left: 3px solid var(--brand); font-size: 15px; font-weight: 600; line-height: 1.5; }
+.sb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.sb-grid.sb-one { grid-template-columns: minmax(0, 1fr); }
+.sb-plan textarea { display: block; width: 100%; min-height: 120px; resize: vertical; line-height: 1.5; box-sizing: border-box; }
+.sb-plan input, .sb-plan select { width: 100%; max-width: 100%; box-sizing: border-box; }
+.sb-more > summary { cursor: pointer; }
+.sb-more[open] > summary { margin-bottom: 10px; }
+.sb-facts { display: block; margin-top: 2px; }
+@media (max-width: 900px) { .sb-plan { grid-template-columns: minmax(0, 1fr); padding: 12px; } .sb-grid { grid-template-columns: minmax(0, 1fr); } }
