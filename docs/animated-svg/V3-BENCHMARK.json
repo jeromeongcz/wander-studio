@@ -1,0 +1,140 @@
+{
+  "when": "2026-11-29T23:12:42.178Z",
+  "machine": {
+    "cores": 4,
+    "model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "node": "v22.23.5"
+  },
+  "micro": {
+    "read_motion_forest_ms": 2.567,
+    "read_motion_heavy_ms": 0.589,
+    "physics_12_items_60s_ms": 11.061,
+    "environment_24_effects_60s_ms": 0.128,
+    "frame_svg_forest_ms": 0.138,
+    "frame_svg_bytes_forest": 10037,
+    "frame_svg_heavy_ms": 0.301,
+    "frame_svg_bytes_heavy": 32013,
+    "limit_81_tracks": "VALIDATION",
+    "limit_61_seconds": "ANIMATION_TIMING",
+    "limit_4k_60fps_10s": "ANIMATION_SIZE"
+  },
+  "renders": [
+    {
+      "scene": "forest (50 groups, 40 tracks)",
+      "preset": "draft",
+      "backend": "resvg",
+      "size": "360x640",
+      "fps": 15,
+      "seconds": 10,
+      "frames": 150,
+      "wall_s": 7.97,
+      "cpu_s": 2.34,
+      "ms_per_frame": 53.1,
+      "x_realtime": 0.8,
+      "peak_mb": 297,
+      "bytes": 495320
+    },
+    {
+      "scene": "forest (50 groups, 40 tracks)",
+      "preset": "preview",
+      "backend": "resvg",
+      "size": "480x854",
+      "fps": 24,
+      "seconds": 4,
+      "frames": 96,
+      "wall_s": 6.2,
+      "cpu_s": 2.4,
+      "ms_per_frame": 64.6,
+      "x_realtime": 1.55,
+      "peak_mb": 367,
+      "bytes": 317212
+    },
+    {
+      "scene": "forest (50 groups, 40 tracks)",
+      "preset": "balanced",
+      "backend": "resvg",
+      "size": "720x1280",
+      "fps": 24,
+      "seconds": 4,
+      "frames": 96,
+      "wall_s": 9.92,
+      "cpu_s": 4.77,
+      "ms_per_frame": 103.3,
+      "x_realtime": 2.48,
+      "peak_mb": 528,
+      "bytes": 465683
+    },
+    {
+      "scene": "forest (50 groups, 40 tracks)",
+      "preset": "professional",
+      "backend": "resvg",
+      "size": "1080x1920",
+      "fps": 30,
+      "seconds": 2,
+      "frames": 60,
+      "wall_s": 10.16,
+      "cpu_s": 5.14,
+      "ms_per_frame": 169.3,
+      "x_realtime": 5.08,
+      "peak_mb": 864,
+      "bytes": 423130
+    },
+    {
+      "scene": "heavy (200 groups, 80 tracks of 78 keys)",
+      "preset": "draft",
+      "backend": "resvg",
+      "size": "360x640",
+      "fps": 15,
+      "seconds": 10,
+      "frames": 150,
+      "wall_s": 7.91,
+      "cpu_s": 1.91,
+      "ms_per_frame": 52.7,
+      "x_realtime": 0.79,
+      "peak_mb": 402,
+      "bytes": 692148
+    },
+    {
+      "scene": "heavy (200 groups, 80 tracks of 78 keys)",
+      "preset": "preview",
+      "backend": "resvg",
+      "size": "480x854",
+      "fps": 24,
+      "seconds": 4,
+      "frames": 96,
+      "wall_s": 5.72,
+      "cpu_s": 1.78,
+      "ms_per_frame": 59.6,
+      "x_realtime": 1.43,
+      "peak_mb": 435,
+      "bytes": 449763
+    },
+    {
+      "scene": "heavy (200 groups, 80 tracks of 78 keys)",
+      "preset": "balanced",
+      "backend": "resvg",
+      "size": "720x1280",
+      "fps": 24,
+      "seconds": 4,
+      "frames": 96,
+      "wall_s": 8.12,
+      "cpu_s": 3.93,
+      "ms_per_frame": 84.6,
+      "x_realtime": 2.03,
+      "peak_mb": 526,
+      "bytes": 655030
+    },
+    {
+      "scene": "forest (50 groups, 40 tracks)",
+      "preset": "draft",
+      "backend": "chromium",
+      "error": "Playwright Chromium could not start with its sandbox. Install the bundled Chromium using Playwright, or configure an available sandboxed Chromium; the librsvg backend is an alternative."
+    },
+    {
+      "scene": "forest (50 groups, 40 tracks)",
+      "preset": "balanced",
+      "backend": "chromium",
+      "error": "Playwright Chromium could not start with its sandbox. Install the bundled Chromium using Playwright, or configure an available sandboxed Chromium; the librsvg backend is an alternative."
+    }
+  ]
+}

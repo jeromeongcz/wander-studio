@@ -55,8 +55,8 @@ test('ULIDs are unique, 26 chars and sortable', () => {
 test('pipeline builds the expected graph, all not_started', () => {
   const { engine, projectId } = setup();
   const all = engine.list(projectId);
-  // 3 fixed + 3 langs*(4 + 3 formats*2) + 2 scene assets
-  assert.equal(all.length, 3 + 3 * (4 + 6) + 2);
+  // 4 fixed (incl. animation direction) + 3 langs*(4 + 3 formats*2) + 2 scene assets
+  assert.equal(all.length, 4 + 3 * (4 + 6) + 2);
   assert.ok(all.every((a) => a.state === 'not_started'));
   assert.ok(all.every((a) => STATES.includes(a.state)));
 });

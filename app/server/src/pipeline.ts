@@ -12,7 +12,7 @@ export interface PipelineOptions {
 /**
  * Dependency graph (A <- B means B depends on A):
  *   research <- script_base <- script_lang[l] <- audio[l] <- caption[l] <- subtitle_export[l]
- *   script_base <- storyboard <- scene_asset[s]
+ *   script_base <- storyboard <- animation_direction <- scene_asset[s]
  *   {storyboard, scene_asset[*], audio[l], caption[l]} <- composition[l,f] <- final_render[l,f]
  */
 export function createProject(engine: Engine, opts: PipelineOptions): string {
@@ -23,6 +23,7 @@ export function createProject(engine: Engine, opts: PipelineOptions): string {
     const storyboard = mk(engine, p, 'storyboard', 'Storyboard');
     engine.addDependency(scriptBase, research);
     engine.addDependency(storyboard, scriptBase);
+    ensureAnimationDirection(engine, p);
     for (const l of opts.languages) buildLanguage(engine, p, l, opts.formats);
     return p;
   });
@@ -30,6 +31,32 @@ export function createProject(engine: Engine, opts: PipelineOptions): string {
 
 function mk(engine: Engine, projectId: string, kind: Artifact['kind'], label: string, extra: { lang?: string; format?: string; sceneId?: string } = {}) {
   return engine.createArtifact({ projectId, kind, label, ...extra });
+}
+
+/**
+ * Animation Direction sits between the storyboard and the scene artwork (planning only). Idempotent: creates the
+ * project's direction artifact when missing and wires it between the storyboard and every scene asset. It never
+ * changes any state, version or approval, so projects made before the eight-step workflow keep all their work.
+ * Returns the direction artifact id, or null when the project has no storyboard.
+ */
+export function ensureAnimationDirection(engine: Engine, projectId: string): string | null {
+  return engine.tx(() => {
+    const [storyboard] = engine.list(projectId, { kind: 'storyboard' });
+    if (!storyboard) return null;
+    const [direction] = engine.list(projectId, { kind: 'animation_direction' });
+    const id = direction?.id ?? mk(engine, projectId, 'animation_direction', 'Animation direction');
+    engine.addDependency(id, storyboard.id);
+    for (const a of engine.list(projectId, { kind: 'scene_asset' })) engine.addDependency(a.id, id);
+    return id;
+  });
+}
+
+/** Brings every existing project to the eight-step workflow (safe to run on every start). */
+export function migrateProjectsToDirection(engine: Engine): number {
+  const rows = engine.db.prepare(`SELECT p.id FROM projects p WHERE EXISTS (SELECT 1 FROM artifacts s WHERE s.project_id = p.id AND s.kind = 'storyboard')
+    AND NOT EXISTS (SELECT 1 FROM artifacts d WHERE d.project_id = p.id AND d.kind = 'animation_direction')`).all() as { id: string }[];
+  for (const r of rows) ensureAnimationDirection(engine, r.id);
+  return rows.length;
 }
 
 /** Per-language artifacts. Wires into the project's existing base script, storyboard and scene assets. */
@@ -136,6 +163,8 @@ export function addScene(
     const asset = engine.createArtifact({ projectId, kind: 'scene_asset', label: `Scene asset: ${title}`, sceneId });
     const [storyboard] = engine.list(projectId, { kind: 'storyboard' });
     engine.addDependency(asset, storyboard.id);
+    const [direction] = engine.list(projectId, { kind: 'animation_direction' });
+    if (direction) engine.addDependency(asset, direction.id);
     for (const c of engine.list(projectId, { kind: 'composition' })) engine.addDependency(c.id, asset);
     // A new scene changes what approved compositions contain (callers that already save the
     // storyboard pass invalidate:false because that save invalidates downstream itself).

@@ -2,6 +2,8 @@ import { readSceneAnimation, type SceneAnimationPlan } from '../animation/direct
 import { EngineError } from '../engine.ts';
 import { estimate, PRESETS } from './estimator.ts';
 import { MOVEMENTS, validateCamera } from '../render/camera.ts';
+import { closingDirection } from './ending.ts';
+import type { EndingId } from './ending.ts';
 import type { Movement } from '../render/camera.ts';
 import type { Camera } from '../render/motion.ts';
 import { TRANSITIONS, validateTransition } from '../render/transitions.ts';
@@ -190,8 +192,11 @@ export function describeVisual(v: SceneVisual | undefined, cast: ScriptCharacter
   return [...parts, ...(looks.length ? [`Character looks: ${looks.join(' | ')}`] : [])].join('\n');
 }
 
-export function draftScenes(base: ScriptContent, category: string | undefined, opts: { samples: CalibrationSample[]; defaultWpm?: number; sceneSeconds?: number; direction?: CinematicSettings }): StoryboardContent {
+export function draftScenes(base: ScriptContent, category: string | undefined, opts: { samples: CalibrationSample[]; defaultWpm?: number; sceneSeconds?: number; direction?: CinematicSettings; ending?: EndingId }): StoryboardContent {
   const { profile } = profileFor(category);
+  // the closing scene follows the ending style: the person's choice, else the one the script was written for, else a natural close for the category
+  const lastSection = base.sections[base.sections.length - 1];
+  const closing = closingDirection(opts.ending && opts.ending !== 'automatic' ? opts.ending : base.ending_style, category, base.title);
   // a chosen Cinematic Direction fills in scenes the writer gave no instructions for; without one nothing changes
   const chosen = opts.direction ?? base.cinematic_direction;
   const style = chosen && chosen.style !== 'automatic' ? STYLES[chosen.style] : undefined;
@@ -221,11 +226,15 @@ export function draftScenes(base: ScriptContent, category: string | undefined, o
 
     for (const [part, text] of chunks.entries()) {
       const idx = scenes.length;
-      const asset: AssetType = sec.kind === 'cta' ? 'text_overlay' : sec.kind === 'hook' ? profile.assets[0] : profile.assets[idx % profile.assets.length];
+      // only an old script's call to action is drawn as a text card; a new one never gets overlays or icons unless the creator asks for them
+      const isClosing = sec === lastSection && part === chunks.length - 1;
+      const legacyCta = sec.kind === 'cta' && base.ending_style === undefined;
+      const asset: AssetType = legacyCta ? 'text_overlay' : sec.kind === 'hook' ? profile.assets[0] : profile.assets[idx % profile.assets.length];
       const pool = moves ?? profile.cameras;
       const options = pool.filter((m) => m !== lastMove);
       const directed = sec.cinematic;
-      const movement: Movement = directed?.camera?.movement ?? (asset === 'text_overlay' ? 'static' : options[idx % options.length] ?? pool[0]);
+      const closeMove = isClosing && !directed?.camera && !legacyCta ? closing.camera : undefined;
+      const movement: Movement = directed?.camera?.movement ?? (closeMove ? (closeMove.movement as Movement) : asset === 'text_overlay' ? 'static' : options[idx % options.length] ?? pool[0]);
       lastMove = movement;
       const arrive = part === 0 ? directed?.transition : undefined;
       const origin: NonNullable<Scene['origin']> = { ...(directed?.camera ? { camera: 'ai' } : {}), ...(arrive && idx ? { transition: 'ai' } : {}), ...(directed?.look ? { look: 'ai' } : {}) };
@@ -239,15 +248,15 @@ export function draftScenes(base: ScriptContent, category: string | undefined, o
         segment_text: text,
         target_duration: Math.round(dur * 10) / 10,
         ...(sec.animation_plan ? {animation_plan:sec.animation_plan} : {}),
-        visual_description: brief || `${profile.hint}: ${text}`,
+        visual_description: `${brief || `${profile.hint}: ${text}`}${isClosing && !legacyCta && closing.visual ? `\nClosing (${closing.label}): ${closing.visual}` : ''}`,
         visual_style: profile.styles[idx % profile.styles.length],
         asset_type: asset,
         camera: directed?.camera ? { ...directed.camera } : {
           movement,
           direction: movement === 'pan' ? (flip % 2 ? 'left_to_right' : 'right_to_left') : movement === 'zoom' ? (sec.kind === 'hook' || flip % 2 ? 'in' : 'out') : movement === 'ken_burns' ? 'in' : undefined,
-          intensity: sec.kind === 'hook' ? 'medium' : 'subtle',
+          intensity: closeMove ? closeMove.intensity : sec.kind === 'hook' ? 'medium' : 'subtle',
         },
-        transition_in: idx === 0 ? 'cut' : arriveType ?? changes?.[(idx - 1) % changes.length] ?? profile.transition,
+        transition_in: idx === 0 ? 'cut' : arriveType ?? (isClosing && !legacyCta && closing.transition && !changes ? (closing.transition as never) : undefined) ?? changes?.[(idx - 1) % changes.length] ?? profile.transition,
         ...(idx && arriveType && Object.keys(arriveSettings).length ? { transition_settings: arriveSettings } : {}),
         ...(directed?.look ? { look: { ...directed.look } } : {}),
         ...(Object.keys(origin).length ? { origin } : {}),

@@ -9,16 +9,28 @@ import type { Artifact, State } from './types';
  * Save artifact content. Approved work is protected by the server; when it refuses, ask once and retry with
  * reopen so the person knowingly accepts that downstream work will be marked for revision.
  */
-export async function saveArtifact(id: string, content: unknown): Promise<{ changed: boolean; invalidated: string[] }> {
-  const preview=await api.post<any>(`/artifacts/${id}/dependencies/preview`,{content});
-  const affected=preview.nodes.filter((a:any)=>preview.affected.includes(a.id)&&a.current_version_id);
-  if(affected.length&&!confirm(`This change makes ${affected.length} saved dependent asset(s) stale:\n${affected.map((a:any)=>a.label).join('\n')}\n\nExisting content stays in history. Regenerate or explicitly revalidate selected assets afterward. Continue?`))throw new ApiError(0,'CANCELLED','Edit cancelled');
+export async function saveArtifact(id: string, content: unknown, opts: { baseVersionId?: string; narrow?: boolean } = {}): Promise<{ changed: boolean; invalidated: string[] }> {
+  const preview = opts.narrow ? undefined : await api.post<{snapshot:string; affected:string[]; nodes:{id:string;label:string;state:string;current_version_id?:string}[]}>(`/artifacts/${id}/dependencies/preview`,{content});
+  const affected = preview?.nodes.filter(a=>preview.affected.includes(a.id)&&a.current_version_id) ?? [];
+  if (affected.length && !confirm(`This change makes ${affected.length} saved dependent item(s) stale:
+${affected.slice(0,8).map(a=>a.label).join('\n')}
+
+Existing content stays in history. Continue?`)) throw new ApiError(0,'CANCELLED','Edit cancelled');
+  // base_version_id lets the server refuse a save made from an older copy (another tab or device changed it meanwhile)
+  const send = (reopen: boolean) => api.put(`/artifacts/${id}/content`, { content, ...(preview ? { snapshot: preview.snapshot } : {}), ...(reopen ? { reopen: true } : {}), ...(opts.baseVersionId !== undefined ? { base_version_id: opts.baseVersionId } : {}) });
   try {
-    return await api.put(`/artifacts/${id}/content`, { content, snapshot:preview.snapshot });
+    return await send(false);
   } catch (e) {
     if (e instanceof ApiError && e.code === 'PROTECTED') {
-      if (!confirm('This is approved. Edit it anyway?\n\nThe approved version stays in history, but anything that depends on it will be marked "needs revision".')) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
-      return api.put(`/artifacts/${id}/content`, { content, reopen: true, snapshot:preview.snapshot });
+      // say exactly what depends on it (skipped when the artifact narrows its own impact, like Animation Direction)
+      let detail = 'anything that depends on it will be marked "needs revision"';
+      if (!opts.narrow) {
+        const impact = await api.get<{ dependents: { label: string; would_revoke: boolean }[] }>(`/artifacts/${id}/impact`).catch(() => null);
+        const hit = impact?.dependents.filter((d) => d.would_revoke) ?? [];
+        detail = hit.length ? `${hit.length} approved or in-review item${hit.length === 1 ? '' : 's'} will be marked "needs revision": ${hit.slice(0, 5).map((d) => d.label).join(', ')}${hit.length > 5 ? `, and ${hit.length - 5} more` : ''}` : 'nothing that depends on it is approved yet';
+      }
+      if (!confirm(`This is approved. Edit it anyway?\n\nThe approved version stays in history, and ${detail}.`)) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
+      return send(true);
     }
     throw e;
   }
@@ -54,6 +66,8 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
   const [dependencies,setDependencies]=useState(false);
   const [hist, setHist] = useState<any>(null);
   const [burst, setBurst] = useState(false);
+  const [pick, setPick] = useState<string[]>([]);
+  const [cmp, setCmp] = useState<{ a: { seq: number }; b: { seq: number }; changes: { path: string; before: string; after: string }[]; same: boolean; truncated: boolean } | null>(null);
   const a = artifact;
   const look = !a.current_version_id && a.state === 'not_started' ? LOOK.empty : LOOK[a.state];
   const submit = async () => {
@@ -128,7 +142,13 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
                     <tr key={v.id}>
                       <td>#{v.seq}</td>
                       <td className="small">{new Date(v.created_at).toLocaleString()}</td>
-                      <td>{v.approved_at ? <span className="pill pill-good">approved</span> : <span className="muted small">{v.created_by}</span>}</td>
+                      <td>
+                        {v.approved_at ? <span className="pill pill-good">approved</span> : <span className="muted small">{v.created_by}</span>}
+                        {hist.notes?.[v.id]?.label && <div className="small"><b>{hist.notes[v.id].label}</b></div>}
+                        {hist.notes?.[v.id]?.provider && <div className="muted small">{hist.notes[v.id].provider}{hist.notes[v.id].model ? ` · ${hist.notes[v.id].model}` : ''}{hist.notes[v.id].reasoning ? ` · ${hist.notes[v.id].reasoning} effort` : ''}</div>}
+                      </td>
+                      <td><label className="small row gap"><input type="checkbox" aria-label={`Compare version ${v.seq}`} checked={pick.includes(v.id)} onChange={(e) => setPick((cur) => (e.target.checked ? [...cur, v.id].slice(-2) : cur.filter((x) => x !== v.id)))} /> compare</label></td>
+                      <td><Btn small kind="ghost" onClick={async () => { const label = prompt('Label this version (up to 80 characters; labelled versions are never removed by cleanup). Leave empty to clear.', hist.notes?.[v.id]?.label ?? ''); if (label === null) return; try { await api.put(`/versions/${v.id}/label`, { label: label.trim() || null }); setHist(await api.get(`/artifacts/${a.id}/history`)); } catch (e) { fail(e); } }}>Label</Btn></td>
                       <td>
                         <Btn
                           small
@@ -147,6 +167,22 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
                 </tbody>
               </table>
             </div>
+            {pick.length === 2 && (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <Btn small kind="primary" onClick={async () => { try { setCmp(await api.get(`/artifacts/${a.id}/versions/compare?a=${pick[0]}&b=${pick[1]}`)); } catch (e) { fail(e); } }}>Compare the two selected versions</Btn>
+              </div>
+            )}
+            {cmp && (
+              <div style={{ gridColumn: '1 / -1' }} aria-label="Version comparison">
+                <h4>Version #{cmp.a.seq} compared with #{cmp.b.seq}</h4>
+                {cmp.same ? <p className="muted small">They are identical.</p> : (
+                  <table><thead><tr><th>Where</th><th>#{cmp.a.seq}</th><th>#{cmp.b.seq}</th></tr></thead><tbody>
+                    {cmp.changes.map((c, i) => <tr key={i}><td className="small"><code>{c.path}</code></td><td className="small">{c.before}</td><td className="small">{c.after}</td></tr>)}
+                  </tbody></table>
+                )}
+                {cmp.truncated && <p className="muted small">Only the first changes are shown.</p>}
+              </div>
+            )}
             <div>
               <h4>Review events</h4>
               <table>

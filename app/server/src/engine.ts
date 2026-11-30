@@ -66,6 +66,7 @@ export function canonical(v: unknown): string {
 export class Engine {
   db: DatabaseSync;
   private depth = 0;
+  aiOutcome?:(id:string,event:'approved'|'rejected'|'correction',versionId?:string|null)=>void;
   readonly dependencies: Dependencies;
 
   constructor(db: DatabaseSync) {
@@ -264,7 +265,7 @@ export class Engine {
    * Save new content as a new immutable version. Approved artifacts are protected:
    * editing one requires `reopen: true`. Unchanged content is a no-op (no invalidation).
    */
-  saveVersion(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean } = {}): { versionId: string; changed: boolean; invalidated: string[] } {
+  saveVersion(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean; invalidate?: boolean } = {}): { versionId: string; changed: boolean; invalidated: string[] } {
     return this.tx(() => {
       const a = this.get(id);
       const actor = opts.actor ?? 'user';
@@ -291,8 +292,11 @@ export class Engine {
       this.db.prepare('UPDATE artifacts SET current_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, now(), id);
       const fresh = this.get(id);
       if (fresh.state !== 'in_progress') this.transition(fresh, 'in_progress', actor, { versionId, note: `Saved version ${seq}` });
+      if(actor==='user'&&a.current_version_id)this.aiOutcome?.(id,'correction',a.current_version_id);
+      // The first version of an artifact cannot change work that was built before it had content (for example a
+      // migrated project whose scenes were approved before Animation Direction existed), so nothing is invalidated.
       this.dependencies.capture(id, versionId);
-      const invalidated = this.invalidateDownstream(id, this.dependencies.changed(id, previousContent, content));
+      const invalidated = a.current_version_id && opts.invalidate !== false ? this.invalidateDownstream(id, this.dependencies.changed(id, previousContent, content)) : [];
       return { versionId, changed: true, invalidated };
     });
   }
@@ -322,6 +326,7 @@ export class Engine {
       if(a.current_version_id)this.dependencies.capture(id,a.current_version_id);
       this.transition(a, 'approved', opts.actor, { note: opts.note });
       this.db.prepare('UPDATE versions SET approved_at = ? WHERE id = ?').run(now(), a.current_version_id);
+      this.aiOutcome?.(id,'approved',a.current_version_id);
     });
   }
 
@@ -330,7 +335,7 @@ export class Engine {
   }
 
   reject(id: string, opts: { actor: Actor; note?: string }): void {
-    this.tx(() => this.transition(this.get(id), 'rejected', opts.actor, { note: opts.note }));
+    this.tx(() => {this.transition(this.get(id), 'rejected', opts.actor, { note: opts.note });this.aiOutcome?.(id,'rejected',this.get(id).current_version_id);});
   }
 
   /** Failure isolation: only this artifact changes state; approved versions and other artifacts are untouched. */
@@ -346,6 +351,39 @@ export class Engine {
 
   versions(id: string): VersionRow[] {
     return (this.db.prepare('SELECT * FROM versions WHERE artifact_id = ? ORDER BY seq').all(id) as unknown as VersionRow[]).map((r) => ({ ...r }));
+  }
+
+  /** Provenance and labels for an artifact's versions, keyed by version id. */
+  versionNotes(id: string): Record<string, { label: string | null; provider: string | null; model: string | null; reasoning: string | null; job_id: string | null }> {
+    const rows = this.db.prepare('SELECT n.* FROM version_notes n JOIN versions v ON v.id = n.version_id WHERE v.artifact_id = ?').all(id) as { version_id: string; label: string | null; provider: string | null; model: string | null; reasoning: string | null; job_id: string | null }[];
+    return Object.fromEntries(rows.map((r) => [r.version_id, { label: r.label, provider: r.provider, model: r.model, reasoning: r.reasoning, job_id: r.job_id }]));
+  }
+  noteVersion(versionId: string, n: { label?: string | null; provider?: string | null; model?: string | null; reasoning?: string | null; job_id?: string | null }) {
+    if (!this.db.prepare('SELECT 1 FROM versions WHERE id = ?').get(versionId)) throw new EngineError('NOT_FOUND', 'Version not found.');
+    this.db.prepare(`INSERT INTO version_notes (version_id, label, provider, model, reasoning, job_id, created_at) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(version_id) DO UPDATE SET label = COALESCE(excluded.label, label), provider = COALESCE(excluded.provider, provider), model = COALESCE(excluded.model, model), reasoning = COALESCE(excluded.reasoning, reasoning), job_id = COALESCE(excluded.job_id, job_id)`)
+      .run(versionId, n.label ?? null, n.provider ?? null, n.model ?? null, n.reasoning ?? null, n.job_id ?? null, new Date().toISOString());
+  }
+
+  /**
+   * Which older versions could be removed to keep only the newest `keep` per artifact. Never removed: the current version, any approved
+   * version or one that ever had an approval event, any labelled version, and any version a scene's recorded basis points at.
+   */
+  versionRetention(projectId: string, keep: number, apply: boolean) {
+    const out: { artifact_id: string; label: string; removable: number; kept_protected: number; removed: number }[] = [];
+    for (const a of this.db.prepare('SELECT id, label, current_version_id FROM artifacts WHERE project_id = ?').all(projectId) as { id: string; label: string; current_version_id: string | null }[]) {
+      const all = this.db.prepare('SELECT id, seq, approved_at FROM versions WHERE artifact_id = ? ORDER BY seq DESC').all(a.id) as { id: string; seq: number; approved_at: string | null }[];
+      const protectedIds = new Set<string>([a.current_version_id ?? '']);
+      for (const v of all) if (v.approved_at) protectedIds.add(v.id);
+      for (const e of this.db.prepare('SELECT DISTINCT version_id FROM approval_events WHERE artifact_id = ? AND version_id IS NOT NULL').all(a.id) as { version_id: string }[]) protectedIds.add(e.version_id);
+      for (const n of this.db.prepare("SELECT n.version_id FROM version_notes n JOIN versions v ON v.id = n.version_id WHERE v.artifact_id = ? AND n.label IS NOT NULL AND n.label != ''").all(a.id) as { version_id: string }[]) protectedIds.add(n.version_id);
+      for (const b of this.db.prepare('SELECT version_id FROM scene_basis WHERE artifact_id = ? AND version_id IS NOT NULL').all(a.id) as { version_id: string }[]) protectedIds.add(b.version_id);
+      const newest = new Set(all.slice(0, keep).map((v) => v.id));
+      const doomed = all.filter((v) => !newest.has(v.id) && !protectedIds.has(v.id));
+      if (apply) for (const v of doomed) this.db.prepare('DELETE FROM versions WHERE id = ?').run(v.id);
+      if (doomed.length || all.some((v) => !newest.has(v.id))) out.push({ artifact_id: a.id, label: a.label, removable: doomed.length, kept_protected: all.filter((v) => !newest.has(v.id) && protectedIds.has(v.id)).length, removed: apply ? doomed.length : 0 });
+    }
+    return out;
   }
 
   events(id: string) {

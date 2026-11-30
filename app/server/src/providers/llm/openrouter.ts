@@ -1,3 +1,4 @@
+import { freeTextModel,verifyFreeRoute,freeRequest } from './free-only.ts';
 import { readTokenUsage } from './token-usage.ts';
 import type { TextLLMProvider, LLMProviderTerms, LLMHealthStatus } from './types.ts';
 import { LLMProviderError } from './types.ts';
@@ -8,9 +9,10 @@ interface OpenRouterOptions {
   apiKey?: string;
   model?: string;
   fetchFn?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
 
-function sseStreamText(res: Response, onChunk?: (chunk: string) => void): Promise<string> {
+function sseStreamText(res: Response, onChunk?: (chunk: string) => void,onUsage?: (usage:import('./types.ts').LLMTokenUsage)=>void,onExecution?:(info:{model:string})=>void): Promise<string> {
   if (!res.body || !onChunk) {
     return res.text();
   }
@@ -31,9 +33,10 @@ function sseStreamText(res: Response, onChunk?: (chunk: string) => void): Promis
           if (payload === '[DONE]') continue;
           try {
             const j = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string } }> };
+            const u=readTokenUsage((j as any).usage);if(u)onUsage?.(u);if(typeof (j as any).model==='string')onExecution?.({model:(j as any).model});
             const c = j.choices?.[0]?.delta?.content ?? '';
             if (c) { out += c; onChunk?.(c); }
-          } catch { /* ignore malformed SSE line */ }
+          } catch (error) { if (error instanceof LLMProviderError) { void reader.cancel(); reject(error); return; } /* ignore malformed SSE line */ }
         }
         pump();
       }).catch(reject);
@@ -87,95 +90,47 @@ export function openRouterProvider(opts: OpenRouterOptions): TextLLMProvider {
       return health();
     },
     async listModels() {
-      // Only return live free models from OpenRouter API. No static fallback.
-      // Strictly free: pricing.prompt === 0 AND pricing.completion === 0
-      if (!opts.apiKey) return [];
-      try {
-        const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(`${base}/models`, {
-          method: 'GET',
-          headers: { authorization: `Bearer ${opts.apiKey}` },
-        });
-        if (!res.ok) return [];
-        const j = await res.json() as { data?: Array<{ id?: string; name?: string; pricing?: { prompt?: number | string; completion?: number | string }; architecture?: { output_modalities?: string[]; input_modalities?: string[] } }> };
-        return (j.data ?? [])
-          .filter((m) => {
-            const promptPrice = Number(m.pricing?.prompt ?? 1);
-            const completionPrice = Number(m.pricing?.completion ?? 1);
-            return promptPrice === 0 && completionPrice === 0;
-          })
-          // text/chat only: must accept text input and produce text output (excludes image/audio/music models)
-          .filter((m) => {
-            const out = m.architecture?.output_modalities;
-            const inp = m.architecture?.input_modalities;
-            if (out && !out.includes('text')) return false;
-            if (inp && !inp.includes('text')) return false;
-            return true;
-          })
-          .map((m) => ({ id: m.id ?? '', name: m.name ?? m.id ?? '' }))
-          .filter((m) => m.id);
-      } catch {
-        return [];
-      }
+      const f=opts.fetchFn??fetch;
+      const res=await f(`${base}/models`,{headers:{...(opts.apiKey?{authorization:`Bearer ${opts.apiKey}`}:{})},cache:'no-store'});
+      if(!res.ok)throw new LLMProviderError('PROVIDER_ERROR','OpenRouter catalog unavailable');
+      const json=await res.json() as any;
+      return (json.data??[]).filter(freeTextModel).map((m:any)=>({id:m.id,name:m.name??m.id,reasoning:[],free:true,source:'OpenRouter live catalog',discoveredAt:new Date().toISOString()}));
     },
-    async listImageModels() {
-      // Only return live free IMAGE models from OpenRouter API. No static fallback.
-      // Strictly free: pricing.prompt === 0 AND pricing.completion === 0
-      if (!opts.apiKey) return [];
-      try {
-        const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(`${base}/models`, {
-          method: 'GET',
-          headers: { authorization: `Bearer ${opts.apiKey}` },
-        });
-        if (!res.ok) return [];
-        const j = await res.json() as { data?: Array<{ id?: string; name?: string; pricing?: { prompt?: number | string; completion?: number | string }; architecture?: { output_modalities?: string[]; input_modalities?: string[] } }> };
-        return (j.data ?? [])
-          .filter((m) => {
-            const promptPrice = Number(m.pricing?.prompt ?? 1);
-            const completionPrice = Number(m.pricing?.completion ?? 1);
-            return promptPrice === 0 && completionPrice === 0;
-          })
-          // image models: must produce image output
-          .filter((m) => {
-            const out = m.architecture?.output_modalities;
-            return out && out.includes('image');
-          })
-          .map((m) => ({ id: m.id ?? '', name: m.name ?? m.id ?? '' }))
-          .filter((m) => m.id);
-      } catch {
-        return [];
-      }
-    },
+    async listImageModels(){ return []; },
     supportsTextTokenLimit: true,
-    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage }) {
+    async generateText({ prompt, model, temperature, signal, onChunk, maxOutputTokens, onUsage,onExecution }) {
       signal?.throwIfAborted();
       const usedModel = model ?? opts.model;
       if (!usedModel) throw new LLMProviderError('VALIDATION', 'No model configured for OpenRouter');
       const start = Date.now();
       try {
         const f: typeof fetch = opts.fetchFn ?? (fetch as typeof fetch);
-        const res = await f(chatUrl, {
+        const headers={ 'content-type':'application/json', ...(opts.apiKey?{authorization:`Bearer ${opts.apiKey}`}:{}) };
+        const route=await verifyFreeRoute(f,base,usedModel,headers,signal);
+        const res = await freeRequest(f,chatUrl, {
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json', ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}) },
           body: JSON.stringify({
             model: usedModel,
+            provider:route,
             messages: [{ role: 'user', content: prompt }],
             stream: !!onChunk,
+            ...(onChunk?{stream_options:{include_usage:true}}:{}),
             ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),
             ...(temperature !== undefined ? { temperature } : {}),
           }),
-        });
+        }, opts.sleep);
         if (!res.ok) {
           let detail = `OpenRouter returned HTTP ${res.status}`;
           try { const j = await res.json() as { error?: { message?: string } }; if (j.error?.message) detail = j.error.message; } catch { /* ignore */ }
           throw new LLMProviderError('PROVIDER_ERROR', detail);
         }
-        const text = await sseStreamText(res, res.headers.get('content-type')?.includes('text/event-stream') ? onChunk : undefined);
+        const text = await sseStreamText(res, res.headers.get('content-type')?.includes('text/event-stream') ? onChunk : undefined,onUsage, info=>{if(info.model!==usedModel&&info.model!==usedModel.replace(/:free$/,''))throw new LLMProviderError('MODEL_UNAVAILABLE','OpenRouter returned a different model');onExecution?.(info);});
         if (onChunk && res.headers.get('content-type')?.includes('text/event-stream')) return text;
         const j = JSON.parse(text) as { usage?: unknown; choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
         if (j.error?.message) throw new LLMProviderError('PROVIDER_ERROR', `OpenRouter: ${j.error.message}`);
+        if(typeof (j as any).model==='string'){const actual=(j as any).model;if(actual!==usedModel&&actual!==usedModel.replace(/:free$/,''))throw new LLMProviderError('MODEL_UNAVAILABLE','OpenRouter returned a different model');onExecution?.({model:actual});}
         const usage = readTokenUsage(j.usage);
         if (usage) onUsage?.(usage);
         const content = j.choices?.[0]?.message?.content ?? text;

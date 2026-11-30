@@ -106,6 +106,8 @@ test('10-second multi-format captioned video: research -> script -> storyboard -
   sb.content.scenes = scenes.map((s: any, i: number) => ({ ...s, draft: false, camera: { ...s.camera, movement: ['zoom', 'pan', 'ken_burns', 'static'][i % 4], direction: i % 2 ? 'left_to_right' : 'in' }, transition_in: i === 0 ? 'cut' : 'dissolve' }));
   await ok(call('PUT', `/artifacts/${one('storyboard').id}/content`, { content: sb.content }), 'storyboard refine');
   await approve(one('storyboard').id, 'storyboard');
+  await ok(call('PUT', `/artifacts/${one('animation_direction').id}/content`, { content: { schema: 1, mode: 'static', scenes: [] } }), 'static direction');
+  await approve(one('animation_direction').id, 'animation direction');
   const sceneArts = engine.list(pid, { kind: 'scene_asset' });
   assert.equal(sceneArts.length, scenes.length);
 

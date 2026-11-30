@@ -1,4 +1,7 @@
+import { repairGenerated } from '../local-repair.ts';
+import type { WorkflowStage } from '../workflow.ts';
 import { createHash } from 'node:crypto';
+import { repairSvgText } from './svg-repair.ts';
 import { SaxesParser } from 'saxes';
 import { drawingTarget, parseArtwork as parseSafeDrawing } from './model.ts';
 import { EngineError } from '../engine.ts';
@@ -30,6 +33,8 @@ export const ART_DIRECTIONS = {
 export type ArtDirection = keyof typeof ART_DIRECTIONS;
 export type IllustrationQuality = 'draft' | 'standard' | 'professional' | 'studio';
 export interface AnimatedGenerationSettings extends AnimatedGenerationControls {
+  allowAIRepair?:boolean;
+  adaptive?:boolean;
   mode?: 'static' | 'animated' | 'mixed';
   quality?: IllustrationQuality;
   style?: string;
@@ -65,7 +70,7 @@ export interface AnimatedCandidate { svg: string; animation: unknown; rig?: unkn
 export interface GenerationPass { name: string; status: 'complete' | 'skipped' | 'preserved' | 'failed'; note?: string }
 export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls {
   /** The caller resolves (and pins) this provider from the existing registry. Never re-resolve or fall back mid-job. */
-  provider: Pick<TextLLMProvider, 'id' | 'generateText' | 'supportsTextTokenLimit'>;
+  provider: Pick<TextLLMProvider, 'id' | 'generateText' | 'supportsTextTokenLimit' | 'reportFeedback'>;
   model?: string;
   scene: { id?: string; visualDescription: string; duration: number; width: number; height: number; context?: string };
   /** Only use host-provided, verified, scene-local timing, never AI-estimated speech alignment. */
@@ -83,6 +88,13 @@ export interface GenerateAnimatedSceneOptions extends AnimatedGenerationControls
   /** Scope the model to already named selected layers and merge only validated track changes. */
   refineMotion?: { svg: string; animation: unknown; rig?: unknown; scene?: unknown; notes: string; targetLayerIds: string[] };
   onTokenUsage?: (stage: string, usage: LLMTokenUsage) => void;
+  /** After deterministic repair fails, allow ONE explicit AI repair request (off unless the person asked for it). */
+  allowAiRepair?: boolean;
+  /** reasoning effort for this workflow stage, sent to providers that support it */
+  reasoning?: string;
+  /** called before every provider request (budget checks); may throw to stop */
+  beforeRequest?: () => void;
+  onRequest?:(stage:string,id:string)=>void;
   checkpoint?: (stage: string, input: unknown, operation: () => Promise<string>) => Promise<string>;
   signal?: AbortSignal;
   onProgress?: (value: number, message: string) => void;
@@ -146,7 +158,7 @@ const artError = (message: string) => new EngineError('PROVIDER_ERROR', message)
 function parseObject(answer: string, limit: number, label: string): Record<string, unknown> {
   if (bytes(answer) > limit) throw artError(`${label} exceeded its output budget.`);
   const clean = answer.replace(/^\uFEFF/, '').trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, '$1').trim();
-  try { return obj(JSON.parse(clean)); } catch { /* Try a JSON object embedded in provider commentary or a code fence. */ }
+  try { return repairGenerated(clean,'json',x=>obj(JSON.parse(x))).value; } catch { /* Try a JSON object embedded in provider commentary or a code fence. */ }
   for (let start = clean.indexOf('{'); start >= 0; start = clean.indexOf('{', start + 1)) {
     let depth = 0, quoted = false, escaped = false;
     for (let end = start; end < clean.length; end++) {
@@ -160,7 +172,7 @@ function parseObject(answer: string, limit: number, label: string): Record<strin
       if (char === '"') quoted = true;
       else if (char === '{') depth++;
       else if (char === '}' && --depth === 0) {
-        try { return obj(JSON.parse(clean.slice(start, end + 1))); } catch { break; }
+        try { return repairGenerated(clean.slice(start,end+1),'json',x=>obj(JSON.parse(x))).value; } catch { break; }
       }
     }
   }
@@ -442,12 +454,13 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   const reviewFallback = overrides.reviewFallback ?? settings.reviewFallback ?? 'source-only';
   const quality = s.quality ?? 'professional';
   const multi = s.strategy ? s.strategy === 'multi-pass' : quality !== 'draft';
-  const on = (key: AnimatedOptionalStage, def = false) => stages[key] ?? def;
+  const on = (key: AnimatedOptionalStage, def = false) => stages[key] ?? (s.adaptive&&['anatomy','environmentMaterials','lighting','texture'].includes(key)?false:def);
   const has = (name: 'character' | 'environment' | 'dialogue' | 'camera') => s[name] ?? (name === 'character' || name === 'environment');
   const dialogueCues = readTimedMouthCues(o.dialogueCues, scene.duration);
   if (dialogueCues?.length && !has('dialogue')) throw new EngineError('VALIDATION', 'Enable dialogue motion before supplying timed mouth cues.');
   const passes: GenerationPass[] = [];
-  const record = (name: string, status: GenerationPass['status'], note?: string) => passes.push({ name, status, ...(note ? { note } : {}) });
+  let lastRequestId:string|undefined;const sentStages=new Set<string>();
+  const record = (name: string, status: GenerationPass['status'], note?: string) => {if(lastRequestId&&status==='failed')provider.reportFeedback?.(lastRequestId,'validation_failure');if(lastRequestId&&status==='complete')provider.reportFeedback?.(lastRequestId,'validated');if(lastRequestId&&status==='complete'&&name==='targeted-refinement')provider.reportFeedback?.(lastRequestId,'correction');passes.push({ name, status, ...(note ? { note } : {}) });};
   const checkCancel = () => {
     if (signal?.aborted) throw new EngineError('CANCELLED', 'Animated SVG generation was cancelled.');
   };
@@ -465,8 +478,11 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
     const request = generationRequestPrompt(label, prompt);
     if (stage === 'baseArtwork' || stage === 'motion') o.onPromptRequest?.(stage, request);
     const operation = async () => {
+      o.beforeRequest?.();
       const output = await provider.generateText({
-        model, prompt: request, signal: opSignal, tools: '',
+        model, prompt: request, signal: opSignal, tools: '', ...(o.reasoning ? { reasoning: o.reasoning } : {}),
+        onRequest:id=>{lastRequestId=id;o.onRequest?.(stage??'sourceReview',id);if(stage&&['baseArtwork','motion'].includes(stage)&&sentStages.has(stage))provider.reportFeedback?.(id,'retry');if(stage)sentStages.add(stage);},
+        workflowStage:o.refineMotion?'motionCorrection':({baseArtwork:'artwork',motion:'animation',artDirection:'visualDirection',composition:'visualDirection',anatomy:'minorCorrection',lighting:'minorCorrection',texture:'minorCorrection',environmentMaterials:'minorCorrection',targetedCorrections:'complexCorrection',animationPreparation:'motionPlanning'} as Record<string,WorkflowStage>)[stage??'']??'inspection',
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(o.onTokenUsage ? { onUsage: (usage: LLMTokenUsage) => o.onTokenUsage?.(label, usage) } : {}),
       });
@@ -623,12 +639,27 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
       context: exactDirect ? undefined : context, artPlan, composition,
     });
     const drawArtwork = async (prompt: string) => {
-      const candidate = parseArtwork(await send('baseArtwork', 'Layered vector artwork', prompt));
+      const rawAnswer = await send('baseArtwork', 'Layered vector artwork', prompt);
+      // deterministic, bounded repair of mechanical damage first; everything is validated again afterwards, and no AI call is made for it
+      let candidate: string;
+      try { candidate = parseArtwork(rawAnswer); }
+      catch (parseError) {
+        const fixed = repairSvgText(rawAnswer);
+        if (!fixed.changes.length) throw parseError;
+        try { candidate = parseArtwork(fixed.svg); record('layered-art-deterministic-repair', 'complete', `Repaired the drawing without asking the AI: ${fixed.changes.join(' ')}`); }
+        catch { throw parseError; }
+      }
       try { return materialize(candidate); }
       catch (error) {
         const malformedXml = error instanceof EngineError && error.code === 'VALIDATION' && error.message === 'Invalid SVG XML.';
         const invalidIds = error instanceof EngineError && error.code === 'VALIDATION' && error.message === 'SVG layer IDs must be valid and unique.';
+        if (invalidIds || malformedXml) {
+          // repeated or invalid ids, or markup the XML parser rejected, that survived the first check: rename them deterministically, then validate again
+          const fixed = repairSvgText(candidate);
+          if (fixed.changes.length) { try { const again = materialize(parseArtwork(fixed.svg)); record('layered-art-deterministic-repair', 'complete', `Repaired the drawing without asking the AI: ${fixed.changes.join(' ')}`); return again; } catch { /* fall through */ } }
+        }
         if (svgValidationRepairUsed || (!malformedXml && !invalidIds)) throw error;
+        if (!o.allowAiRepair) throw new EngineError('VALIDATION', `${malformedXml ? 'The artwork markup is malformed' : 'The artwork has invalid or repeated layer IDs'} and could not be repaired automatically. Nothing was changed. Run the generation again and choose "Allow one AI repair" to let the AI try, which uses one more request.`, { ai_repair_available: true });
         svgValidationRepairUsed = true;
         step(0.28, invalidIds ? 'Repairing invalid SVG layer IDs' : 'Repairing malformed SVG markup');
         const idProblems = invalidIds ? svgIdProblems(candidate) : { duplicates: [], invalid: [] };

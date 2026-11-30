@@ -1,3 +1,4 @@
+import { StoryboardStage } from './Storyboard';
 import { useState } from 'react';
 import { api, url } from '../api';
 import { ArtifactBar } from '../actions';
@@ -11,12 +12,13 @@ const tone = (s: string) => (s === 'approved' ? 'good' : s === 'rejected' ? 'bad
 
 export function VisualsStage() {
   const { project, all, reload } = useProject();
-  const [tab, setTab] = useState<'scenes' | 'library' | 'stock' | 'shared'>('scenes');
+  const [tab, setTab] = useState<'produce' | 'scenes' | 'library' | 'stock' | 'shared'>('produce');
   const assets = useAsync(() => api.get<any[]>(`/projects/${project.id}/assets`), [project.id]);
   const refresh = () => { assets.reload(); reload(); };
   return (
     <>
-      <Tabs value={tab} onChange={setTab} items={[{ id: 'scenes', label: 'Scene visuals' }, { id: 'library', label: `Project assets${assets.data ? ` (${assets.data.length})` : ''}` }, { id: 'stock', label: 'Find stock' }, { id: 'shared', label: 'Shared library' }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ id: 'produce', label: 'Generate & animate' }, { id: 'scenes', label: 'Scene visuals' }, { id: 'library', label: `Project assets${assets.data ? ` (${assets.data.length})` : ''}` }, { id: 'stock', label: 'Find stock' }, { id: 'shared', label: 'Shared library' }]} />
+      {tab === 'produce' && <StoryboardStage view="produce" />}
       {tab === 'scenes' && <SceneVisuals assets={assets.data ?? []} onChanged={refresh} sceneArts={all('scene_asset')} />}
       {tab === 'library' && <Library assets={assets.data} error={assets.error} onChanged={refresh} />}
       {tab === 'stock' && <Stock onImported={() => { refresh(); setTab('library'); }} />}
@@ -36,6 +38,7 @@ function SceneVisuals({ assets, onChanged, sceneArts }: { assets: any[]; onChang
   if (!scenes.length) return <Empty>Create and save the storyboard first. Each scene gets one visual slot here.</Empty>;
   return (
     <div className="stack">
+      {find('animation_direction') && find('animation_direction')!.state !== 'approved' && <div className="notice warn">The animation direction is not approved yet, so scene visuals cannot be approved. Approve it (or choose static scenes) in Animation Direction.</div>}
       {sb.state !== 'approved' && <div className="notice warn">The storyboard is not approved yet, so scene visuals cannot be approved.</div>}
       {scenes.map((s, i) => {
         const art = sceneArts.find((a) => a.scene_id === s.scene_id);
@@ -58,7 +61,7 @@ function SceneRow({ index, scene, art, assets, onChanged, onPrompt, push }: any)
   const asset = assets.find((a: any) => a.id === primary);
   const usable = assets.filter((a: any) => a.approval_status !== 'rejected' && a.scope === 'project');
   const link = async (assetId: string) => {
-    const call = (reopen: boolean) => api.put(`/scenes/${scene.scene_id}/assets`, { assets: [{ asset_id: assetId }], primary_asset_id: assetId, reopen });
+    const call = (reopen: boolean) => api.put(`/scenes/${scene.scene_id}/assets`, { assets: [{ asset_id: assetId }], primary_asset_id: assetId, reopen, base_version_id: doc.data?.current_version_id ?? '' });
     try { await call(false); } catch (e: any) {
       if (e.code === 'PROTECTED' && confirm('This scene visual is approved. Change it anyway?\n\nCompositions and renders using it will need revision.')) await call(true); else throw e;
     }

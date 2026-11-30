@@ -1,3 +1,4 @@
+import { WorkflowHeader } from './WorkflowControls';
 import { useEffect, useState } from 'react';
 import { useHash } from './hooks';
 import { Dashboard, VideoProduction } from './pages/Dashboard';
@@ -6,6 +7,8 @@ import { AssetLibrary } from './pages/AssetLibrary';
 import { ProjectPage } from './pages/Project';
 import { SettingsPage } from './pages/Settings';
 import { Notifications } from './Notifications';
+import { SceneStatus } from './SceneStatus';
+import { AiStatus } from './AiStatus';
 import { CodexModelMenu } from './CodexModelMenu';
 import { Icon, Btn, Modal } from './ui';
 import { api } from './api';
@@ -160,6 +163,7 @@ export function App() {
         <div className="strip">
           <button className="icon-btn menu-btn" aria-label="Open menu" onClick={() => setMenu(true)}><Icon name="menu" /></button>
           <span className="grow" />
+          <WorkflowHeader />
           {activeAI?.id === 'codex' ? (
             <CodexModelMenu model={activeAI.model ?? null} onChange={(model) => setActiveAI({ id: 'codex', model })} />
           ) : activeAI?.id && (activeAI.id === 'ollama' || activeAI.id === 'openrouter' ? (
@@ -172,8 +176,9 @@ export function App() {
               {activeAI.id}{activeAI.model ? ` · ${activeAI.model}` : ''}
             </button>
           ) : (
-            <span className="ai-label" title={`Active AI: ${activeAI.id}`}>{activeAI.id}</span>
+            <AiStatus provider={activeAI.id} model={activeAI.model ?? null} />
           ))}
+          {routePath.startsWith('/p/') && projectId && <SceneStatus projectId={projectId} />}
           <Notifications />
           <button className="icon-btn" onClick={toggle} aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'} title="Switch theme"><Icon name={theme === 'light' ? 'moon' : 'sun'} /></button>
         </div>

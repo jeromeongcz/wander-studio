@@ -29,6 +29,7 @@ export const ARTIFACT_KINDS = [
   'script_base',
   'script_lang',
   'storyboard',
+  'animation_direction',
   'scene_asset',
   'audio',
   'caption',

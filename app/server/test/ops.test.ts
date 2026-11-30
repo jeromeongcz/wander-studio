@@ -399,12 +399,21 @@ test('cache: stats, prune by age and size, abandoned temp files; never touches a
   const r1 = await cache.prune({ olderThanDays: 20 });
   assert.equal(r1.removed_files, 2); // old.mp4 + the day-old abandoned tmp
   assert.ok(!existsSync(old) && !existsSync(tmpOld) && existsSync(mid) && existsSync(tmpNew));
-  const r2 = await cache.prune({ maxBytes: 1500 });
+  const r2 = await cache.prune({ maxBytes: 500 });
   assert.ok(r2.freed_bytes >= 1000);
   assert.ok(!existsSync(mid), 'oldest removed first');
-  assert.ok(existsSync(fresh) || existsSync(tmpNew));
+  assert.ok(existsSync(fresh) && existsSync(tmpNew), 'files written in the last 15 minutes are protected from a size limit');
+  cache.isBusy = () => true;
+  const busy = await cache.prune({ maxBytes: 0 });
+  assert.equal(busy.removed_files, 0, 'nothing is removed while a render runs');
+  assert.ok(existsSync(fresh));
+  cache.isBusy = () => false;
+  cache.limit = () => 100;
+  assert.equal((await cache.enforceLimit()).removed_files, 0, 'the limit also spares fresh files');
+  assert.ok((await cache.prune({ maxBytes: 0 })).removed_files >= 1, 'an explicit clear-everything still clears finished files');
+  assert.ok(existsSync(tmpNew), 'but a partial output that is still being written is never touched');
   assert.equal(readFileSync(precious, 'utf8'), 'precious');
-  assert.deepEqual(await cache.prune({}), { removed_files: 0, freed_bytes: 0 });
+  assert.equal((await cache.prune({})).removed_files, 0);
   rmSync(root, { recursive: true, force: true });
 });
 

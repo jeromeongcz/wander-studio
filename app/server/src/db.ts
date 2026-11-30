@@ -398,8 +398,74 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_studio_checkpoint_order ON studio_checkpoints(batch_id, ordinal);`,
 
-  // v17: content fingerprints consumed by each immutable artifact version.
-  `CREATE TABLE dependency_receipts (
+  // What a scene's visual was approved against: content fingerprints of its storyboard scene and its direction
+  // (artwork-affecting and motion-affecting parts). Lets the app say precisely why a scene is stale.
+  `CREATE TABLE scene_basis (
+    artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+    scene_id TEXT NOT NULL,
+    storyboard_fp TEXT NOT NULL,
+    artwork_fp TEXT NOT NULL,
+    motion_fp TEXT NOT NULL,
+    version_id TEXT,
+    recorded_at TEXT NOT NULL
+  );`,
+
+  // The last quality-check result for a finished render (QC-01). Measured from the file; replaced on re-check.
+  `CREATE TABLE render_qc (
+    render_id TEXT PRIMARY KEY REFERENCES renders(id) ON DELETE CASCADE,
+    report_json TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    job_id TEXT
+  );`,
+
+  // What a scene was approved against beyond its plan: the saved animation's rig and motion, and the measured narration
+  // timing. Nullable: scenes approved before these were recorded are simply not compared on them.
+  `ALTER TABLE scene_basis ADD COLUMN anim_rig_fp TEXT;
+   ALTER TABLE scene_basis ADD COLUMN anim_motion_fp TEXT;
+   ALTER TABLE scene_basis ADD COLUMN audio_fp TEXT;`,
+
+  // Every AI call: provider, model, stage, duration, outcome and the token counts the provider reported. NULL means the
+  // figure was not reported (never zero). No prompts or answers are kept.
+  `CREATE TABLE ai_usage (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    job_id TEXT,
+    stage TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT,
+    reasoning TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    total_tokens INTEGER,
+    cost_usd REAL,
+    duration_ms INTEGER NOT NULL,
+    ok INTEGER NOT NULL,
+    error_code TEXT,
+    recorded_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_ai_usage_project ON ai_usage(project_id, stage);`,
+
+  // answers the AI already gave for identical scene words, style and AI setting; no prompts or credentials, only the repaired plan
+  `CREATE TABLE direction_cache (key TEXT PRIMARY KEY, plan TEXT NOT NULL, created_at TEXT NOT NULL);`,
+
+  // pause and prioritize waiting jobs (V3-UI-05): a paused job stays 'queued', so every duplicate-work check still sees it
+  `ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
+
+  // saved motion edits (procedural, physics, interactions, characters) to reuse on other scenes; local only, no project data beyond group names
+  `CREATE TABLE motion_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, edit_json TEXT NOT NULL, created_at TEXT NOT NULL);`,
+
+  // small app-wide settings that are not AI settings (for example the render cache size limit)
+  `CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+
+  // reusable character identity sheets: stable ids, traits, per-trait locks, view and rig references (CON-01)
+  `CREATE TABLE character_sheets (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, traits_json TEXT NOT NULL, locks_json TEXT NOT NULL, views_json TEXT NOT NULL, rig_ref TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE INDEX idx_character_sheets_project ON character_sheets(project_id);`,
+
+  // version labels and AI provenance (VER-01): which provider, model and reasoning effort made a version, and a person's own label
+  `CREATE TABLE version_notes (version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE, label TEXT, provider TEXT, model TEXT, reasoning TEXT, job_id TEXT, created_at TEXT NOT NULL);`,
+  // new migration: content fingerprints consumed by each immutable artifact version.
+  `CREATE TABLE IF NOT EXISTS dependency_receipts (
     version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
     inputs_json TEXT NOT NULL
   );`,
@@ -410,7 +476,11 @@ export function openDb(path: string = ':memory:'): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON;');
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  const current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  let current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  // Released main and V3 both used version 17, for different tables. Keep the V3 sequence
+  // for deployed V3 databases, replay its first step only on the released-main schema.
+  const hasTable = (name:string) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+  if (current === 17 && hasTable('dependency_receipts') && !hasTable('scene_basis')) current = 16;
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');
     try {

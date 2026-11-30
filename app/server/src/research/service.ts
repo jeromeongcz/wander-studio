@@ -1,4 +1,6 @@
+import { loggerFor } from '../logger.ts';
 import { requireJobResources } from '../job-resources.ts';
+import { requireBudget } from '../ai-budget.ts';
 import type { Studio } from '../services.ts';
 import { EngineError } from '../engine.ts';
 import { ulid } from '../../../shared/src/index.ts';
@@ -119,6 +121,7 @@ export class ResearchService {
   }
 
   private finish(batchId: string, state: string, message: string, rejected: unknown[] = []) {
+    loggerFor(this.s.engine)[state === 'failed' ? 'warn' : 'info']('research.finish', { batch: batchId, state, rejected: rejected.length });
     this.db.prepare('UPDATE topic_batches SET state = ?, message = ?, rejected_json = ?, finished_at = ? WHERE id = ?').run(state, this.s.diagnostic(message), JSON.stringify(this.s.diagnostic(rejected)), now(), batchId);
   }
 
@@ -204,7 +207,7 @@ export class ResearchService {
     const b = this.batch(batchId);
     try {
     this.db.prepare("UPDATE topic_batches SET state = 'running', finished_at=NULL WHERE id = ?").run(batchId);
-    const { provider: active, model } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
+    const { provider: active, model, reasoning } = this.s.resolvePinnedAI(ctx.params.ai, 'research');
     if (b.project_id === null) {
       await requireJobResources(this.s.config.root, this.s.config.jobResources);
       ctx.signal.throwIfAborted();
@@ -231,14 +234,18 @@ export class ResearchService {
         ctx.log(`Asking ${active.name} for ${want} topic(s)`);
         const avoid = [...existing, ...found.map((t) => t.title)];
         const prompt = buildResearchPrompt({ category: b.category ?? '', focus: b.focus ?? undefined, notes: b.notes ?? undefined, count: want, avoid });
-        const request = () => active.generateText({ prompt, tools: 'WebSearch,WebFetch', model, signal: ctx.signal });
+        let requestId:string|undefined;
+        const request = () => { const pid = (b as { project_id?: string | null }).project_id ?? null; if (pid) requireBudget(this.s.engine, 'research', pid, this.s.config.aiBudgets?.research); return this.s.meter(active, { stage: 'research', project_id: pid, model, reasoning }).generateText({ workflowStage:'research',onRequest:id=>{requestId=id;},prompt, tools: 'WebSearch,WebFetch', model, reasoning, signal: ctx.signal }); };
         const text = ctx.checkpoint ? await ctx.checkpoint(`research:response:${i}`, { provider: active.id, model: model ?? null, prompt }, request) : await request();
         try {
           const v = validateTopics(parseModelJson(text), { max: want, avoid });
+          if(requestId)this.s.ai.feedback(requestId,v.rejected.length?'validation_failure':'validated');
+          if(requestId)for(const topic of v.topics)this.s.ai.linkOutput(`research:${batchId}:${topic.title}`,[requestId]);
           found.push(...v.topics);
           rejected.push(...v.rejected);
           ctx.log(`Got ${v.topics.length} usable topic(s), ${v.rejected.length} rejected`);
         } catch (e) {
+          if(requestId)this.s.ai.feedback(requestId,'validation_failure');
           rejected.push({ title: '(one answer)', reason: (e as Error).message });
           ctx.log(`Could not use an answer: ${(e as Error).message}`, 'warn');
         }
@@ -323,6 +330,7 @@ export class ResearchService {
     const i = this.getIdea(id);
     if (i.status === 'used') throw new EngineError('BAD_TRANSITION', 'This topic was already used');
     this.db.prepare('UPDATE topic_ideas SET status = ?, approved_at = NULL WHERE id = ?').run(status, id);
+    if(status==='dismissed')this.s.ai.feedbackOutput(`research:${i.batch_id}:${i.title}`,'rejected');
     return this.getIdea(id);
   }
 
@@ -332,6 +340,7 @@ export class ResearchService {
     if (i.status === 'used') throw new EngineError('BAD_TRANSITION', 'This topic was already used');
     if (i.status === 'dismissed') throw new EngineError('BAD_TRANSITION', 'Restore this topic before approving it');
     this.db.prepare("UPDATE topic_ideas SET status = 'approved', approved_at = ? WHERE id = ?").run(now(), id);
+    this.s.ai.feedbackOutput(`research:${i.batch_id}:${i.title}`,'approved');
     return this.getIdea(id);
   }
 

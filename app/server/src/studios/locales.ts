@@ -76,7 +76,10 @@ const GUIDANCE: Record<string, string> = {
     'Authentic everyday Taglish (Filipino-English code-switching) as spoken in casual Metro Manila conversation. Mostly Tagalog sentence structure with English for modern, technical or punchy terms; switch mid-sentence the way people really do. Do NOT translate word for word and do NOT force every other word into English.',
 };
 
-export function buildAdaptationPrompt(args: { target: Locale; baseLang: string; title: string; sections: { id: string; kind: string; text: string }[]; notes?: string }): string {
+import { endingLocalizationLine } from './ending.ts';
+import type { EndingId } from './ending.ts';
+
+export function buildAdaptationPrompt(args: { target: Locale; baseLang: string; title: string; sections: { id: string; kind: string; text: string }[]; notes?: string; ending?: EndingId }): string {
   const guide = GUIDANCE[args.target.code] ?? `Natural, spoken-language narration in ${args.target.name}, adapted culturally rather than translated literally.`;
   return [
     `You are adapting a faceless-video narration script from "${args.baseLang}" into "${args.target.name}" (${args.target.bcp47}).`,
@@ -84,7 +87,8 @@ export function buildAdaptationPrompt(args: { target: Locale; baseLang: string; 
     `Style: ${guide}`,
     '',
     'Rules:',
-    '- Adapt idioms, hooks and calls to action so they sound natural; do not translate literally.',
+    '- Adapt idioms and hooks (and a call to action, where the source has one) so they sound natural; do not translate literally.',
+    endingLocalizationLine(args.ending, args.sections.at(-1)?.kind),
     '- Keep every fact, number, date and proper name exactly as in the source. Do not add new claims.',
     '- Keep the same section ids and kinds, in the same order.',
     '- Keep each section about the same spoken length as the source.',

@@ -293,6 +293,7 @@ export class AssetService {
     const { errors, warnings } = licenseApprovalCheck(a.license);
     if (errors.length) throw new EngineError('LICENSE', `${a.name} cannot be approved yet`, errors);
     this.engine.db.prepare("UPDATE assets SET approval_status = 'approved', approved_at = ?, updated_at = ? WHERE id = ?").run(now(), now(), id);
+    this.engine.aiOutcome?.(`asset:${id}`,'approved');
     return { asset: this.get(id), warnings };
   }
 
@@ -300,6 +301,7 @@ export class AssetService {
     const a = this.get(id);
     return this.engine.tx(() => {
       this.engine.db.prepare("UPDATE assets SET approval_status = 'rejected', approved_at = NULL, updated_at = ? WHERE id = ?").run(now(), id);
+      this.engine.aiOutcome?.(`asset:${id}`,'rejected');
       if (a.approval_status === 'approved') for (const s of this.usage(a)) this.engine.invalidate(s.id, 'A linked asset was rejected');
       return this.get(id);
     });

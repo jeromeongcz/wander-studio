@@ -1,6 +1,6 @@
 # Phase 3 — Animated SVG motion tools
 
-Status: implemented and locally verified. Integration review is pending.
+Status: core motion tools remain implemented and locally verified. The extension below has focused verification; interactive and final integration gates remain pending.
 
 ## Workflow
 
@@ -22,3 +22,18 @@ On a six-second CPU raster fixture at 360 × 640, a subject with 6 pixels of ori
 - No automatic framing or collision solver is applied. Preview the result for edge clipping and overlaps. Parallax benefits from artwork that extends past the frame.
 - Amplification and the timeline editor cover numeric transforms and opacity. They preserve path, paint, and visibility tracks. For solved walk and IK changes, adjust the motion definition rather than editing its baked keys.
 - The timeline edits existing numeric keys. Adding and deleting arbitrary keys and editing other track types remain available through animation JSON.
+
+
+## Motion correction extension
+
+Dependencies are available on the preserved PR #23 branch: provider/profile assignment resolution, capabilities, snapshots, request budgets and free-only dispatch. Phase 3 adds the single **Motion Correction & Enhancement** process assignment and routes all `refine-motion` requests through it. This work is stacked on `feature/ai-token-optimization`; it does not merge or modify PR #23.
+
+The existing correction interface now defaults to **Animation Engine**, with **AI Assisted** as an explicit choice. Local controls adjust numeric motion intensity, displacement, rotation, speed/active-segment duration and easing, or add float/sway/depth-assigned parallax. Scene duration and the rest pose are retained; faster motion can finish early and hold. Slower motion that would extend the scene is rejected. Solved walking/IK contacts and unsupported nonnumeric tracks are preserved with explanations. Parallax planes must match the existing SVG paint order; no artwork reordering is applied.
+
+**Preview** retains all saved revisions. It returns before/after CPU-rendered samples and bounded diagnostics. **Apply** requires confirmation and acknowledgment of warnings, checks the source revision/storyboard again, and saves a new draft with the original art/rig/approval history retained. Previous renders and attachments stay in their historical revisions. Reset/cancellation discards the preview, and the existing motion-only undo remains available. Preview tokens expire after ten minutes and are intentionally ephemeral; previews can be recreated after restart. Their storage is capped at sixteen entries.
+
+Diagnostics use transformed renderer bounds at seven times for up to twelve targets, four small rendered frames for observed pixel changes, and sampled opaque-pixel intersections for overlapping non-ancestor layers. Explicit background planes and intentional exit/overlap declarations prevent automatic treatment as unintended defects. The report discloses sample coverage and approximation limits for paths, filters, masks and references. Motion change fractions are observations, not an artistic quality score or proof that every instant is safe. No automatic collision resolution, clipping or approval occurs.
+
+Verification: **15 focused tests passed** (9 new and 6 affected existing local-motion tests); affected server/web typechecks passed. Tests cover deterministic repeatability, rest/scene-clock preservation, speed bounds, rig limits and solver protection, explicit paint-order planes, preservation of existing tracks, translated/rotated bounds, actual opaque overlap versus empty-space box intersections, intentional exits, sampled pixel change/stillness, non-destructive preview, explicit apply, stale/reset/cancel rejection, history/undo, zero local provider calls and the shared Phase 2 AI correction model/reasoning assignment. Only deterministic fixtures were used; no live model benchmark was run.
+
+Pending final checks: interactive comparison/reset/undo/approval and responsive/keyboard behavior (MOT-COR-03), in-flight browser cancellation and representative complex rendered scenes, actual provider routing/capabilities and budgets, then production build/full regression/review/integration (MOT-COR-05). These gates remain unchecked. Phase 2's passing suite was not repeated; its outstanding checks are deferred as recorded in the phase report and roadmap.

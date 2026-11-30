@@ -1,0 +1,333 @@
+{
+  "started": "2026-11-29T21:59:12.938Z",
+  "steps": [
+    {
+      "name": "create project",
+      "seconds": 0.02
+    },
+    {
+      "name": "research and script",
+      "seconds": 0.02
+    },
+    {
+      "name": "storyboard",
+      "seconds": 0.01
+    },
+    {
+      "name": "animation direction (AI draft)",
+      "seconds": 7.53
+    },
+    {
+      "name": "direction: the person adds joints and a profile, then approves",
+      "seconds": 0.01
+    },
+    {
+      "name": "import layered artwork, rig and compiled motion",
+      "seconds": 0.02
+    },
+    {
+      "name": "hair and cape follow-through springs (physics)",
+      "seconds": 0.01
+    },
+    {
+      "name": "contact effects: footprints, dust, shadow, vegetation, reflection",
+      "seconds": 0.36
+    },
+    {
+      "name": "inspect motion, framing and rig coverage",
+      "seconds": 0.38
+    },
+    {
+      "name": "correct a selected motion track without redrawing",
+      "seconds": 0.01
+    },
+    {
+      "name": "preview, approve and render the scene on the CPU",
+      "seconds": 8
+    },
+    {
+      "name": "narration, footsteps and ambience",
+      "seconds": 1.09
+    },
+    {
+      "name": "captions",
+      "seconds": 0.11
+    },
+    {
+      "name": "compose and render the final video",
+      "seconds": 17.41
+    },
+    {
+      "name": "quality check of the final video",
+      "seconds": 6.02
+    },
+    {
+      "name": "analyse rendered frames",
+      "seconds": 2.48
+    },
+    {
+      "name": "restart and verify what survived",
+      "seconds": 0.05
+    }
+  ],
+  "checks": [
+    {
+      "name": "storyboard has one ten-second scene",
+      "ok": true,
+      "detail": "[10]"
+    },
+    {
+      "name": "AI drafted the direction through the selected provider",
+      "ok": true,
+      "detail": "{\"drafted\":1,\"kept_existing\":0,\"skipped\":0,\"repairs\":[]}"
+    },
+    {
+      "name": "animation direction approved by the person",
+      "ok": true
+    },
+    {
+      "name": "motion compiled from character, environment, walk and depth-camera specs",
+      "ok": true,
+      "detail": "40 tracks"
+    },
+    {
+      "name": "all effects fit the 80-track limit",
+      "ok": true,
+      "detail": "58 tracks"
+    },
+    {
+      "name": "planted feet do not slide",
+      "ok": true,
+      "detail": "0.645 px"
+    },
+    {
+      "name": "motion is visible",
+      "ok": true,
+      "detail": "score 1"
+    },
+    {
+      "name": "no inspection errors",
+      "ok": true,
+      "detail": "collide:leftKnee:rightKnee, no-loop"
+    },
+    {
+      "name": "rig covers the planned joints",
+      "ok": true,
+      "detail": "10/10"
+    },
+    {
+      "name": "motion timeline fills the body, face, environment and camera-relevant lanes",
+      "ok": true,
+      "detail": "body:33 face:9 clothing:2 object:1 environment:10 particles:3 camera:1 narration:0"
+    },
+    {
+      "name": "the correction made a new draft revision of the same artwork",
+      "ok": true
+    },
+    {
+      "name": "artwork stayed approved and no generation job ran",
+      "ok": true,
+      "detail": "generate jobs 0 -> 0"
+    },
+    {
+      "name": "the selected track really changed, others did not",
+      "ok": true,
+      "detail": "oak2 swing 2.65 -> 4.36"
+    },
+    {
+      "name": "preview frames at different times differ",
+      "ok": true
+    },
+    {
+      "name": "scene clip rendered",
+      "ok": true
+    },
+    {
+      "name": "scene clip is 360x640 H.264 at 15 fps for ten seconds",
+      "ok": true,
+      "detail": "360x640 150 frames"
+    },
+    {
+      "name": "footsteps found at the real foot contacts",
+      "ok": true,
+      "detail": "2.767, 5.067, 7.367, 9.667"
+    },
+    {
+      "name": "timeline has the animated scene, narration, ambience and the footsteps",
+      "ok": true,
+      "detail": "4 footsteps"
+    },
+    {
+      "name": "timeline duration matches the narration",
+      "ok": true,
+      "detail": "10.1s"
+    },
+    {
+      "name": "final video is 1080x1920 H.264 30 fps with AAC audio",
+      "ok": true
+    },
+    {
+      "name": "quality check ran and found no errors",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "loudness is normalized to about -16 LUFS",
+      "ok": true,
+      "detail": "-15.9 LUFS"
+    },
+    {
+      "name": "motion is visible on screen",
+      "ok": true,
+      "detail": "mean frame difference 0.645"
+    },
+    {
+      "name": "the traveler is visible and moves across the frame",
+      "ok": true,
+      "detail": "x 117 → 175 of 270"
+    },
+    {
+      "name": "every half-second the picture changes (nothing is frozen)",
+      "ok": true,
+      "detail": "smallest change 4.58"
+    },
+    {
+      "name": "approved artifacts, versions, jobs, checkpoints, usage and QC records survive a restart",
+      "ok": true,
+      "detail": "979 bytes of state identical"
+    },
+    {
+      "name": "the approved animation and its artwork approval survive",
+      "ok": true
+    },
+    {
+      "name": "the rendered final video file is unchanged",
+      "ok": true
+    },
+    {
+      "name": "scene status after the restart is in step with its plan and approvals",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "limits": [],
+  "narration_text": "A traveler walks the river path at dawn. The wind moves the trees, and the leaves fall. At the old stone he stops, raises his lantern, and smiles.",
+  "ai": {
+    "provider": "claude",
+    "state": "succeeded",
+    "result": {
+      "drafted": 1,
+      "kept_existing": 0,
+      "skipped": 0,
+      "repairs": []
+    },
+    "error": null
+  },
+  "direction_plan": {
+    "characters": [
+      "traveler"
+    ],
+    "environment": "riverside path through an autumn forest at dawn",
+    "beats": 3,
+    "gestures": 1,
+    "camera": {
+      "intensity": "subtle",
+      "movement": "tracking"
+    }
+  },
+  "layers": 49,
+  "tracks_after_import": 40,
+  "tracks_final": 58,
+  "inspection": {
+    "max_slip_px": 0.645,
+    "balance": 0.271,
+    "visibility": 1,
+    "loops": false,
+    "findings": [
+      "warn:collide:leftKnee:rightKnee",
+      "info:no-loop"
+    ],
+    "framing_current": [],
+    "rig_coverage": "10/10",
+    "lanes": [
+      "body:33",
+      "face:9",
+      "clothing:2",
+      "object:1",
+      "environment:10",
+      "particles:3",
+      "camera:1",
+      "narration:0"
+    ]
+  },
+  "scene_asset": {
+    "id": "01M8MN3FX7KHZGK8BHF1SSR6W2",
+    "asset": "01M8MN3ZSM9K8043T9M2Z5WCZ0"
+  },
+  "narration": {
+    "raw_seconds": 9,
+    "tempo": 0.93,
+    "engine": "FFmpeg flite (slt), local"
+  },
+  "footsteps": [
+    2.767,
+    5.067,
+    7.367,
+    9.667
+  ],
+  "render": {
+    "id": "01M8MN464F0424GD8A570ZKC3F",
+    "seconds": 10.1,
+    "bytes": 2562638,
+    "sha256": "1adf89ed942b1fc78629c49d5c19d2bc8b4734f6f259c380c4c92bfc013f0e35"
+  },
+  "qc": {
+    "passed": true,
+    "loudness_lufs": -15.9,
+    "true_peak_db": -6.6,
+    "motion_mean": 0.645,
+    "findings": []
+  },
+  "frames": {
+    "sampled": 20,
+    "traveler_x_first": 117.0925925925926,
+    "traveler_x_last": 175.0133779264214,
+    "min_change": 4.58471450617284,
+    "max_change": 10.493786008230453
+  },
+  "scene_status_stale": [],
+  "ai_usage": {
+    "calls": 1,
+    "failed": 0,
+    "duration_ms": 7083,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "calls_without_tokens": 1,
+    "by_stage": [
+      {
+        "stage": "direction",
+        "provider": "claude",
+        "model": null,
+        "calls": 1,
+        "failed": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "calls_without_tokens": 1
+      }
+    ]
+  },
+  "resources": {
+    "wall_seconds": 43.7,
+    "cpu_seconds": 64.8,
+    "cpu_cores_used_avg": 1.48,
+    "peak_total_rss_mb": 860,
+    "peak_single_process_mb": 554,
+    "peak_single_process": "ffmpeg",
+    "machine": {
+      "cores": 4,
+      "node": "v22.23.5"
+    }
+  },
+  "finished": "2026-11-29T21:59:56.673Z",
+  "passed": true
+}

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { sha256File } from '../media.ts';
 
 type Result={path:string;cached:boolean;hash:string};
-type Flight={controller:AbortController;consumers:number;promise:Promise<Result>};
+type Flight={controller:AbortController;consumers:number;ownerSignal?:AbortSignal;promise:Promise<Result>};
 const flights=new Map<string,Flight>();
 function observe<T>(promise:Promise<T>,signal?:AbortSignal,onLeave=()=>{}):Promise<T>{return new Promise((resolve,reject)=>{let done=false;const finish=(fn:()=>void)=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);onLeave();fn();};const abort=()=>finish(()=>reject(signal?.reason));if(signal?.aborted){abort();return;}signal?.addEventListener('abort',abort,{once:true});promise.then(value=>finish(()=>resolve(value)),error=>finish(()=>reject(error)));});}
 
@@ -37,13 +37,23 @@ export class RenderCache {
     signal?.throwIfAborted();path=resolve(path);
     let flight=flights.get(path);
     if(flight?.controller.signal.aborted){await observe(flight.promise.catch(()=>undefined),signal);return this.ensure(path,build,signal);}
+    const follower = !!flight;
     if(!flight){
-      const next:Flight={controller:new AbortController(),consumers:0,promise:null as never};
+      const next:Flight={controller:new AbortController(),consumers:0,ownerSignal:signal,promise:null as never};
       next.promise=Promise.resolve().then(()=>this.publish(path,build,next.controller.signal)).finally(()=>{if(flights.get(path)===next)flights.delete(path);});
       flights.set(path,next);flight=next;
     }
     const joined=flight;joined.consumers++;
-    return observe(joined.promise,signal,()=>{joined.consumers--;if(joined.consumers===0)joined.controller.abort(new Error('All render-cache consumers cancelled'));});
+    try {
+      const result = await observe(joined.promise,signal,()=>{joined.consumers--;if(joined.consumers===0)joined.controller.abort(new Error('All render-cache consumers cancelled'));});
+      return follower && !joined.ownerSignal?.aborted ? { ...result, cached: true } : result;
+    } catch (error) {
+      // Older callers can close over their own signal instead of using the shared one. If the
+      // owner's cancellation stopped that build, wait for its cleanup then let a live caller rebuild.
+      const cancelled = error === joined.ownerSignal?.reason || (error as Error)?.name === 'AbortError' || (error as {code?:string})?.code === 'CANCELLED';
+      if (follower && !signal?.aborted && joined.ownerSignal?.aborted && cancelled) return this.ensure(path,build,signal);
+      throw error;
+    }
   }
 
   private async publish(path:string,build:(temporary:string,sharedSignal?:AbortSignal)=>Promise<void>,signal:AbortSignal):Promise<Result>{

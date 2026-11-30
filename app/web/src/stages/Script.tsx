@@ -27,7 +27,7 @@ export function ScriptStage() {
   if (!c) return <Loading />;
   const edit = (patch: any) => { setC({ ...c, ...patch }); setDirty(true); };
   const save = async () => {
-    const r = await saveArtifact(art.id, c);
+    const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' });
     push('ok', r.changed ? 'Script saved' : 'No changes to save');
     if (r.invalidated?.length) push('warn', `${r.invalidated.length} dependent step(s) now need revision`);
     setDirty(false);
@@ -37,7 +37,7 @@ export function ScriptStage() {
   return (
     <>
       <ArtifactBar artifact={art} onChanged={() => { reload(); loaded.reload(); }}>{dirty && <Pill tone="warn">unsaved</Pill>}</ArtifactBar>
-      <ScriptWriterCard artifactId={art.id} initialSeconds={c.target_seconds ?? 45} initialScenes={empty ? undefined : c.sections.length} hasText={!empty} onWritten={() => { reload(); loaded.reload(); }} />
+      <ScriptWriterCard artifactId={art.id} hasText={!empty} onWritten={() => { reload(); loaded.reload(); }} />
       <Card title="Base script">
         <div className="form">
           <Field label="Title"><input value={c.title} onChange={(e) => edit({ title: e.target.value })} /></Field>

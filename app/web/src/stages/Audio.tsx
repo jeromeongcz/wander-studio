@@ -123,7 +123,7 @@ function LangAudio({ lang }: { lang: string }) {
   };
   const saveMix = async (m: any) => {
     setMix(m);
-    const call = (reopen: boolean) => api.put(`/artifacts/${art.id}/mix`, { mix: m, reopen });
+    const call = (reopen: boolean) => api.put(`/artifacts/${art.id}/mix`, { mix: m, reopen, base_version_id: doc.data?.current_version_id ?? '' });
     try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('Narration is approved. Change the mix anyway?')) await call(true); else throw e; }
     done();
   };
@@ -227,6 +227,36 @@ function LangAudio({ lang }: { lang: string }) {
                 </div>
               );
             })}
+            <h4 style={{ margin: '8px 0 0' }}>Ambience</h4>
+            <p className="muted small" style={{ margin: 0 }}>A quiet looped bed (room tone, rain, crowd) under the whole video. It is not lowered under the voice. Use a music file you have imported above.</p>
+            {(mix?.ambience ?? []).map((a: any, i: number) => {
+              const clip = musicClips.find((c) => c.id === a.clip_id);
+              const set = (patch: any) => setMix({ ...mix, ambience: mix.ambience.map((x: any, k: number) => (k === i ? { ...x, ...patch } : x)) });
+              return (
+                <div key={a.clip_id} className="scene stack">
+                  <div className="row gap"><strong>{clip?.name ?? 'Ambience'}</strong>{clip && <Pill tone={clip.license.type === 'unknown' ? 'bad' : 'neutral'}>{clip.license.type}</Pill>}<span className="grow" /><Btn small kind="ghost" onClick={() => saveMix({ ...mix, ambience: mix.ambience.filter((_: any, k: number) => k !== i) })}>Remove</Btn></div>
+                  <div className="form">
+                    <Field label={`Volume ${a.gain_db ?? -24} dB`}><input type="range" min={-40} max={0} value={a.gain_db ?? -24} onChange={(e) => set({ gain_db: Number(e.target.value) })} onMouseUp={() => saveMix(mix)} onKeyUp={() => saveMix(mix)} /></Field>
+                    <Field label="Fade in (s)"><input type="number" min={0} max={10} step={0.5} value={a.fade_in ?? 0} onChange={(e) => set({ fade_in: Number(e.target.value) })} onBlur={() => saveMix(mix)} /></Field>
+                    <Field label="Fade out (s)"><input type="number" min={0} max={10} step={0.5} value={a.fade_out ?? 0} onChange={(e) => set({ fade_out: Number(e.target.value) })} onBlur={() => saveMix(mix)} /></Field>
+                  </div>
+                </div>
+              );
+            })}
+            {musicClips.some((c) => !(mix?.ambience ?? []).some((a: any) => a.clip_id === c.id)) && (
+              <select aria-label="Add an ambient bed" value="" onChange={(e) => e.target.value && saveMix({ ...mix, ambience: [...(mix?.ambience ?? []), { clip_id: e.target.value, gain_db: -24 }] })}>
+                <option value="">Add an ambient bed from your music files…</option>
+                {musicClips.filter((c) => !(mix?.ambience ?? []).some((a: any) => a.clip_id === c.id)).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            )}
+            <div className="row gap wrap">
+              <label className="row gap"><input type="checkbox" checked={!!mix?.loudness?.enabled} onChange={(e) => saveMix({ ...mix, loudness: { enabled: e.target.checked, target_lufs: mix?.loudness?.target_lufs ?? -16 } })} />Normalize the overall loudness</label>
+              <select aria-label="Target loudness" disabled={!mix?.loudness?.enabled} value={mix?.loudness?.target_lufs ?? -16} onChange={(e) => saveMix({ ...mix, loudness: { enabled: true, target_lufs: Number(e.target.value) } })}>
+                {[[-14, 'Loud (-14 LUFS)'], [-16, 'Standard (-16 LUFS)'], [-18, 'Gentle (-18 LUFS)'], [-23, 'Broadcast (-23 LUFS)']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <label className="row gap" title="Measures the finished mix first, then applies one exact gain. One extra pass when rendering."><input type="checkbox" disabled={!mix?.loudness?.enabled} checked={!!mix?.loudness?.two_pass} onChange={(e) => saveMix({ ...mix, loudness: { ...mix.loudness, two_pass: e.target.checked } })} />Exact (two-pass)</label>
+              <span className="muted small">Brings quiet or loud narration to one consistent level. Off by default; the quality check measures the result.</span>
+            </div>
             {(mix?.music?.length ?? 0) > 0 && (
               <label className="row gap"><input type="checkbox" checked={mix.ducking?.enabled !== false} onChange={(e) => saveMix({ ...mix, ducking: { ...(mix.ducking ?? {}), enabled: e.target.checked } })} />Lower the music automatically while someone is speaking (ducking)</label>
             )}

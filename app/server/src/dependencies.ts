@@ -1,3 +1,4 @@
+import { sceneFingerprints } from './studios/animation-direction.ts';
 import { resourceGraph } from './dependency-resources.ts';
 import { createHash } from 'node:crypto';
 import { canonical, EngineError, type Artifact, type Engine } from './engine.ts';
@@ -12,6 +13,10 @@ export function dependencyContent(source: Artifact, target: Artifact, content: a
       visual_description: scene.visual_description, visual_style: scene.visual_style,
       look: scene.look, asset_type: scene.asset_type,
     } : null };
+  }
+  if (source.kind === 'animation_direction' && target.kind === 'scene_asset' && target.scene_id) {
+    const scene = content?.scenes?.find((s: {scene_id:string}) => s.scene_id === target.scene_id);
+    return { ...sceneFingerprints(content ?? null, target.scene_id), mode: scene?.mode ?? content?.mode ?? null };
   }
   return content;
 }
@@ -76,7 +81,12 @@ export class Dependencies {
     for (const target of direct) {
       if (fingerprint(dependencyContent(source,target,before)) === fingerprint(dependencyContent(source,target,after))) continue;
       affected.set(target.id,target);
-      for (const child of this.engine.downstream(target.id)) affected.set(child.id,child);
+      for (const child of this.engine.downstream(target.id)) {
+        // V3 also routes storyboard through Animation Direction. That path must not
+        // invalidate every still: the direct scene-specific storyboard edge decides that.
+        if (source.kind === 'storyboard' && target.kind === 'animation_direction' && child.kind === 'scene_asset') continue;
+        affected.set(child.id,child);
+      }
     }
     return [...affected.values()];
   }
@@ -90,7 +100,10 @@ export class Dependencies {
         tracked:!!saved, protected:a.state === 'approved' || this.engine.versions(a.id).some(v=>v.id===a.current_version_id&&(v.created_by==='user'||!!v.approved_at))};
     });
     // A descendant is stale even when its immediate parent's bytes have not yet been regenerated.
-    for (const node of nodes) if (nodes.some(up => up.stale && this.engine.downstream(up.id).some(d => d.id === node.id))) node.stale = true;
+    const staleIds = new Set(nodes.filter(n=>n.stale).map(n=>n.id));
+    for (const node of nodes) if (nodes.some(up =>
+      staleIds.has(up.id) && !(node.kind === 'scene_asset' && ['storyboard','animation_direction'].includes(up.kind))
+      && this.engine.downstream(up.id).some(d => d.id === node.id))) node.stale = true;
     const resources = resourceGraph(this.engine,projectId);
     const snapshot = fingerprint({resources, nodes:nodes.map(a=>({id:a.id,version:a.current_version_id,state:a.state,inputs:a.inputs,stale:a.stale}))});
     return {schemaVersion:1,snapshot,nodes,resources,edges:[...nodes,...resources].flatMap(a=>Object.entries(a.inputs).map(([source,hash])=>({source,target:a.id,fingerprint:hash})))};
@@ -115,7 +128,13 @@ export class Dependencies {
         if (ordered.includes(id)) return;
         for (const up of this.engine.upstreamDirect(id)) {
           if (selected.has(up.id)) visit(up.id);
-          else if (graph.nodes.find(a=>a.id===up.id)?.stale) throw new EngineError('UNMET_DEPENDENCY','Revalidate stale upstream assets first');
+          else if (graph.nodes.find(a=>a.id===up.id)?.stale) {
+            const target=this.engine.get(id);
+            const expected=target.current_version_id && this.receipt(target.current_version_id);
+            const retainedDirection=target.kind==='scene_asset' && up.kind==='animation_direction'
+              && expected && expected[up.id]===this.inputs(id)[up.id];
+            if(!retainedDirection)throw new EngineError('UNMET_DEPENDENCY','Revalidate stale upstream assets first');
+          }
         }
         ordered.push(id);
       };

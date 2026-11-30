@@ -65,7 +65,7 @@ export class PublishService {
         const clip = this.s.audio.get(ch.clip_id);
         use(`n:${clip.id}`, () => ({ kind: 'narration', id: clip.id, name: clip.name, provider: `${clip.provider}${clip.voice ? ` / ${clip.voice}` : ''}`, license: clip.license, used_in: [], notes: clip.params.online ? 'Synthesized by an online service' : undefined }), where);
       }
-      for (const m of [...(c?.mix?.music ?? []), ...(c?.mix?.sfx ?? [])]) {
+      for (const m of [...(c?.mix?.music ?? []), ...(c?.mix?.ambience ?? []), ...(c?.mix?.sfx ?? [])]) {
         const clip = this.s.audio.get(m.clip_id);
         use(`${clip.kind[0]}:${clip.id}`, () => ({ kind: clip.kind as 'music' | 'sfx', id: clip.id, name: clip.name, provider: clip.provider, license: clip.license, used_in: [] }), where);
       }

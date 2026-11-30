@@ -1,3 +1,11 @@
+import { createHash } from 'node:crypto';
+import { compileCharacters } from './multi-character.ts';
+import type { CharacterReport } from './multi-character.ts';
+import { compileCharacter } from './character-presets.ts';
+import { simulatePhysics } from './physics.ts';
+import { compileInteractions } from './interactions.ts';
+import type { InteractionReport } from './interactions.ts';
+import type { PhysicsReport } from './physics.ts';
 import { bad, drawingTarget, readMotion, readRig } from './model.ts';
 import type { Drawing, DrawingElement, Motion, MotionTrack, Rig } from './model.ts';
 
@@ -128,11 +136,12 @@ export function editMotionKey(drawing: Drawing, input: Motion, rig: Rig | undefi
 }
 
 export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, preset: unknown, selection: unknown): Motion {
-  if (preset !== 'float' && preset !== 'sway' && preset !== 'parallax') return bad('Choose a local motion preset.');
+  if (preset !== 'float' && preset !== 'sway' && preset !== 'parallax' && preset !== 'breathing' && preset !== 'blink') return bad('Choose a local motion preset.');
+  const character = preset === 'breathing' || preset === 'blink';
   const base = input ?? { duration, tracks: [] };
   const protectedTargets = protectedMotionTargets(drawing, base);
   const targets = targetIds(drawing, selection);
-  const property = preset === 'sway' ? 'rotate' : 'translate';
+  const property = preset === 'sway' ? 'rotate' : character ? 'scale' : 'translate';
   if (preset === 'parallax' && targets.length < 2) return bad('Select at least two layers in order from back to front.');
   if (preset === 'parallax' && targets.some(id => drawing.ids.get(id)?.parent !== drawing.root || drawing.ids.get(id)?.tag !== 'g')) {
     return bad('Parallax layers must be top-level SVG groups.');
@@ -140,6 +149,16 @@ export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig
   const tracks = targets.map((target, i): MotionTrack => {
     if (protectedTargets.has(target) || base.tracks.some(t => t.target === target && t.property === property)) {
       return bad(`${target} already has a ${property} track or solved rig motion. Pick a separate secondary layer.`);
+    }
+    if (character) {
+      // deterministic character motion (V3-CHAR-02): the rig joint supplies where the part turns; blink timing is seeded by the target
+      const joint = rig?.joints.find(j => j.target === target);
+      if (!joint) return bad(`${preset === 'blink' ? 'Blinking' : 'Breathing'} needs a rig joint on ${target} to supply its pivot.`);
+      const seed = parseInt(createHash('sha256').update(target).digest('hex').slice(0, 6), 16);
+      const spec = preset === 'breathing'
+        ? { breathing: { target, pivot: joint.pivot, period: Math.min(3.6, base.duration) } }
+        : { blink: { target, pivot: joint.pivot, interval: Math.min(3.5, Math.max(1, base.duration / 2)), seed } };
+      return compileCharacter(spec, base.duration)[0] as MotionTrack;
     }
     if (preset === 'sway' && !rig?.joints.some(j => j.target === target)) return bad('Sway needs a rig joint to supply its pivot.');
     const value = preset === 'float' ? [0, -drawing.size[1] * 0.018] as [number,number]
@@ -151,4 +170,158 @@ export function addMotionPreset(drawing: Drawing, input: Motion | undefined, rig
     return { target, property, keys };
   });
   return checked(drawing, { ...base, tracks: [...base.tracks, ...tracks] }, rig);
+}
+
+/**
+ * Stretch or shrink a clip to a new length (for example when real narration turns out longer than the estimate). Every
+ * key keeps its value and easing; only its time moves, in proportion. The artwork and rig are untouched, so nothing has
+ * to be drawn again. Large changes are refused because they change the performance rather than its timing.
+ */
+export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefined, duration: unknown): Motion {
+  if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0.1 || duration > 60) return bad('Choose a length between 0.1 and 60 seconds.');
+  const factor = duration / input.duration;
+  if (Math.abs(factor - 1) < 1e-6) return bad('The motion already has this length.');
+  if (factor < 0.25 || factor > 4) return bad('Retiming more than four times faster or slower changes the performance. Regenerate the motion for that length instead.');
+  const r = (x: number) => Number(x.toFixed(6));
+  const tracks = input.tracks.map(t => ({ ...t, keys: t.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) }));
+  const animation = readMotion({ duration, tracks }, drawing);
+  readRig(rig, drawing, animation);
+  return animation;
+}
+
+/** Add simulated physics (springs, drops, attachments) to a saved clip. The clip's own tracks are kept as they are; the result is validated like any motion. */
+export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: PhysicsReport } {
+  if (!input) return bad('Save an animation before adding physics to it.');
+  const { tracks, report } = simulatePhysics(drawing, input, spec);
+  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, report };
+}
+
+/**
+ * Add procedural character and environment motion (breathing, blinking, sway, water, clouds, fog, fire, falling patterns...)
+ * to a saved clip. The specs compile to ordinary tracks next to the clip's own; the whole is validated like any motion.
+ */
+export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, specs: { character?: unknown; environment?: unknown; camera?: unknown }): Motion {
+  if (specs.character === undefined && specs.environment === undefined && specs.camera === undefined) return bad('Choose what to add.');
+  const base = input ?? { duration, tracks: [] };
+  const animation = readMotion({ duration: base.duration, tracks: base.tracks, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}), ...(specs.camera !== undefined ? { camera: specs.camera } : {}) }, drawing);
+  if (animation.tracks.length === base.tracks.length) return bad('That added no motion.');
+  readRig(rig, drawing, animation);
+  return animation;
+}
+
+/** Add contact effects (footprints, dust, splash, shadow, vegetation response) worked out from the clip's own pose. The clip's tracks are kept. */
+export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: CharacterReport } {
+  if (!input) return bad('Save an animation before adding character interactions to it.');
+  const { tracks, report, replaces } = compileCharacters(drawing, input, spec);
+  const kept = input.tracks.filter((t) => !replaces.includes(`${t.target}|${t.property}`));
+  const animation = readMotion({ duration: input.duration, tracks: [...kept, ...tracks] }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, report };
+}
+
+export function addInteractions(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: InteractionReport } {
+  if (!input) return bad('Save an animation before adding contact effects to it.');
+  const { tracks, report } = compileInteractions(drawing, input, rig, spec);
+  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, report };
+}
+
+/**
+ * Deterministic corrections for what the motion inspection finds. `smooth` softens hard linear or stepped keys of the named
+ * parts into eased ones (values and times stay); `clamp` pulls turning keys back inside their rig joint limits. Baked
+ * walk and IK tracks are left alone because their feet are solved against their exact keys. Reports what changed.
+ */
+export function correctMotion(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, operation: 'smooth' | 'clamp', targets: unknown): { animation: Motion; changed: number } {
+  if (!input) return bad('Save an animation before correcting it.');
+  if (!Array.isArray(targets) || !targets.length || targets.length > 40 || targets.some(t => typeof t !== 'string')) return bad('Choose the parts to correct.');
+  const chosen = new Set(targets as string[]);
+  let changed = 0;
+  const tracks = input.tracks.map(track => {
+    if (!chosen.has(track.target) || track.id?.startsWith('walk-v1-') || track.id?.startsWith('ik-')) return track;
+    if (operation === 'smooth') {
+      if (!['translate', 'rotate', 'scale'].includes(track.property)) return track;
+      const keys = track.keys.map((k, i) => { if (i > 0 && (k.ease === undefined || k.ease === 'linear' || k.ease === 'step')) { changed++; return { ...k, ease: 'smooth' }; } return k; });
+      return { ...track, keys };
+    }
+    const joint = rig?.joints.find(j => j.target === track.target);
+    if (track.property !== 'rotate' || !joint || (joint.min === undefined && joint.max === undefined)) return track;
+    const keys = track.keys.map(k => { const v = k.value as number; const c = Math.min(joint.max ?? 720, Math.max(joint.min ?? -720, v)); if (c !== v) { changed++; return { ...k, value: c }; } return k; });
+    return { ...track, keys };
+  });
+  if (!changed) return bad(operation === 'smooth' ? 'Nothing to soften: those parts have no hard keys, or are solved walk motion.' : 'Nothing to clamp: those keys are already within their limits.');
+  const animation = readMotion({ duration: input.duration, tracks }, drawing);
+  readRig(rig, drawing, animation);
+  return { animation, changed };
+}
+
+
+/** Local numeric corrections keep the scene clock and rest pose. Solved contact tracks stay protected. */
+export function adjustMotion(drawing:Drawing,input:Motion,rig:Rig|undefined,request:Record<string,unknown>){
+  const selected=request.scope==='scene'?new Set(input.tracks.map(t=>t.target)):new Set(targetIds(drawing,request.targets));
+  if(request.scope!==undefined&&!['scene','selected'].includes(String(request.scope)))return bad('Choose scene-wide or selected-layer correction.');
+  const factor=(key:string,min:number,max:number,otherwise=1)=>{const v=request[key]===undefined?otherwise:request[key];if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)return bad(`${key} must be between ${min} and ${max}.`);return v;};
+  const intensity=factor('intensity',0,6),displacement=factor('displacement',0,6),rotation=factor('rotation',0,6),speed=factor('speed',0.25,4);
+  const segment=request.motionDuration===undefined?undefined:factor('motionDuration',0.1,input.duration);
+  if(segment!==undefined&&speed!==1)return bad('Choose speed or motion segment duration, not both.');
+  if(request.duration!==undefined&&request.duration!==input.duration)return bad('The scene clock is locked to storyboard/audio. Change scene duration there before adjusting synchronized motion.');
+  const ease=request.easing;
+  if(ease!==undefined&&!['linear','smooth','easeIn','easeOut','step'].includes(String(ease)))return bad('Choose a supported easing.');
+  const protectedTargets=protectedMotionTargets(drawing,input),changed:string[]=[],skipped:{target:string;reason:string}[]=[];
+  const tracks=input.tracks.map(track=>{
+    if(!selected.has(track.target))return track;
+    if(!numeric.has(track.property)||protectedTargets.has(track.target)){
+      skipped.push({target:track.target,reason:protectedTargets.has(track.target)?'Solved walk/IK contacts must be edited in their solver.':'Path, paint and visibility timing stays unchanged.'});return track;
+    }
+    const requested=(transforms.has(track.property)?intensity:1)*(track.property==='translate'?displacement:track.property==='rotate'?rotation:1);
+    const rest=axes(track.keys[0].value),deltas=track.keys.map(k=>axes(k.value).map((v,i)=>v-rest[i]));
+    const [min,max]=bounds(track,rig);let applied=requested;
+    for(const delta of deltas)delta.forEach((v,i)=>{if(!v)return;applied=Math.min(applied,(v>0?max-rest[i]:rest[i]-min)/Math.abs(v));});
+    if(applied<0)return bad('The starting pose exceeds its numeric or rig limits.');
+    const start=track.keys[0].time,last=track.keys.at(-1)!.time;
+    const scale=segment===undefined?1/speed:segment/(last-start);
+    if(start+(last-start)*scale>input.duration+1e-8)return bad(`${track.target}: slower timing extends past the scene. Shorten the motion segment or keep speed at 1; scene/audio duration is preserved.`);
+    const keys=track.keys.map(k=>{const values=axes(k.value).map((v,i)=>rest[i]+(v-rest[i])*applied);return {...k,time:start+(k.time-start)*scale,value:Array.isArray(k.value)?values as [number,number]:values[0],...(ease?{ease:String(ease)}:{})};});
+    if(keys.at(-1)!.time<input.duration&&last===input.duration){
+      if(keys.length>=80)return bad('There is no room for the final hold key. Reduce keys before changing speed.');
+      keys.push({...keys.at(-1)!,time:input.duration});
+    }
+    if(JSON.stringify(keys)!==JSON.stringify(track.keys))changed.push(`${track.target}:${track.property}`);
+    return {...track,keys};
+  });
+  if(!changed.length)return bad('No eligible track changed. Select an unprotected numeric track or change a correction control.');
+  return {animation:checked(drawing,{...input,tracks},rig),report:{changed,skipped,sceneDuration:input.duration}};
+}
+
+export type DepthPlane='background'|'middle'|'foreground';
+export function parallaxOrder(drawing:Drawing,selection:unknown,depths:unknown):string[]{
+  const targets=targetIds(drawing,selection);
+  if(!depths||typeof depths!=='object'||Array.isArray(depths))return bad('Assign background, middle or foreground to each parallax layer.');
+  const ranks={background:0,middle:1,foreground:2};
+  const assigned=depths as Record<string,DepthPlane>;
+  if(Object.keys(assigned).some(id=>!targets.includes(id))||targets.some(id=>!['background','middle','foreground'].includes(assigned[id])))return bad('Each selected parallax layer needs an explicit depth plane.');
+  const ordered=targets.slice().sort((a,b)=>drawing.root.children.indexOf(drawing.ids.get(a)!)-drawing.root.children.indexOf(drawing.ids.get(b)!));
+  if(ordered.some(id=>drawing.ids.get(id)?.parent!==drawing.root||drawing.ids.get(id)?.tag!=='g'))return bad('Parallax requires top-level SVG groups.');
+  for(let i=1;i<ordered.length;i++)if(ranks[assigned[ordered[i]]]<ranks[assigned[ordered[i-1]]])return bad('Depth assignments conflict with SVG paint order. Set planes back to front; the artwork will not be reordered automatically.');
+  if(new Set(targets.map(id=>assigned[id])).size<2)return bad('Use at least two distinct depth planes for parallax.');
+  return ordered;
+}
+
+export function correctionCandidate(drawing:Drawing,input:Motion,rig:Rig|undefined,request:Record<string,unknown>){
+  if(request.operation==='adjust')return adjustMotion(drawing,input,rig,request);
+  if(request.operation==='amplify')return amplifyMotion(drawing,input,rig,request.targets,request.multiplier);
+  if(request.operation==='preset'){
+    const selection=request.preset==='parallax'?parallaxOrder(drawing,request.targets,request.depths):request.targets;
+    let animation=addMotionPreset(drawing,input,rig,input.duration,request.preset,selection);
+    if(request.preset==='parallax'){
+      const depths=request.depths as Record<string,DepthPlane>,ranks={background:1,middle:2,foreground:3};
+      const ids=new Set(selection as string[]);
+      animation=checked(drawing,{...animation,tracks:animation.tracks.map(t=>ids.has(t.target)&&!input.tracks.some(old=>old.target===t.target&&old.property===t.property)?{...t,keys:t.keys.map(k=>({...k,value:Array.isArray(k.value)?[(k.value[0]===0?0:drawing.size[0]*0.045*ranks[depths[t.target]]/3),k.value[1]] as [number,number]:k.value}))}:t)},rig);
+    }
+    if(request.intensity!==undefined&&request.intensity!==1){const added=animation.tracks.filter(t=>!input.tracks.some(old=>old.target===t.target&&old.property===t.property));const corrected=adjustMotion(drawing,{duration:input.duration,tracks:added},rig,{scope:'selected',targets:selection,intensity:request.intensity});animation=checked(drawing,{...input,tracks:[...input.tracks,...corrected.animation.tracks]},rig);}
+    return {animation,report:{changed:(selection as string[]).map(id=>`${id}:${request.preset}`),skipped:[]}};
+  }
+  return bad('Choose adjust, amplify or a local secondary-motion preset.');
 }

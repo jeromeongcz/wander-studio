@@ -1,6 +1,5 @@
 import {cacheIsLeased,withCacheCleanup} from './render/cache-leases.ts';
 import {EngineError,type Engine} from './engine.ts';
-import { existsSync } from 'node:fs';
 import { readdir, rm, lstat } from 'node:fs/promises';
 import { isInside } from './platform.ts';
 import { join, resolve } from 'node:path';
@@ -19,6 +18,13 @@ const PRUNABLE = ['scene_clips', 'mix', 'effects', 'ass', 'preview', 'uploads'];
 export class CacheService {
   config: AppConfig;
   engine?:Engine;
+  isBusy: () => boolean = () => false;
+  limit: () => number | null = () => this.limits().cacheMaxBytes ?? null;
+  async enforceLimit(ignoreBusy = false) {
+    const max = this.limit();
+    if (max === null) return { skipped: 'no limit set', removed_files: 0, freed_bytes: 0 };
+    return this.prune({ maxBytes: max, ignoreBusy, preserveFresh: true });
+  }
   limits:()=>{cacheMaxBytes?:number|null;cacheTtlDays?:number|null}=()=>({});
   constructor(config: AppConfig,engine?:Engine) {
     this.engine=engine;
@@ -53,7 +59,9 @@ export class CacheService {
     return { total_bytes: total, dirs };
   }
 
-  async prune(opts: { olderThanDays?: number; maxBytes?: number } = {}) {
+  async prune(opts: { olderThanDays?: number; maxBytes?: number; ignoreBusy?: boolean; preserveFresh?: boolean } = {}) {
+    if (!opts.ignoreBusy && this.isBusy()) return { skipped: 'a render is running; nothing was removed', removed_files: 0, freed_bytes: 0, remaining_bytes: (await this.stats()).total_bytes, protected_files: 0, limits: opts };
+    const preserveFresh=opts.preserveFresh??opts.maxBytes!==0;
     const policy=this.limits();opts={olderThanDays:opts.olderThanDays??policy.cacheTtlDays??undefined,maxBytes:opts.maxBytes??policy.cacheMaxBytes??undefined};
     if(opts.olderThanDays!==undefined&&(!Number.isFinite(opts.olderThanDays)||opts.olderThanDays<0)||opts.maxBytes!==undefined&&(!Number.isSafeInteger(opts.maxBytes)||opts.maxBytes<0))throw new EngineError('VALIDATION','Cache age/size limits must be non-negative finite values');
     return withCacheCleanup(async()=>{
@@ -61,7 +69,7 @@ export class CacheService {
     if(this.engine){const rows=this.engine.db.prepare("SELECT c.output_json FROM job_checkpoints c JOIN jobs j ON j.id=c.job_id WHERE c.state='complete' AND j.state!='succeeded' AND j.superseded_by IS NULL").all() as {output_json:string}[];
       for(const row of rows){try{const output=JSON.parse(row.output_json);if(Array.isArray(output.cacheFiles))for(const file of output.cacheFiles)if(typeof file==='string')protectedPaths.add(resolve(file));}catch{}}
     }
-    const protectedFile=(f:F)=>cacheIsLeased(f.path)||protectedPaths.has(resolve(f.path))||f.path.endsWith('.verified.json')&&protectedPaths.has(resolve(f.path.slice(0,-14)));
+    const protectedFile=(f:F)=>(f.tmp&&Date.now()-f.mtime<=3_600_000)||(!!preserveFresh&&Date.now()-f.mtime<15*60_000)||cacheIsLeased(f.path)||protectedPaths.has(resolve(f.path))||f.path.endsWith('.verified.json')&&protectedPaths.has(resolve(f.path.slice(0,-14)));
     const cutoff = opts.olderThanDays !== undefined ? Date.now() - opts.olderThanDays * 86_400_000 : null;
     const all: F[] = [];
     for (const d of PRUNABLE) all.push(...(await this.files(d)));

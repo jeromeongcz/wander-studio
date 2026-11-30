@@ -43,6 +43,7 @@ function LangEditor({ lang }: { lang: string }) {
   const base = find('script_base')!;
   const { push } = useToast();
   const loaded = useAsync(() => api.get<any>(`/artifacts/${art.id}`), [art.id, art.current_version_id]);
+  const baseDoc = useAsync(() => api.get<any>(`/artifacts/${base.id}`), [base.id, base.current_version_id]);
   const lexicon = useAsync(() => api.get<any[]>(`/projects/${project.id}/lexicon/${lang}`), [lang]);
   const [c, setC] = useState<any>(null);
   const [dirty, setDirty] = useState(false);
@@ -61,6 +62,21 @@ function LangEditor({ lang }: { lang: string }) {
   }, [art.id, art.current_version_id, base.current_version_id]);
   const done = () => { reload(); loaded.reload(); };
   if (loaded.loading && !loaded.data) return <Loading />;
+  // The base script was rewritten after this version was adapted: sections no longer line up, so it cannot be sent for review.
+  const baseSections: { id: string; text: string }[] = baseDoc.data?.content?.sections ?? [];
+  const baseIds = new Set(baseSections.map((x) => x.id));
+  const hereIds = new Set<string>((c?.sections ?? []).map((x: any) => x.id));
+  const gone = c ? (c.sections ?? []).filter((x: any) => !baseIds.has(x.id)).length : 0;
+  const missing = c ? baseSections.filter((x) => x.text?.trim() && !hereIds.has(x.id)).length : 0;
+  const reconcile = async () => {
+    if (dirty) { push('warn', 'Save your changes first, then update this version from the base script.'); return; }
+    if (!confirm(`Update this version from the approved base script?\n\nSections you adapted that still exist in the base are kept exactly as written. ${gone} section(s) the base no longer has will be removed; ${missing} base section(s) you do not have yet are copied in from the base for you to adapt. The earlier version stays in the history.`)) return;
+    try {
+      const r = await api.post<{ kept: number; dropped: number; added: number }>(`/artifacts/${art.id}/reconcile-language`);
+      push('ok', `Updated: ${r.kept} kept, ${r.dropped} removed, ${r.added} copied from the base.`);
+      done();
+    } catch (e) { push('error', e instanceof Error ? e.message : 'Could not update this version'); }
+  };
 
   if (!c) {
     return (
@@ -82,13 +98,22 @@ function LangEditor({ lang }: { lang: string }) {
 
   const edit = (patch: any) => { setC({ ...c, ...patch }); setDirty(true); };
   const save = async () => {
-    const r = await saveArtifact(art.id, c);
+    const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' });
     push('ok', r.changed ? 'Saved' : 'No changes to save');
     done();
   };
   return (
     <>
       <ArtifactBar artifact={art} onChanged={done}>{dirty && <Pill tone="warn">unsaved</Pill>}</ArtifactBar>
+      {base.state === 'approved' && c && (gone > 0 || missing > 0) && (
+        <div className="notice warn" role="alert">
+          <strong>The base script changed after this version was adapted.</strong>{' '}
+          {gone > 0 && `${gone} section${gone === 1 ? '' : 's'} here no longer exist${gone === 1 ? 's' : ''} in the base. `}
+          {missing > 0 && `${missing} base section${missing === 1 ? ' is' : 's are'} missing here. `}
+          It cannot be sent for review until they match.{' '}
+          <Btn small kind="primary" onClick={reconcile}>Update from the base script</Btn>
+        </div>
+      )}
       {cmp?.stale && <div className="notice warn">The base script changed after this was adapted. Use Compare to check what moved.</div>}
       {mix?.warnings?.map((w: string) => <div key={w} className="notice warn">{w}</div>)}
       <div className="row gap wrap">

@@ -1,6 +1,6 @@
 # Wander AI Director — Technical Blueprint (Phase 0)
 
-Status: draft for user review. No application code exists yet.
+Status: original design, kept for intent and known gaps. Stale in places (the database is `node:sqlite`, not better-sqlite3/Drizzle; the stack table below is the Phase 0 choice). For how the code is laid out now, see `ARCHITECTURE.md`.
 
 ## Host (audited 2026-11-25)
 Apple M1 (arm64), 16 GB RAM, 211 GB free, Node 22.23, npm 10.9, git, Homebrew.
@@ -36,6 +36,12 @@ Phases 1–10 as in the v2.2 plan, with one addition: a throwaway vertical slice
 1. Install FFmpeg and pnpm via Homebrew (awaiting approval).
 2. Confirm web app vs desktop shell (default: web app).
 3. Bundle OFL caption fonts (including Tagalog-safe Latin coverage) in `templates/fonts`.
+
+## Logs and accessibility checks
+- Server events go to `data/logs/wander.jsonl` as one JSON object per line (`t`, `level`, `event`, fields). `WANDER_LOG_LEVEL` (`debug|info|warn|error`, default `info`) filters; the file rotates at 5 MB to `wander.jsonl.1`.
+- What is logged: server start, one line per API request (method, route pattern, status, milliseconds; successes only at `debug`), unexpected errors, unhandled rejections, job state changes (job id, kind, project id, state, error code), every AI call (`ai.call`: stage, provider, model, ids, milliseconds, ok, error code, token counts) and research batch results (`research.finish`). Never request bodies, query strings, headers, job parameters or results.
+- Everything passes `scrubText`: credentials (via `redact.ts`), e-mail addresses (`[email]`) and the home folder (`~`). Long strings are cut at 2000 characters. A failing log write never affects the work.
+- `npm run test:a11y` (needs the built web UI and Chromium) is a mechanical accessibility floor, not an audit.
 
 ## Build status (all roadmap phases implemented, backend only)
 Phases 0-10 are built and tested (`npm test`, includes a real 10-second, 3-format end-to-end run).

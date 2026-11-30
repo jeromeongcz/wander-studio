@@ -10,7 +10,12 @@ import { ASSET_TYPES } from '../types';
 import { AnimatedSvgScenePanel } from './AnimatedSvg';
 
 
-export function StoryboardStage() {
+/**
+ * One scene list, two views. "plan" (Storyboard step) edits scenes and never generates anything. "produce" (Visuals &
+ * Animation step) generates, inspects and approves each scene's artwork and animation from the approved plan.
+ */
+export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' } = {}) {
+  const plan = view === 'plan';
   const { project, find, reload } = useProject();
   const art = find('storyboard')!;
   const base = find('script_base')!;
@@ -36,6 +41,9 @@ export function StoryboardStage() {
   const directions = (movement: string) => moves.find((m) => m.id === movement)?.directions ?? [];
   const cardClass = `scene-card wide${c ? ' scene-designed animated-open' : ''}`;
   const sketches = useAsync(() => api.get<any[]>(`/artifacts/${art.id}/sketches`), [art.id, art.current_version_id, project.artifacts.map((a) => a.current_version_id).join()]);
+  const dirArt = find('animation_direction');
+  const dirDoc = useAsync(() => (dirArt?.current_version_id ? api.get<any>(`/artifacts/${dirArt.id}`) : Promise.resolve(null)), [dirArt?.id, dirArt?.current_version_id]);
+  const sceneStat = useAsync(() => (plan ? Promise.resolve(null) : api.get<{ scenes: any[] }>(`/projects/${project.id}/scene-status`)), [plan, project.id, project.artifacts.map((x) => `${x.state}${x.current_version_id}`).join()]);
   const animatedArtwork = useAsync(() => api.get<any[]>(`/artifacts/${art.id}/animated-svg`), [art.id, art.current_version_id]);
   const jobs = useAsync(() => api.get<any[]>(`/jobs?project_id=${project.id}`), [project.id]);
   const drawing = (jobs.data ?? []).find((j) => j.kind === 'sketch_scenes' && (j.state === 'queued' || j.state === 'running'));
@@ -132,10 +140,8 @@ export function StoryboardStage() {
   };
   const generateAnimatedArtworkBatch = async () => {
     if (dirty) { push('warn', 'Save the storyboard first, then generate animated artwork.'); return; }
-    const targets = (c?.scenes ?? []).map((scene: any, index: number) => ({ scene, index }))
-      .filter(({ index }: { index: number }) => !animatedArtwork.data?.[index])
-      .slice(0, 10);
-    if (!targets.length) { push('warn', 'All scenes already have animated artwork.'); return; }
+    const targets = animatedArtworkTargets.slice(0, 10).map((index: number) => ({ scene: sceneList[index], index }));
+    if (!targets.length) { push('warn', 'All animated scenes already have animated artwork.'); return; }
     if ((jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))) {
       push('warn', 'Wait for the current animated artwork job to finish first.'); return;
     }
@@ -174,11 +180,6 @@ export function StoryboardStage() {
       setAnimatedArtworkBatch(null);
     }
   };
-  const possibleMotionIndices = (c?.scenes ?? []).flatMap((scene: any, index: number) => {
-    const entry = animatedArtwork.data?.[index];
-    const sceneBusy = (jobs.data ?? []).some((job) => job.kind === 'animated_svg_generate' && job.params?.sceneId === scene.scene_id && (job.state === 'queued' || job.state === 'running'));
-    return entry?.artworkApproved && !entry.animation && !sceneBusy ? [index] : [];
-  });
   const generateAllMotion = async () => {
     if (dirty) { push('warn', 'Save the storyboard first, then generate motion.'); return; }
     const targets = possibleMotionIndices;
@@ -229,6 +230,19 @@ export function StoryboardStage() {
   const preview: any[] = baseDoc.data?.content?.sections ?? [];
   const have = (sketches.data ?? []).filter((r) => r.asset_id).length;
   const total = c ? c.scenes.length : preview.length;
+  // The script was rewritten after this storyboard was drafted: some scenes point at sections that no longer exist, or sections have no scene.
+  const sectionIds = new Set(preview.map((x: any) => x.id));
+  const orphaned = c ? c.scenes.filter((x: any) => !sectionIds.has(x.script_segment_id)).length : 0;
+  const uncovered = c ? preview.filter((x: any) => x.text?.trim() && !c.scenes.some((y: any) => y.script_segment_id === x.id)).length : 0;
+  const reconcile = async () => {
+    if (dirty) { push('warn', 'Save the storyboard first, then update it from the script.'); return; }
+    if (!confirm(`Update the storyboard from the approved script?\n\nScenes whose script section still exists are kept exactly as they are. ${orphaned} scene(s) point at sections that are gone and will be removed; ${uncovered} section(s) without a scene get a new drafted scene. The earlier version stays in the history.`)) return;
+    try {
+      const r = await api.post<{ kept: number; dropped: number; added: number }>(`/artifacts/${art.id}/reconcile-storyboard`);
+      push('ok', `Storyboard updated: ${r.kept} kept, ${r.dropped} removed, ${r.added} added.`);
+      done();
+    } catch (e) { push('error', e instanceof Error ? e.message : 'Could not update the storyboard'); }
+  };
   const portrait = (project.settings.formats ?? ['vertical_9x16'])[0];
   const ratio = portrait === 'horizontal_16x9' ? '16 / 9' : portrait === 'square_1x1' ? '1 / 1' : '9 / 16';
 
@@ -237,6 +251,83 @@ export function StoryboardStage() {
     return (
       <div className="frame-slot" style={{ aspectRatio: ratio }}>
         {row?.asset_id ? <button type="button" className="zoom-open" aria-label={`Enlarge scene ${i + 1} picture`} title="Click to enlarge" onClick={() => setZoom(i)}><img src={url(`/assets/${row.asset_id}/file`)} alt={`Scene ${i + 1} picture`} /></button> : <span className="muted small">{drawing && (!row || drawing.params?.sceneIds?.includes(row.scene_id)) ? <><span className="spin" /> in the queue</> : 'No picture yet'}</span>}
+      </div>
+    );
+  };
+  /**
+   * Which workspace a scene shows in Visuals & Animation: the saved choice for the scene, otherwise what its Animation Direction plans
+   * (animated scenes start as Animated SVG, everything else as a still image). Only one workspace is ever shown; there is no fallback to the other.
+   */
+  const visualMode = (i: number): 'still' | 'animated' => {
+    const sc = c?.scenes?.[i];
+    const saved = sc?.scene_id ? project.settings.sceneVisual?.[sc.scene_id] : undefined;
+    if (saved) return saved;
+    const d = dirDoc.data?.content;
+    const planned = d?.scenes?.find((x: any) => x.scene_id === sc?.scene_id);
+    if (planned) return planned.mode === 'animated' && d.mode !== 'static' ? 'animated' : 'still';
+    if (d?.mode === 'static') return 'still';
+    return animatedArtwork.data?.[i]?.svg ? 'animated' : 'still'; // no direction for this scene: what already exists decides, never both
+  };
+  /**
+   * The batch toolbar works from each scene's own Still Image / Animated SVG choice. One list per action, used for the count on the button
+   * and for the batch itself, so a batch can never draw a still for an animated scene or animate a still scene.
+   */
+  const sceneList: any[] = c?.scenes ?? [];
+  const stillScenes = sceneList.flatMap((_: any, i: number) => (visualMode(i) === 'still' ? [i] : []));
+  const animatedScenes = sceneList.flatMap((_: any, i: number) => (visualMode(i) === 'animated' ? [i] : []));
+  const stillTargets = stillScenes.filter((i) => !sketches.data?.[i]?.asset_id);
+  const animatedArtworkTargets = animatedScenes.filter((i) => !animatedArtwork.data?.[i]);
+  const possibleMotionIndices = animatedScenes.filter((index) => {
+    const scene = sceneList[index];
+    const entry = animatedArtwork.data?.[index];
+    const sceneBusy = (jobs.data ?? []).some((job) => job.kind === 'animated_svg_generate' && job.params?.sceneId === scene.scene_id && (job.state === 'queued' || job.state === 'running'));
+    return !!entry?.artworkApproved && !entry.animation && !sceneBusy; // motion still needs approved artwork
+  });
+  const approvedIn = (i: number, mode: 'still' | 'animated') => (mode === 'still' ? sketches.data?.[i]?.state === 'approved' : animatedArtwork.data?.[i]?.state === 'attached');
+  const switchMode = async (i: number, to: 'still' | 'animated') => {
+    const from = visualMode(i);
+    if (from === to) return;
+    const sc = c?.scenes?.[i];
+    if (!sc?.scene_id) return;
+    const label = (m: string) => (m === 'still' ? 'still image' : 'animated SVG');
+    if (approvedIn(i, from) && !approvedIn(i, to)) {
+      if (!confirm(`Scene ${i + 1} has an approved ${label(from)}.\n\nSwitching to ${label(to)} keeps it exactly as it is, but the scene will need an approved ${label(to)} before it counts as finished in that mode.\n\nNothing is generated, changed or deleted. Switch?`)) return;
+    }
+    try { await api.put(`/projects/${project.id}/scenes/${sc.scene_id}/visual-mode`, { mode: to }); reload(); } catch (e) { fail(e); }
+  };
+  /** The scene's direction (planned in Animation Direction) and where it is on the way to an approved scene. */
+  const stillByDirection = (i: number) => {
+    const d = dirDoc.data?.content;
+    if (!d) return false; // legacy or not yet planned: nothing is hidden
+    return d.mode === 'static' || d.scenes?.find((x: any) => x.scene_id === c?.scenes?.[i]?.scene_id)?.mode === 'static';
+  };
+  const direction = (i: number) => {
+    const sc = c?.scenes?.[i];
+    const d = dirDoc.data?.content;
+    const planned = d?.scenes?.find((x: any) => x.scene_id === sc?.scene_id);
+    const row = sketches.data?.[i];
+    const rec = animatedArtwork.data?.[i];
+    const steps: [string, boolean][] = [
+      ['Artwork', !!row?.asset_id || !!rec?.svg],
+      ['Artwork review', row?.state === 'approved' || !!rec?.artworkApproved],
+      ['Rigging', !!rec?.rig],
+      ['Motion', !!rec?.animation],
+      ['Preview', rec?.state === 'rendered' || rec?.state === 'attached' || !!rec?.video],
+      ['Approved', row?.state === 'approved' || rec?.state === 'attached'],
+    ];
+    const now = steps.findIndex(([, ok]) => !ok);
+    const st = sceneStat.data?.scenes.find((x: any) => x.scene_id === sc?.scene_id);
+    const reqs = (planned?.asset_requirements ?? []).map((r: any) => `${r.type}: ${r.name}`);
+    return (
+      <div className="stack">
+        <div className="row gap wrap">
+          <Pill tone={planned?.mode === 'animated' ? 'info' : 'neutral'}>{planned ? (planned.mode === 'animated' ? 'Animated per direction' : 'Still per direction') : d?.mode === 'static' ? 'Static per direction' : 'No direction for this scene'}</Pill>
+          {reqs.length > 0 && <span className="muted small">Required: {reqs.join(' · ')}</span>}
+        </div>
+        {st && st.stale.length > 0 && <div className="notice warn small"><strong>Out of step with its plan.</strong> {st.stale.join('. ')}.{st.artwork_kept ? ' Only motion changed, so the artwork can be kept.' : ''}</div>}
+        <ol className="rv-track" aria-label={`Scene ${i + 1} progress`}>
+          {steps.map(([label, ok], k) => <li key={label} className={ok ? 'done' : k === now ? 'now' : ''} aria-current={k === now ? 'step' : undefined}>{label}</li>)}
+        </ol>
       </div>
     );
   };
@@ -343,10 +434,10 @@ export function StoryboardStage() {
 
   return (
     <>
-      <ArtifactBar artifact={art} onChanged={done} actions={c && <Btn kind="primary" disabled={!dirty} title={dirty ? 'Save your changes' : 'No changes to save'} onClick={async () => {
-        try { const r = await saveArtifact(art.id, c); push('ok', r.changed ? 'Storyboard saved' : 'No changes'); done(); }
+      {plan && <ArtifactBar artifact={art} onChanged={done} actions={c && <Btn kind="primary" disabled={!dirty} title={dirty ? 'Save your changes' : 'No changes to save'} onClick={async () => {
+        try { const r = await saveArtifact(art.id, c, { baseVersionId: loaded.data?.current_version_id ?? '' }); push('ok', r.changed ? 'Storyboard saved' : 'No changes'); done(); }
         catch (error) { fail(error); }
-      }}>Save storyboard</Btn>}>{dirty && <Pill tone="warn">unsaved</Pill>}</ArtifactBar>
+      }}>Save storyboard</Btn>}>{dirty && <Pill tone="warn">unsaved</Pill>}</ArtifactBar>}
       <section className="board-head">
         <div className="grow">
           <h3>{total} scene{total === 1 ? '' : 's'}</h3>
@@ -355,27 +446,40 @@ export function StoryboardStage() {
           <div className="bar-prog"><i style={{ width: `${total ? (have / total) * 100 : 0}%` }} /></div>
         </div>
         <div className="board-actions">
-          {c && <Btn disabled={!!drawing || (!waiting.length && art.state === 'approved')} title={waiting.length || art.state !== 'approved' ? 'Approve the storyboard and every picture that is waiting' : 'Everything is approved'} onClick={approveAll}><Icon name="check" small /> {waiting.length ? `Approve all (${waiting.length})` : art.state !== 'approved' ? 'Approve all' : have ? 'All approved' : 'Approve all'}</Btn>}
-          <Btn kind="primary" disabled={!ready || !!drawing || !total || have === total} onClick={() => generate()}><Icon name="spark" small /> {drawing ? 'Drawing…' : have === total && total ? 'All drawn' : have ? `Generate ${total - have} remaining` : `Generate all ${total}`}</Btn>
-          {c && <Btn disabled={!!drawing || !!animatedArtworkBatch || !animatedArtwork.data || !(c.scenes ?? []).some((_: any, i: number) => !animatedArtwork.data?.[i]) || (jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))} title="Generate layered animated artwork for up to 10 scenes without an existing animated artwork draft" onClick={() => void generateAnimatedArtworkBatch()}>
-            {animatedArtworkBatch ? `Generating Animated Artwork (${animatedArtworkBatch.current}/${animatedArtworkBatch.total})…` : `Generate (${Math.min(10, (c.scenes ?? []).filter((_: any, i: number) => !animatedArtwork.data?.[i]).length)}) Animated Artwork`}
-          </Btn>}
           {c && <>
-            {baseDoc.data?.content?.sections?.some((x: any) => x.cinematic) && <Btn disabled={dirty || !!drawing} title={dirty ? 'Save your changes first' : "Use the script's camera, transition and style directions on these scenes"} onClick={async () => {
+            {plan && baseDoc.data?.content?.sections?.some((x: any) => x.cinematic) && <Btn disabled={dirty || !!drawing} title={dirty ? 'Save your changes first' : "Use the script's camera, transition and style directions on these scenes"} onClick={async () => {
               if (!confirm("Use the script's camera, transition and style directions on this storyboard?\n\nScenes you set yourself are kept. Changing the storyboard means scene visuals and videos need your approval again. To change only one finished video, use Compose & render instead.")) return;
               const r: any = await withReopen((reopen) => api.post(`/artifacts/${art.id}/apply-directions`, { reopen }));
               push('ok', r.changed ? `Directions applied${r.kept ? `; ${r.kept} of your own settings kept` : ''}` : 'The storyboard already follows the script directions');
               done();
             }}>Apply script directions</Btn>}
-            <Btn disabled={!possibleMotionIndices.length || !!motionBatch || dirty} title={dirty ? 'Save the storyboard first' : `${possibleMotionIndices.length} scene${possibleMotionIndices.length === 1 ? '' : 's'} have approved artwork and no motion yet`} onClick={() => void generateAllMotion()}>
+          </>}
+          {/* generation actions: only for the scene types this project actually has, each counting and acting on its own scenes */}
+          {!plan && !c && <Btn kind="primary" disabled={!ready || !!drawing || !total} onClick={() => generate()}><Icon name="spark" small /> {drawing ? 'Drawing…' : `Generate all ${total}`}</Btn>}
+          {!plan && c && stillScenes.length > 0 && <Btn kind="primary" disabled={!ready || !!drawing || !stillTargets.length} title={`Draw a still image for each of the ${stillScenes.length} scene${stillScenes.length === 1 ? '' : 's'} set to Still Image that has none yet`} onClick={() => generate(stillTargets)}><Icon name="spark" small /> {drawing ? 'Drawing…' : !stillTargets.length ? `All ${stillScenes.length} still image${stillScenes.length === 1 ? '' : 's'} drawn` : stillTargets.length === stillScenes.length ? `Generate ${stillTargets.length} still image${stillTargets.length === 1 ? '' : 's'}` : `Generate ${stillTargets.length} remaining still image${stillTargets.length === 1 ? '' : 's'}`}</Btn>}
+          {!plan && c && animatedScenes.length > 0 && <>
+            <Btn disabled={!!drawing || !!animatedArtworkBatch || !animatedArtwork.data || !animatedArtworkTargets.length || (jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))} title="Generate layered animated artwork for up to 10 scenes set to Animated SVG that have no animated artwork draft" onClick={() => void generateAnimatedArtworkBatch()}>
+              {animatedArtworkBatch ? `Generating Animated Artwork (${animatedArtworkBatch.current}/${animatedArtworkBatch.total})…` : `Generate (${Math.min(10, animatedArtworkTargets.length)}) Animated Artwork`}
+            </Btn>
+            <Btn disabled={!possibleMotionIndices.length || !!motionBatch || dirty} title={dirty ? 'Save the storyboard first' : `${possibleMotionIndices.length} Animated SVG scene${possibleMotionIndices.length === 1 ? '' : 's'} have approved artwork and no motion yet`} onClick={() => void generateAllMotion()}>
               {motionBatch ? `Generating motion (${motionBatch.current}/${motionBatch.total})…` : `Generate all motion (${possibleMotionIndices.length} possible)`}
             </Btn>
           </>}
+          {c && !plan && <Btn disabled={!!drawing || (!waiting.length && art.state === 'approved')} title={waiting.length || art.state !== 'approved' ? 'Approve the storyboard and every picture that is waiting' : 'Everything is approved'} onClick={approveAll}><Icon name="check" small /> {waiting.length ? `Approve all (${waiting.length})` : art.state !== 'approved' ? 'Approve all' : have ? 'All approved' : 'Approve all'}</Btn>}
         </div>
       </section>
       {base.state !== 'approved' && <div className="notice warn">Approve the base script first: the scenes come from it.</div>}
-      {status.data && !status.data.loggedIn && <div className="notice warn"><strong>{status.data.detail}.</strong> {status.data.fix}</div>}
-      {!drawing && lastDraw?.state === 'failed' && have < total && <div className="notice bad"><strong>Last drawing run had problems.</strong> {lastDraw.error?.message}</div>}
+      {base.state === 'approved' && c && (orphaned > 0 || uncovered > 0) && (
+        <div className="notice warn" role="alert">
+          <strong>The script changed after this storyboard was drafted.</strong>{' '}
+          {orphaned > 0 && `${orphaned} scene${orphaned === 1 ? '' : 's'} point${orphaned === 1 ? 's' : ''} at script sections that no longer exist. `}
+          {uncovered > 0 && `${uncovered} script section${uncovered === 1 ? ' has' : 's have'} no scene. `}
+          It cannot be sent for review until they match.{' '}
+          <Btn small kind="primary" onClick={reconcile}>Update storyboard from the script</Btn>
+        </div>
+      )}
+      {!plan && status.data && !status.data.loggedIn && <div className="notice warn"><strong>{status.data.detail}.</strong> {status.data.fix}</div>}
+      {!plan && !drawing && lastDraw?.state === 'failed' && have < total && <div className="notice bad"><strong>Last drawing run had problems.</strong> {lastDraw.error?.message}</div>}
       {!c && base.state === 'approved' && !seedError && !loaded.error ? <Loading what="Preparing storyboard scenes" /> : !c ? (
         <>
           {loaded.error && <div className="notice bad" role="alert">Could not load the storyboard: {loaded.error.message} <Btn small onClick={loaded.reload}>Retry</Btn></div>}
@@ -383,7 +487,7 @@ export function StoryboardStage() {
           <div className="stack">
             {preview.map((s, i) => (
               <article key={s.id} className={cardClass}>
-                {picture(i)}
+                {!plan && picture(i)}
                 <div className="scene-body">
                   <div className="row gap"><span className="scene-n">{i + 1}</span><strong className="grow">{s.kind}</strong></div>
                   <p className="quote">“{s.text}”</p>
@@ -404,33 +508,63 @@ export function StoryboardStage() {
                     <span>
                       <b>{s.title?.trim() || `Scene ${i + 1}`}</b>
                       {s.draft && <span className="draft-note" title="Written automatically from the script. Edit the description to mark it as yours.">Draft: not edited by you yet</span>}
-                      {dirty && <span className="draft-note">Changes are not saved: press Save storyboard at the top.</span>}
+                      {plan && dirty && <span className="draft-note">Changes are not saved: press Save storyboard at the top.</span>}
+                      {plan && <span className="sb-facts muted small">{[fmtSec(s.target_duration), words(s.camera.movement), s.transition_in && s.transition_in !== 'cut' ? `${words(s.transition_in)} in` : 'cut in'].join(' · ')}</span>}
                     </span>
                   </span>
                   <div className="tool-row">
+                    {!plan && (
+                      <div className="seg" role="radiogroup" aria-label={`Scene ${i + 1} visual type`}>
+                        {([['still', 'Still Image'], ['animated', 'Animated SVG']] as const).map(([m, label]) => (
+                          <button key={m} type="button" role="radio" aria-checked={visualMode(i) === m} className={visualMode(i) === m ? 'on' : ''} onClick={() => void switchMode(i, m)}>{label}</button>
+                        ))}
+                      </div>
+                    )}
+                    {plan && <>
                     <Btn small title="Show this scene one place earlier" onClick={() => move(i, -1)} disabled={i === 0}>↑ Earlier</Btn>
                     <Btn small title="Show this scene one place later" onClick={() => move(i, 1)} disabled={i === c.scenes.length - 1}>↓ Later</Btn>
                     <Btn small kind="danger" title="Delete this scene from the storyboard" onClick={() => { if (confirm(`Delete scene ${i + 1} from the storyboard?\n\nIt is removed when you press Save storyboard.`)) edit({ scenes: c.scenes.filter((_: any, k: number) => k !== i) }); }}><Icon name="trash" small /> Delete</Btn>
-                    {sketches.data?.[i]?.asset_id && sketches.data[i].state !== 'approved' && <>
+                    </>}
+                    {!plan && sketches.data?.[i]?.asset_id && sketches.data[i].state !== 'approved' && <>
                       <span className="vsep" role="separator" aria-orientation="vertical" />
                       <Btn small kind="primary" disabled={!!drawing} onClick={() => approveScene(i)}><Icon name="check" small /> Approve</Btn>
                     </>}
                   </div>
                 </header>
                 <div className="scene-workspace">
-                <div className="scene-overview">
-                {picture(i)}
-                <div className="scene-body">
-                <details className="scene-settings">
-                  <summary><span className="scene-settings-title"><span className="scene-settings-icon"><Icon name="gear" small /></span><span><strong>Scene settings</strong><small>Script, visuals, camera and timing</small></span></span><span className="scene-settings-summary"><Pill>{fmtSec(s.target_duration)}</Pill><Pill>{words(s.camera.movement)}</Pill>{sketches.data?.[i] && <StateBadge state={sketches.data[i].state} />}</span></summary>
-                  <div className="scene-settings-content">
-                  {s.segment_text && <div className="scene-cue"><span>Script cue</span><p>“{s.segment_text}”</p></div>}
-                  <div className="scene-main"><Field label="What the viewer sees" wide><textarea value={s.visual_description} onChange={(e) => setScene(i, { visual_description: e.target.value, draft: false })} /></Field></div>
-                  {s.look && <p className="muted small">{directionSummary({ look: s.look })}</p>}
-                  <div className="form">
-                  <Field label="Scene title"><input value={s.title} onChange={(e) => setScene(i, { title: e.target.value })} /></Field>
+                <div className={plan || visualMode(i) === 'animated' ? "sb-wrap" : "scene-overview scene-overview-still"}>
+                {!plan && visualMode(i) === 'still' && picture(i)}
+                {plan ? (
+                <div className="sb-plan">
+                  <div className="sb-plan-main">
+                    <section className="sb-block" aria-label="Narration">
+                      <h4>Narration</h4>
+                      {s.segment_text && <blockquote className="sb-quote">“{s.segment_text}”</blockquote>}
+                      <div className="sb-grid sb-one">
                   <Field label="Script section"><select value={s.script_segment_id} onChange={(e) => setScene(i, { script_segment_id: e.target.value })}>{sections.map((x) => <option key={x.id} value={x.id}>{x.kind}: {x.text.slice(0, 28)}</option>)}</select></Field>
+                      </div>
+                    </section>
+                    <section className="sb-block" aria-label="What the viewer sees">
+                      <h4>What the viewer sees</h4>
+                  <div className="scene-main"><Field label="Picture description" wide><textarea value={s.visual_description} onChange={(e) => setScene(i, { visual_description: e.target.value, draft: false })} /></Field></div>
+                      {s.look && <p className="muted small">{directionSummary({ look: s.look })}</p>}
+                    </section>
+                  </div>
+                  <aside className="sb-plan-side">
+                    <section className="sb-block" aria-label="Timing and camera">
+                      <h4>Timing &amp; camera</h4>
+                      <div className="sb-grid">
                   <Field label="Duration (s)"><input type="number" step={0.1} min={0.5} value={s.target_duration} onChange={(e) => setScene(i, { target_duration: Number(e.target.value) })} /></Field>
+                  <Field label="Transition in"><select value={s.transition_in ?? 'cut'} onChange={(e) => setScene(i, { transition_in: e.target.value, transition_settings: undefined })}>{transitions.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>
+                  <Field label="Camera"><select value={s.camera.movement} onChange={(e) => setScene(i, { camera: { ...s.camera, movement: e.target.value, direction: directions(e.target.value)[0] } })}>{moves.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
+                  {directions(s.camera.movement).length > 0 && <Field label="Direction"><select value={s.camera.direction ?? ''} onChange={(e) => setScene(i, { camera: { ...s.camera, direction: e.target.value } })}>{directions(s.camera.movement).map((d) => <option key={d}>{d}</option>)}</select></Field>}
+                  <Field label="Intensity"><select value={s.camera.intensity ?? 'subtle'} onChange={(e) => setScene(i, { camera: { ...s.camera, intensity: e.target.value } })}>{['subtle', 'medium', 'strong'].map((d) => <option key={d}>{d}</option>)}</select></Field>
+                      </div>
+                    </section>
+                    <details className="sb-block sb-more">
+                      <summary><strong>More scene settings</strong><span className="muted small"> · title, visual type, look, sound effects</span></summary>
+                      <div className="sb-grid">
+                  <Field label="Scene title"><input value={s.title} onChange={(e) => setScene(i, { title: e.target.value })} /></Field>
                   <Field label="Visual type"><select value={s.asset_type} onChange={(e) => setScene(i, { asset_type: e.target.value })}>{ASSET_TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}</select></Field>
                   {project.settings.animatedSvg?.mode === 'mixed' && <Field label="Scene production mode">
                     <select value={s.animation_plan?.mode ?? 'auto'} onChange={e => {
@@ -445,23 +579,21 @@ export function StoryboardStage() {
                     </select>
                   </Field>}
                   <Field label="Look"><input value={s.visual_style ?? ''} onChange={(e) => setScene(i, { visual_style: e.target.value })} /></Field>
-                  <Field label="Camera"><select value={s.camera.movement} onChange={(e) => setScene(i, { camera: { ...s.camera, movement: e.target.value, direction: directions(e.target.value)[0] } })}>{moves.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
-                  {directions(s.camera.movement).length > 0 && <Field label="Direction"><select value={s.camera.direction ?? ''} onChange={(e) => setScene(i, { camera: { ...s.camera, direction: e.target.value } })}>{directions(s.camera.movement).map((d) => <option key={d}>{d}</option>)}</select></Field>}
-                  <Field label="Intensity"><select value={s.camera.intensity ?? 'subtle'} onChange={(e) => setScene(i, { camera: { ...s.camera, intensity: e.target.value } })}>{['subtle', 'medium', 'strong'].map((d) => <option key={d}>{d}</option>)}</select></Field>
-                  <Field label="Transition in"><select value={s.transition_in ?? 'cut'} onChange={(e) => setScene(i, { transition_in: e.target.value, transition_settings: undefined })}>{transitions.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>
                   <Field label="Sound effects (comma separated)"><input value={(s.sfx_cues ?? []).join(', ')} onChange={(e) => setScene(i, { sfx_cues: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></Field>
-                  </div>
-                  </div>
-                </details>
+                      </div>
+                    </details>
+                  </aside>
                 </div>
+                ) : null}
                 </div>
-                <section className="scene-animation">
+                {!plan && visualMode(i) === 'animated' && <section className="scene-animation scene-animation-full">
+                {direction(i)}
                 <AnimatedSvgScenePanel key={s.scene_id ?? i} artifactId={art.id} projectId={project.id} sceneId={s.scene_id} index={i}
                   title={s.title ?? ''} brief={s.visual_description ?? ''} targetDuration={s.target_duration ?? 0}
                   projectStrategy={project.settings.animatedSvg?.strategy} refreshToken={animatedRefreshToken}
                   approvedStoryboard={art.state === 'approved'} hasApprovedStill={sketches.data?.[i]?.state === 'approved'}
                   onAttached={() => { sketches.reload(); done(); }} />
-                </section>
+                </section>}
                 </div>
               </div>
             ))}

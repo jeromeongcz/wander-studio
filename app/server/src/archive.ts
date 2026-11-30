@@ -22,10 +22,13 @@ const TABLES: { name: string; where: string }[] = [
   { name: 'dependency_receipts', where: 'version_id IN (SELECT v.id FROM versions v JOIN artifacts a ON a.id=v.artifact_id WHERE a.project_id=:p)' },
   { name: 'artifact_deps', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
   { name: 'approval_events', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
+  { name: 'scene_basis', where: 'artifact_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
   { name: 'assets', where: 'project_id = :p' },
   { name: 'audio_clips', where: 'project_id = :p' },
   { name: 'renders', where: 'project_id = :p' },
+  { name: 'render_qc', where: 'render_id IN (SELECT id FROM renders WHERE project_id = :p)' },
   { name: 'pronunciation_entries', where: 'project_id = :p' },
+  { name: 'character_sheets', where: 'project_id = :p' },
   { name: 'publishing_kits', where: 'project_id = :p' },
   { name: 'thumbnails', where: 'project_id = :p' },
   { name: 'topic_batches', where: 'project_id = :p' },
@@ -33,7 +36,7 @@ const TABLES: { name: string; where: string }[] = [
   { name: 'animated_svg_scenes', where: 'storyboard_id IN (SELECT id FROM artifacts WHERE project_id = :p)' },
   { name: 'scene_timing', where: "scene_id IN (SELECT scene_id FROM artifacts WHERE project_id = :p AND scene_id IS NOT NULL)" },
 ];
-const ID_TABLES = ['projects', 'artifacts', 'versions', 'approval_events', 'assets', 'audio_clips', 'renders', 'pronunciation_entries', 'publishing_kits', 'thumbnails', 'topic_batches', 'topic_ideas'];
+const ID_TABLES = ['projects', 'artifacts', 'versions', 'approval_events', 'assets', 'audio_clips', 'renders', 'pronunciation_entries', 'character_sheets', 'publishing_kits', 'thumbnails', 'topic_batches', 'topic_ideas'];
 
 export interface Manifest {
   format: number;

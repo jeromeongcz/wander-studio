@@ -1,10 +1,18 @@
+import type { WorkflowSettings } from './workflow.ts';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import type { TtsConfig } from './audio/tts.ts';
 
 export interface AppConfig {
+  /**
+   * Whether Visuals & Animation actions require the creative plan to be approved. Always enforced in the running app (server.ts never sets this and
+   * no route can). The older tests of artwork and archives build projects without a creative plan, so inside `node --test` the default is off
+   * unless a test passes 'enforce' (creative-gate.test.ts and creative-plan.test.ts do).
+   */
+  creativeGate?: 'enforce' | 'off';
   /** Application root: holds projects/, shared_assets/ and cache/. */
   root: string;
+  workflow?: WorkflowSettings;
   /** Override ffprobe binary (default: Homebrew ffmpeg-full, then PATH). */
   ffprobePath?: string;
   /** Injectable fetch for provider calls (tests mock this; production uses global fetch). */
@@ -29,7 +37,10 @@ export interface AppConfig {
   openrouter?: { apiKey?: string; model: string; imageModel?: string };
   /** Per-stage video production model overrides (used when provider is Claude or OpenRouter). */
   videoModelsProvider?: string | null;
-  videoModels?: { research?: string; script?: string; storyboard?: string };
+  videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string; motion?: string; animation?: string };
+  aiBudgets?: Record<string, { max_calls?: number; max_seconds?: number }>;
+  aiReasoning?: Record<string, string>;
+  aiProfile?: string;
   /** Model selected for the active provider (Ollama / OpenAI-compatible / OpenRouter). */
   selectedLLMModel?: string | null;
   /** Directories scanned for caption fonts (TTF/OTF). */
@@ -47,5 +58,5 @@ export function defaultRoot(): string {
 }
 
 export function resolveConfig(c: Partial<AppConfig> = {}): AppConfig {
-  return { root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, videoModelsProvider: c.videoModelsProvider, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000 };
+  return { workflow:c.workflow, root: c.root ?? defaultRoot(), ffprobePath: c.ffprobePath, fetchFn: c.fetchFn, tts: c.tts, whisper: c.whisper, llm: c.llm, activeLLMProvider: c.activeLLMProvider ?? null, fallbackLLMProvider: c.fallbackLLMProvider ?? null, defaultToFreeFirst: c.defaultToFreeFirst ?? false, ollamaHost: c.ollamaHost, openaiCompatible: c.openaiCompatible, openrouter: c.openrouter, videoModels: c.videoModels, aiBudgets: c.aiBudgets, aiReasoning: c.aiReasoning, aiProfile: c.aiProfile, videoModelsProvider: c.videoModelsProvider, selectedLLMModel: c.selectedLLMModel ?? null, fontDirs: c.fontDirs, jobResources: c.jobResources, maxImportBytes: c.maxImportBytes ?? 2 * 1024 ** 3, maxRemoteBytes: c.maxRemoteBytes ?? 25 * 1024 ** 2, remoteDownloadTimeoutMs: c.remoteDownloadTimeoutMs ?? 60_000, creativeGate: c.creativeGate };
 }

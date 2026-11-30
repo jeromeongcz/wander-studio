@@ -1,3 +1,4 @@
+import type { WorkflowSettings,WorkflowStage,Assignment,ModelInfo,WorkflowPolicy } from '../../workflow.ts';
 import type { EngineError } from '../../engine.ts';
 
 export type LLMKind = 'claude' | 'codex' | 'ollama' | 'openai-compatible' | 'openrouter';
@@ -25,7 +26,7 @@ export interface BaseLLMProvider {
   name: string;
   terms: LLMProviderTerms;
   healthCheck(): Promise<LLMHealthStatus>;
-  listModels?(): Promise<Array<{ id: string; name: string }>>;
+  listModels?(): Promise<ModelInfo[]>;
   listImageModels?(): Promise<Array<{ id: string; name: string }>>;
   pullModel?(args: { model: string; onProgress?: (p: { status: string; completed?: number; total?: number; percent?: number }) => void }): Promise<void>;
   deleteModel?(args: { model: string }): Promise<void>;
@@ -44,22 +45,38 @@ export interface LLMTokenUsage {
   inputTokens?: number;
   outputTokens?: number;
   totalTokens?: number;
+  costUsd?: number;
 }
 
 export interface TextLLMProvider extends BaseLLMProvider {
+  workflowPolicy?:WorkflowPolicy;
+  reportFeedback?:(id:string,event:string)=>void;
   supportsTextTokenLimit?: boolean;
   generateText(args: {
     prompt: string;
     model?: string;
+    workflowStage?: WorkflowStage;
+    workflowOverride?: Assignment;
+    skipCache?: boolean;
     temperature?: number;
     maxOutputTokens?: number;
+    /** low | medium | high | xhigh | max; ignored by providers that have no such setting */
+    reasoning?: string;
     onUsage?: (usage: LLMTokenUsage) => void;
+    onRequest?: (id:string)=>void;
+    onExecution?: (info:{model:string;reasoning?:string})=>void;
     tools?: string;        // Claude-only: comma-separated tool names; '' or omitted = no tools
     signal?: AbortSignal;
     onChunk?: (chunk: string) => void; // streaming callback
   }): Promise<string>;
   /** Optional concrete vision support. Callers must only pass images after consent. */
   generateVision?(args: {
+    workflowStage?:WorkflowStage;
+    workflowOverride?:Assignment;
+    skipCache?:boolean;
+    onRequest?:(id:string)=>void;
+    onUsage?:(usage:LLMTokenUsage)=>void;
+    onExecution?:(info:{model:string;reasoning?:string})=>void;
     model?: string;
     prompt: string;
     images: readonly Uint8Array[];
@@ -72,15 +89,18 @@ export type LLMProvider = BaseLLMProvider | TextLLMProvider;
 /** Thrown when the active LLM provider cannot perform a text generation. */
 export class LLMProviderError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  details?: unknown;
+  constructor(code: string, message: string, details?:unknown) {
     super(message);
     this.name = 'LLMProviderError';
     this.code = code;
+    this.details = details;
   }
 }
 
 /** Persisted global LLM settings. */
 export interface LLMSettings {
+  workflow?: WorkflowSettings;
   activeProvider: string | null;
   fallbackProvider: string | null;
   ollamaHost?: string;
@@ -88,6 +108,12 @@ export interface LLMSettings {
   openaiCompatible?: { baseUrl: string; apiKey?: string; model: string };
   openrouter?: { apiKey?: string; model: string; imageModel?: string };
   videoModelsProvider?: string | null;
-  videoModels?: { research?: string; script?: string; storyboard?: string };
+  videoModels?: { research?: string; script?: string; storyboard?: string; direction?: string; motion?: string; animation?: string };
+  /** Per workflow stage: the most AI calls and seconds of AI time one project may use there (AI-01). Absent = no limit. */
+  aiBudgets?: Record<string, { max_calls?: number; max_seconds?: number }>;
+  /** Per workflow stage: how hard the provider should think. Only providers that support it receive it. */
+  aiReasoning?: Record<string, string>;
+  /** economy | balanced | quality | custom: the starting point for reasoning effort per stage (explicit stage settings win) */
+  aiProfile?: string;
   selectedModel?: string | null;
 }

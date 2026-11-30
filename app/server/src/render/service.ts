@@ -1,3 +1,4 @@
+import type { JobCtx } from '../jobs.ts';
 import { availableParallelism } from 'node:os';
 import { RenderCache } from './render-cache.ts';
 import { RenderScheduler } from './scheduler.ts';
@@ -10,12 +11,15 @@ import { basename, dirname, extname, join } from 'node:path';
 import { Engine, EngineError, canonical } from '../engine.ts';
 import type { Asset, AssetService } from '../assets.ts';
 import type { AudioService, NarrationContent } from '../audio/service.ts';
-import { buildMixGraph } from '../audio/mix.ts';
+import { LOUDNESS, buildMixGraph } from '../audio/mix.ts';
+import { measureLoudnorm, twoPassFilter } from '../audio/loudness.ts';
 import { alignHeuristic, tokenize } from '../captions/align.ts';
 import { buildAss } from '../captions/ass.ts';
 import { DEFAULT_STYLE } from '../captions/track.ts';
 import type { CaptionTrack } from '../captions/track.ts';
 import type { AppConfig } from '../config.ts';
+import { qcRender } from './qc.ts';
+import type { QcReport } from './qc.ts';
 import { ffmpegBinary, ffprobeBinary, run, sha256File } from '../media.ts';
 import type { ScriptContent } from '../studios/script.ts';
 import type { Scene, StoryboardContent } from '../studios/storyboard.ts';
@@ -30,6 +34,8 @@ import { isStyle } from './styles.ts';
 import type { LookChoice } from './styles.ts';
 import { buildTimeline, direct, timelineHash, validateTimelineShape } from './timeline.ts';
 import type { AnimatedClip, BuildInput, Timeline, TimelineScene } from './timeline.ts';
+
+export type RenderOptions = { signal?: AbortSignal; onProgress?: (pct:number,msg:string)=>void; beforeStart?:()=>void; checkpoint?:JobCtx['checkpoint']; pausePoint?:()=>void };
 
 export interface RenderRow {
   id: string;
@@ -266,6 +272,7 @@ export class RenderService {
         narration_total: layout.total,
         mix: narration.mix ?? {},
         music: (narration.mix?.music ?? []).map((m) => clipRel(m.clip_id)),
+        ambience: (narration.mix?.ambience ?? []).map((m) => clipRel(m.clip_id)),
         sfx: (narration.mix?.sfx ?? []).map((m) => clipRel(m.clip_id)),
       },
       captionWords: track?.words ?? [],
@@ -388,13 +395,27 @@ export class RenderService {
     const byId = (list: { clip_id: string; rel_path: string }[], id: string) => abs(list.find((x) => x.clip_id === id)!.rel_path);
     // generated here, so the project's own audio and licences are untouched
     const fx = tl.effects || tl.look?.ambience || tl.scenes.some((s) => s.transition_in.sound) ? await this.effectSounds(tl, signal) : [];
-    const graph = buildMixGraph({
+    const mixArgs = () => ({
       narration: tl.audio.chunks.map((c) => ({ path: abs(c.rel_path), start: c.start })),
       music: (tl.audio.mix.music ?? []).map((m) => ({ path: byId(tl.audio.music, m.clip_id), spec: m })),
+      ambience: (tl.audio.mix.ambience ?? []).map((m) => ({ path: byId(tl.audio.ambience ?? [], m.clip_id), spec: m })),
       sfx: [...(tl.audio.mix.sfx ?? []).map((m) => ({ path: byId(tl.audio.sfx, m.clip_id), spec: m })), ...fx],
       spec: tl.audio.mix,
       duration: tl.duration,
     });
+    const target = tl.audio.mix.loudness?.target_lufs ?? LOUDNESS.defaultTarget;
+    // two-pass loudness: render the mix without normalization, measure it, then apply the exact gain
+    let secondPass: string | undefined;
+    if (tl.audio.mix.loudness?.enabled && tl.audio.mix.loudness.two_pass) {
+      const dryGraph = buildMixGraph(mixArgs());
+      for (const p of dryGraph.inputs) if (!existsSync(p)) throw new EngineError('RENDER_INPUT', 'An audio file used by this composition is missing');
+      const dryInputs: string[] = [];
+      for (const path of dryGraph.inputs) dryInputs.push((await this.verifiedCache.fingerprint(path)).hash);
+      const dryOut = this.cache('mix', `${createHash('sha256').update(JSON.stringify({ dry: dryGraph.filter, inputs: dryInputs })).digest('hex').slice(0, 32)}.wav`);
+      await this.verifiedCache.ensure(dryOut, tmp => this.runVideo([...dryGraph.inputs.flatMap(p => ['-i', p]), '-filter_complex', dryGraph.filter, '-map', dryGraph.out, '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', tmp], 300_000, signal), signal);
+      secondPass = twoPassFilter(await measureLoudnorm(this.ffmpeg, dryOut, target, signal), target);
+    }
+    const graph = buildMixGraph({ ...mixArgs(), secondPass });
     for (const p of graph.inputs) if (!existsSync(p)) throw new EngineError('RENDER_INPUT', 'An audio file used by this composition is missing');
     const inputs: string[] = [];
     for (const path of graph.inputs) inputs.push((await this.verifiedCache.fingerprint(path)).hash);
@@ -500,7 +521,7 @@ export class RenderService {
   }
 
   /** Render a composition's stored timeline to verified MP4 masters. Scene clips are cached, so unchanged scenes are not re-rendered. */
-  async render(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void; beforeStart?: () => void } = {}): Promise<{ renders: RenderRow[]; scenes: { scene_id: string; cached: boolean }[] }> {
+  async render(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions = {}): Promise<{ renders: RenderRow[]; scenes: { scene_id: string; cached: boolean }[] }> {
     const version = this.engine.get(compId).current_version_id;
     return this.scheduler.run('export', () => {
       if (this.engine.get(compId).current_version_id !== version) throw new EngineError('STALE', 'The timeline changed while this export was waiting. Start the render again.');
@@ -509,47 +530,54 @@ export class RenderService {
     }, opts.signal);
   }
 
-  private async renderTimeline(compId: string, variants: ('captioned' | 'clean')[], opts: { signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void }) {
+  private async renderTimeline(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions) {
     const comp = this.engine.get(compId);
     const tl = validateTimelineShape(this.engine.getContent(compId));
     if (!variants.length || !variants.every((v) => v === 'captioned' || v === 'clean')) throw new EngineError('VALIDATION', 'variants must be captioned and/or clean');
     const { signal, onProgress } = opts;
+    const hash=timelineHash(tl);
+    const stage=async<T>(name:string,operation:()=>Promise<T>):Promise<T>=>{
+      signal?.throwIfAborted(); opts.pausePoint?.(); opts.beforeStart?.();
+      const result=opts.checkpoint ? await opts.checkpoint(`render:${compId}:${name}`,{timeline:hash},operation) : await operation();
+      return result;
+    };
+    const requireFile=async(path:string,hash:string)=>{try{if((await this.verifiedCache.fingerprint(path)).hash===hash)return;}catch{}throw new EngineError('CHECKPOINT_INVALID','A retained render output is missing or corrupt. Explicitly repair its checkpoint.');};
     const total = tl.scenes.length + 1 + variants.length;
     let done = 0;
     const tick = (msg: string) => onProgress?.(++done / total, msg);
-    const mix = await this.ensureMix(tl, signal);
+    const mixed=await stage('mix',async()=>{const path=await this.ensureMix(tl,signal);return {path,hash:(await this.verifiedCache.fingerprint(path)).hash,cacheFiles:[path]};});
+    await requireFile(mixed.path,mixed.hash);
+    const mix=mixed.path;
     tick('Mixed audio');
     const sceneInfo: { scene_id: string; cached: boolean }[] = [];
     const clips: string[] = [];
     for (const s of tl.scenes) {
-      const r = await this.ensureSceneClip(tl, s, signal);
+      const r = await stage(`scene:${s.index}`,async()=>{const clip=await this.ensureSceneClip(tl,s,signal);return {...clip,cacheFiles:[clip.path]};});
+      await requireFile(r.path,r.hash);
       tick(`Scene ${s.index + 1}/${tl.scenes.length}${r.cached ? ' (cached)' : ''}`);
       clips.push(r.path);
       sceneInfo.push({ scene_id: s.scene_id, cached: r.cached });
     }
-    const hash = timelineHash(tl);
     const rows: RenderRow[] = [];
-    for (const variant of variants) {
-      const id = ulid();
-      const dirName = tl.format.id.replace(/[^\w-]/g, '_');
-      const rel = join('projects', `proj_${comp.project_id}`, 'renders', dirName, `${tl.lang}_${variant}_${id}.mp4`);
-      const out = join(this.config.root, rel);
-      await mkdir(dirname(out), { recursive: true });
-      try {
-        await this.compose(tl, clips, mix, variant, out, signal);
-        const v = await this.verify(out, tl, signal);
-        signal?.throwIfAborted();
-        const row: RenderRow = { id, project_id: comp.project_id, lang_code: tl.lang, format: tl.format.id, variant, rel_path: rel, width: v.width, height: v.height, fps: tl.format.fps, duration_seconds: v.duration, bytes: v.bytes, sha256: await sha256File(out), has_audio: 1, timeline_hash: hash, created_at: new Date().toISOString() };
-        this.engine.db
-          .prepare('INSERT INTO renders (id, project_id, lang_code, format, variant, rel_path, width, height, fps, duration_seconds, bytes, sha256, has_audio, timeline_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(row.id, row.project_id, row.lang_code, row.format, row.variant, row.rel_path, row.width, row.height, row.fps, row.duration_seconds, row.bytes, row.sha256, row.has_audio, row.timeline_hash, row.created_at);
-        rows.push(row);
-        tick(`${variant} master verified`);
-      } catch (e) {
-        await rm(out, { force: true });
-        throw e;
-      }
+    for (const variant of [...new Set(variants)]) {
+      const row=await stage(`master:${variant}`,async()=>{
+        const id=ulid(),dirName=tl.format.id.replace(/[^\w-]/g,'_');
+        const rel=join('projects',`proj_${comp.project_id}`,'renders',dirName,`${tl.lang}_${variant}_${id}.mp4`);
+        const out=join(this.config.root,rel);await mkdir(dirname(out),{recursive:true});
+        try {
+          await this.compose(tl,clips,mix,variant,out,signal);
+          const v=await this.verify(out,tl,signal);signal?.throwIfAborted();opts.beforeStart?.();
+          const row:RenderRow={id,project_id:comp.project_id,lang_code:tl.lang,format:tl.format.id,variant,rel_path:rel,width:v.width,height:v.height,fps:tl.format.fps,duration_seconds:v.duration,bytes:v.bytes,sha256:await sha256File(out),has_audio:1,timeline_hash:hash,created_at:new Date().toISOString()};
+          this.engine.db.prepare('INSERT INTO renders (id, project_id, lang_code, format, variant, rel_path, width, height, fps, duration_seconds, bytes, sha256, has_audio, timeline_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.project_id,row.lang_code,row.format,row.variant,row.rel_path,row.width,row.height,row.fps,row.duration_seconds,row.bytes,row.sha256,row.has_audio,row.timeline_hash,row.created_at);
+          return row;
+        }catch(e){await rm(out,{force:true});throw e;}
+      });
+      const saved=this.getRender(row.id);
+      if(canonical(saved)!==canonical(row)||row.project_id!==comp.project_id||row.timeline_hash!==hash||row.variant!==variant)throw new EngineError('CHECKPOINT_INVALID','Saved master does not match this render');
+      await requireFile(join(this.config.root,row.rel_path),row.sha256);
+      rows.push(row);tick(`${variant} master verified`);
     }
+    opts.pausePoint?.();
     return { renders: rows, scenes: sceneInfo };
   }
 
@@ -559,6 +587,33 @@ export class RenderService {
     if (filter.lang) (where.push('lang_code = ?'), args.push(filter.lang));
     if (filter.format) (where.push('format = ?'), args.push(filter.format));
     return this.engine.db.prepare(`SELECT * FROM renders WHERE ${where.join(' AND ')} ORDER BY id DESC`).all(...args) as unknown as RenderRow[];
+  }
+
+  /** Keep the latest quality-check result with the render it measured. */
+  saveQc(renderId: string, report: QcReport, jobId?: string): void {
+    this.getRender(renderId);
+    this.engine.db.prepare('INSERT OR REPLACE INTO render_qc (render_id, report_json, checked_at, job_id) VALUES (?,?,?,?)').run(renderId, JSON.stringify(report), report.checked_at, jobId ?? null);
+  }
+
+  getQc(renderId: string): QcReport | null {
+    this.getRender(renderId);
+    const row = this.engine.db.prepare('SELECT report_json FROM render_qc WHERE render_id = ?').get(renderId) as { report_json: string } | undefined;
+    return row ? (JSON.parse(row.report_json) as QcReport) : null;
+  }
+
+  /** Measure a finished render (QC-01). Reports only what the file actually contains; nothing is stored or changed. */
+  async qc(renderId: string, signal?: AbortSignal): Promise<QcReport> {
+    const r = this.getRender(renderId);
+    const file = join(this.config.root, r.rel_path);
+    if (!existsSync(file)) throw new EngineError('NOT_FOUND', 'The rendered file is missing from disk. Render it again.');
+    // scene cuts from the composition's timeline, only when it still matches this render's length
+    let cuts: number[] | undefined;
+    try {
+      const comp = this.engine.list(r.project_id, { kind: 'composition' }).find((c) => c.lang_code === r.lang_code && c.format === r.format);
+      const tl = comp?.current_version_id ? (this.engine.getContent(comp.id) as { duration?: number; scenes?: { start: number }[] } | null) : null;
+      if (tl?.scenes && Math.abs((tl.duration ?? 0) - r.duration_seconds) <= 0.5) cuts = tl.scenes.slice(1).map((s) => s.start);
+    } catch { cuts = undefined; }
+    return qcRender(file, { duration: r.duration_seconds, width: r.width, height: r.height, fps: r.fps, has_audio: !!r.has_audio, cuts }, { ffmpeg: this.ffmpeg, ffprobe: this.ffprobe }, signal);
   }
 
   getRender(id: string): RenderRow {

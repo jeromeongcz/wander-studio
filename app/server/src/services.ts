@@ -1,4 +1,9 @@
+import { AIRuntime } from './ai-runtime.ts';
+import { validateAssignment, type WorkflowSettings, type WorkflowStage } from './workflow.ts';
 import { requireJobResources } from './job-resources.ts';
+import { CharacterSheets } from './character-sheets.ts';
+import { AI_STAGES, REASONING } from './llm-settings.ts';
+import { profileReasoning } from './ai-profiles.ts';
 import { createHash } from 'node:crypto';
 import { redact } from './redact.ts';
 import { AnimatedSvgStudio } from './animation/service.ts';
@@ -10,21 +15,24 @@ import { validateResearchShape, researchReadiness } from './studios/research.ts'
 import type { ResearchContent } from './studios/research.ts';
 import { validateScriptShape, scriptReadiness } from './studios/script.ts';
 import type { ScriptContent } from './studios/script.ts';
-import { resolveWpm, FALLBACK_WPM } from './studios/estimator.ts';
-import type { CalibrationSample } from './studios/estimator.ts';
 import { buildAdaptationPrompt, compareScripts, detectMix, languageFitWarnings, ttsText } from './studios/locales.ts';
-import type { LexiconEntry, Locale } from './studios/locales.ts';
+import type { Locale } from './studios/locales.ts';
 import { validateStoryboardShape, storyboardReadiness, draftScenes, buildStoryboardPrompt, profileFor } from './studios/storyboard.ts';
 import type { Scene, StoryboardContent } from './studios/storyboard.ts';
 import { validateCameraOverride, validateTransitionOverride } from './render/resolve.ts';
 import { validateLook } from './render/styles.ts';
 import { validateCinematic } from './studios/direction.ts';
-import { addScene } from './pipeline.ts';
+import { addScene, migrateProjectsToDirection } from './pipeline.ts';
+import { recordBasis, backfillSceneBasis } from './scene-status.ts';
+import { metered } from './ai-usage.ts';
+import { DirectionWriter } from './research/direction-writer.ts';
+import type { UsageInfo } from './ai-usage.ts';
+import { validateDirectionShape, directionReadiness, diffDirection } from './studios/animation-direction.ts';
 import { AssetService } from './assets.ts';
 import { resolveConfig } from './config.ts';
 import { AudioService, validateNarrationShape } from './audio/service.ts';
 import type { NarrationContent } from './audio/service.ts';
-import { RenderService } from './render/service.ts';
+import { RenderService, type RenderOptions } from './render/service.ts';
 import { validateTimelineShape } from './render/timeline.ts';
 import type { Timeline } from './render/timeline.ts';
 import { validateMixShape } from './audio/mix.ts';
@@ -44,11 +52,15 @@ import { JobRunner } from './jobs.ts';
 import { ResearchService } from './research/service.ts';
 import { ScriptWriter } from './research/scriptwriter.ts';
 import { SketchArtist } from './research/sketch.ts';
-import type { JobHandler } from './jobs.ts';
-import { requireHealthy, runPreflight } from './preflight.ts';
+import { ProjectLifecycle } from './project-lifecycle.ts';
+import { LocaleService } from './locale-service.ts';
+import { LexiconService } from './lexicon-service.ts';
+import { CreativePlan } from './research/creative-plan.ts';
+import { CreativeConfig } from './research/creative-config.ts';
+import { jobHandlers } from './job-handlers.ts';
+import { runPreflight } from './preflight.ts';
 import { scriptEstimate } from './studios/script.ts';
-import { mkdir, writeFile, rename, rm, readdir, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfig } from './config.ts';
 import { LLMProviderRegistry } from './providers/llm/registry.ts';
@@ -85,7 +97,14 @@ function recordOrigins(before: StoryboardContent | null, after: StoryboardConten
 }
 
 /** Studio service layer: kind-specific validation on top of the generic engine. */
+/** The workflow stages that have their own model setting and usage record. */
+export type AIStage = 'research' | 'script' | 'storyboard' | 'direction' | 'motion' | 'animation';
+
+/** Jobs that only wait on an AI provider (no rendering or encoding). With more than one job allowed at once these may overlap; everything else takes the single heavy lane. */
+const LIGHT_JOB_KINDS = new Set(['draft_direction', 'ai_correct_motion', 'research_topics', 'creative_plan']);
+
 export class Studio {
+  ai: AIRuntime;
   engine: Engine;
   config: AppConfig;
   assets: AssetService;
@@ -99,45 +118,112 @@ export class Studio {
   research: ResearchService;
   writer: ScriptWriter;
   sketches: SketchArtist;
+  directionWriter: DirectionWriter;
+  creative: CreativePlan;
+  creativeConfig: CreativeConfig;
+  characters: CharacterSheets;
   llm: LLMProviderRegistry;
   animation: AnimatedSvgStudio;
+  lifecycle: ProjectLifecycle;
+  locales: LocaleService;
+  lexicon: LexiconService;
   constructor(engine: Engine, config: Partial<AppConfig> = {}, llm?: LLMProviderRegistry) {
     this.engine = engine;
     this.config = resolveConfig(config);
     this.llm = llm ?? new LLMProviderRegistry();
+    this.lifecycle = new ProjectLifecycle(engine, this.config);
+    this.locales = new LocaleService(engine, this.config);
+    this.lexicon = new LexiconService(engine, this.config);
+    this.ai=new AIRuntime(engine);this.ai.settings=this.config.workflow;
+    this.ai.configurationHash=id=>createHash('sha256').update(canonical((id==='openrouter'?this.config.openrouter:id==='openai-compatible'?this.config.openaiCompatible:id==='ollama'?this.config.ollamaHost:this.config.llm)??null)).digest('hex');
+    this.llm.intercept=p=>this.ai.wrap(p);
     this.assets = new AssetService(engine, this.config);
     this.audio = new AudioService(engine, this.config);
     this.render = new RenderService(engine, this.assets, this.audio, this.config);
     this.archive = new ArchiveService(engine, this.config);
     this.publish = new PublishService(this);
-    this.cache = new CacheService(this.config);
+    this.cache = new CacheService(this.config,engine);
+    this.cache.isBusy = () => (engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running' AND kind IN ('render_composition','batch_render','qc_render','animated_svg_render')").get() as { n: number }).n > 0;
+    this.cache.limit = () => { const r = engine.db.prepare("SELECT value FROM app_settings WHERE key = 'cache_max_bytes'").get() as { value: string } | undefined; return this.jobs?.queue.policy().cacheMaxBytes ?? (r ? Number(r.value) : null); };
     this.templates = new TemplateService(engine);
     this.animation = new AnimatedSvgStudio(this);
-    this.jobs = new JobRunner(engine, this.jobHandlers(), (value) => this.diagnostic(value), {beforeStart:()=>requireJobResources(this.config.root, this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs});
+    this.jobs = new JobRunner(engine, jobHandlers(this), (value) => this.diagnostic(value), {beforeStart:job=>requireJobResources(this.config.root, ['render_composition','batch_render'].includes(job.kind)?{...this.config.jobResources,...this.jobs.queue.policy()}:this.config.jobResources),stallTimeoutMs:this.config.jobResources?.stallTimeoutMs,parallel:()=>{const r=engine.db.prepare("SELECT value FROM app_settings WHERE key = 'jobs_parallel'").get() as {value:string}|undefined;return r?Number(r.value):1;},heavy:(kind:string)=>!LIGHT_JOB_KINDS.has(kind)});
+    this.cache.limits = () => ({ ...this.jobs.queue.policy(), cacheMaxBytes: this.cache.limit() });
+    this.jobs.onPolicy = policy => { this.render.scheduler.configure(policy.concurrency); void this.cache.prune().catch(() => {}); };
+    this.render.scheduler.configure(this.jobs.queue.policy().concurrency);
     this.research = new ResearchService(this);
     this.writer = new ScriptWriter(this);
     this.sketches = new SketchArtist(this);
+    this.directionWriter = new DirectionWriter(this);
+    this.creativeConfig = new CreativeConfig(this);
+    this.creative = new CreativePlan(this);
+    this.characters = new CharacterSheets(engine);
+    backfillSceneBasis(engine, this.animation); // approved scene visuals from before basis tracking keep their approval; their basis is today's plan
+    migrateProjectsToDirection(engine); // projects made before the eight-step workflow gain an (unapproved) Animation Direction
+  }
+
+  /** Character sheets for the characters that this scene's Animation Direction plan names, as words for a drawing request. */
+  characterText(projectId: string, sceneId: string): string {
+    const [dir] = this.engine.list(projectId, { kind: 'animation_direction' });
+    const c = dir?.current_version_id ? (this.engine.getContent(dir.id) as { scenes?: { scene_id: string; characters?: string[] }[] } | null) : null;
+    return this.characters.textFor(projectId, c?.scenes?.find((s) => s.scene_id === sceneId)?.characters);
   }
 
   /** A queued AI job carries an immutable provider/model/configuration fingerprint, never credentials. */
-  modelForStage(stage: 'research' | 'script' | 'storyboard') {
+  modelForStage(stage: AIStage) {
     const owner = this.config.videoModelsProvider;
-    const override = owner === undefined || owner === this.llm.activeIdOrNull() ? this.config.videoModels?.[stage] : undefined;
+    const mine = owner === undefined || owner === this.llm.activeIdOrNull() ? this.config.videoModels : undefined;
+    // animated artwork and motion generation used the storyboard stage's model before it had its own setting, so that still applies
+    const override = mine?.[stage] ?? (stage === 'animation' ? mine?.storyboard : undefined);
     return override?.trim() || this.config.selectedLLMModel?.trim() || undefined;
   }
 
-  pinAI(stage?: 'research' | 'script' | 'storyboard') {
-    const provider = this.llm.active();
-    if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
-    const model = (stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null;
-    const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
-    return { provider: provider.id, model, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+  /** Where each stage's model and reasoning effort come from right now: explicit stage setting, profile, or the provider's own default. */
+  assignments() {
+    const provider = this.llm.activeIdOrNull();
+    return AI_STAGES.map((stage) => {
+      const stageModel = (this.config.videoModelsProvider === undefined || this.config.videoModelsProvider === provider ? this.config.videoModels?.[stage as AIStage] : undefined)?.trim();
+      const model = this.modelForStage(stage as AIStage) ?? null;
+      const explicit = this.config.aiReasoning?.[stage];
+      const fromProfile = profileReasoning(this.config.aiProfile ?? 'balanced', stage);
+      return { stage, provider, model, model_source: stageModel ? 'stage setting' : model ? 'global selected model' : 'provider default', reasoning: explicit ?? fromProfile ?? null, reasoning_source: explicit ? 'stage setting' : fromProfile ? `${this.config.aiProfile ?? 'balanced'} profile` : 'provider default' };
+    });
   }
 
-  resolvePinnedAI(snapshot: unknown, stage?: 'research' | 'script' | 'storyboard') {
-    const selection = this.pinAI(stage);
+  /**
+   * Precedence: this generation's explicit override, then the stage's own setting, then the profile (reasoning only), then the provider's
+   * default. An override is recorded in the pin, so the job runs with exactly what was asked and is refused if anything else changed.
+   */
+  pinAI(stage?: AIStage, override?: { model?: string; reasoning?: string }) {
+    const provider = this.llm.active();
+    if (!provider) throw new EngineError('PROVIDER_ERROR', 'Choose an AI provider in Settings first.');
+    if (override?.reasoning !== undefined && !REASONING.includes(override.reasoning)) throw new EngineError('VALIDATION', `Reasoning effort is one of: ${REASONING.join(', ')}.`);
+    if (override?.model !== undefined && (typeof override.model !== 'string' || !override.model.trim() || override.model.length > 200)) throw new EngineError('VALIDATION', 'Name the model to use for this generation.');
+    const model = override?.model?.trim() || ((stage ? this.modelForStage(stage) : this.config.selectedLLMModel) ?? null);
+    const configuration = provider.id === 'openrouter' ? this.config.openrouter : provider.id === 'openai-compatible' ? this.config.openaiCompatible : provider.id === 'ollama' ? this.config.ollamaHost : this.config.llm;
+    const reasoning = override?.reasoning ?? (stage ? this.config.aiReasoning?.[stage] ?? profileReasoning(this.config.aiProfile, stage) ?? null : null);
+    if (override && this.ai.settings?.providers[provider.id]) validateAssignment(override, this.ai.catalogs.get(provider.id) ?? [], true);
+    const policyFingerprint = this.ai.settings?.providers[provider.id] ? { workflow: { version: 1 as const, providers: { [provider.id]: structuredClone(this.ai.settings.providers[provider.id]) } } } : {};
+    const only = override && (override.model || override.reasoning) ? { override: { ...(override.model ? { model: override.model.trim() } : {}), ...(override.reasoning ? { reasoning: override.reasoning } : {}) } } : {};
+    return { provider: provider.id, model, ...(reasoning ? { reasoning } : {}), ...only, ...policyFingerprint, configurationHash: createHash('sha256').update(canonical(configuration ?? null)).digest('hex') };
+  }
+
+  resolvePinnedAI(snapshot: unknown, stage?: AIStage) {
+    const workflowPin = snapshot as (ReturnType<Studio['pinAI']> & { workflow?: WorkflowSettings }) | null;
+    if (workflowPin?.workflow) {
+      if (workflowPin.configurationHash !== this.ai.configurationHash(workflowPin.provider)) throw new EngineError('STALE','Provider credentials or endpoint changed. Start a new confirmed job; saved work is kept.');
+      const task: WorkflowStage = stage==='storyboard'?'artwork':stage==='direction'?'visualDirection':stage==='motion'?'motionCorrection':(stage??'research');
+      return { provider: this.ai.wrap(this.llm.text(workflowPin.provider),task,workflowPin.workflow,workflowPin.override), model: workflowPin.model??undefined, reasoning: workflowPin.reasoning??undefined };
+    }
+    const pinned = (snapshot && typeof snapshot === 'object' ? (snapshot as { override?: { model?: string; reasoning?: string } }).override : undefined);
+    const selection = this.pinAI(stage, pinned);
     if (!snapshot || canonical(snapshot) !== canonical(selection)) throw new EngineError('STALE', 'AI selection or configuration changed. Start a new confirmed job; saved work is kept.');
-    return { provider: this.llm.active()!, model: selection.model ?? undefined };
+    return { provider: this.ai.wrap(this.llm.active()!, 'research', this.ai.settings, pinned), model: selection.model ?? undefined, reasoning: selection.reasoning ?? undefined };
+  }
+
+  /** The provider with every text request recorded in the usage ledger (AI-DEF-10). Behaviour is otherwise identical. */
+  meter<T extends TextLLMProvider>(provider: T, info: UsageInfo): T {
+    return metered(this.engine, provider, info);
   }
 
   diagnostic(value: unknown) {
@@ -159,54 +245,6 @@ export class Studio {
   }
 
   /** Background job kinds. Heavy ones run a preflight first and report readable diagnostics when the environment cannot cope. */
-  private jobHandlers(): Record<string, JobHandler> {
-    const guard = (ctx: { signal: AbortSignal }) => {
-      if (ctx.signal.aborted) throw new EngineError('CANCELLED', 'Cancelled');
-    };
-    return {
-      render_composition: async (ctx) => {
-        await requireHealthy(this.config, { fontsOk: undefined });
-        ctx.log(`Rendering ${ctx.params.compositionId}`);
-        return this.renderComposition(ctx.params.compositionId, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
-      },
-      batch_render: async (ctx) => {
-        await requireHealthy(this.config);
-        const { langs, formats } = ctx.params as { langs?: string[]; formats?: string[] };
-        const comps = this.engine.list(ctx.job.project_id, { kind: 'composition', state: 'approved' }).filter((c) => (!langs || langs.includes(c.lang_code!)) && (!formats || formats.includes(c.format!)));
-        const items: { id: string; label: string; ok: boolean; error?: { code: string; message: string } }[] = [];
-        for (const [i, c] of comps.entries()) {
-          guard(ctx);
-          ctx.progress(i / Math.max(1, comps.length), `Rendering ${c.label}`);
-          try {
-            await this.renderComposition(c.id, ctx.params.variants ?? ['captioned', 'clean'], { reopen: ctx.params.reopen === true, signal: ctx.signal });
-            items.push({ id: c.id, label: c.label, ok: true });
-            ctx.log(`${c.label}: rendered`);
-          } catch (e) {
-            if ((e as EngineError).code === 'CANCELLED') throw e;
-            const err = e as EngineError;
-            items.push({ id: c.id, label: c.label, ok: false, error: { code: err.code ?? 'INTERNAL', message: err.message } });
-            ctx.log(`${c.label}: ${err.message}`, 'error');
-          }
-        }
-        const failed = items.filter((x) => !x.ok);
-        if (failed.length) throw new EngineError('BATCH_PARTIAL', `${failed.length} of ${items.length} renders failed; the others finished`, items);
-        return { items, note: comps.length ? undefined : 'No approved compositions to render' };
-      },
-      research_topics: async (ctx) => this.research.run(ctx.params.batchId, ctx),
-      sketch_scenes: async (ctx) => this.sketches.run(ctx),
-      animated_svg_generate: async (ctx) => this.animation.generate(ctx),
-      animated_svg_render: async (ctx) => this.animation.render(ctx),
-      align_captions: async (ctx) => {
-        guard(ctx);
-        ctx.progress(0.1, 'Matching the script words to the narration');
-        return this.alignCaptions(ctx.params.captionId, { method: ctx.params.method, reopen: ctx.params.reopen === true });
-      },
-      synthesize_narration: async (ctx) => {
-        guard(ctx);
-        return this.synthesizeNarration(ctx.params.audioId, { voice: ctx.params.voice, sectionIds: ctx.params.sectionIds, reopen: ctx.params.reopen === true, signal: ctx.signal, onProgress: ctx.progress });
-      },
-    };
-  }
 
   applyCaptionStyle(captionId: string, templateId: string, opts: { reopen?: boolean } = {}) {
     const t = this.templates.get(templateId);
@@ -226,61 +264,107 @@ export class Studio {
     return this.save(scriptId, { title: o.title, lang: o.lang, preset: o.preset, sections }, { actor: 'user' });
   }
 
-  // ---- locale registry ----
-  listLocales(): Locale[] {
-    return (this.engine.db.prepare('SELECT * FROM locales ORDER BY builtin DESC, code').all() as unknown as Locale[]).map((l) => ({ ...l }));
+  listLocales(...a: Parameters<LocaleService['listLocales']>) {
+    return this.locales.listLocales(...a);
   }
 
-  getLocale(code: string): Locale | undefined {
-    const l = this.engine.db.prepare('SELECT * FROM locales WHERE code = ?').get(code) as unknown as Locale | undefined;
-    return l && { ...l };
+  getLocale(...a: Parameters<LocaleService['getLocale']>) {
+    return this.locales.getLocale(...a);
   }
 
-  upsertLocale(code: string, name: string, bcp47: string, defaultWpm: number): Locale {
-    if (!LOCALE_CODE.test(code)) throw new EngineError('VALIDATION', 'Locale code must be lowercase letters/digits/-/_ (2-16 chars)');
-    if (!name.trim() || !bcp47.trim()) throw new EngineError('VALIDATION', 'name and bcp47 are required');
-    if (!(defaultWpm >= 60 && defaultWpm <= 300)) throw new EngineError('VALIDATION', 'default_wpm must be between 60 and 300');
-    const existing = this.getLocale(code);
-    if (existing?.builtin) throw new EngineError('PROTECTED', `Built-in locale ${code} cannot be modified`);
-    this.engine.db
-      .prepare('INSERT INTO locales (code, name, bcp47, default_wpm, builtin) VALUES (?,?,?,?,0) ON CONFLICT(code) DO UPDATE SET name = excluded.name, bcp47 = excluded.bcp47, default_wpm = excluded.default_wpm')
-      .run(code, name.trim(), bcp47.trim(), Math.round(defaultWpm));
-    return this.getLocale(code)!;
+  upsertLocale(...a: Parameters<LocaleService['upsertLocale']>) {
+    return this.locales.upsertLocale(...a);
   }
 
-  assertLocales(codes: string[]) {
-    const unknown = codes.filter((c) => !this.getLocale(c));
-    if (unknown.length) throw new EngineError('VALIDATION', `Unregistered locale(s): ${unknown.join(', ')}`);
+  assertLocales(...a: Parameters<LocaleService['assertLocales']>) {
+    return this.locales.assertLocales(...a);
   }
 
-  defaultWpm(lang: string): number {
-    return this.getLocale(lang)?.default_wpm ?? FALLBACK_WPM;
+  defaultWpm(...a: Parameters<LocaleService['defaultWpm']>) {
+    return this.locales.defaultWpm(...a);
   }
 
-  // ---- calibration ----
-  samples(lang: string): CalibrationSample[] {
-    return this.engine.db.prepare('SELECT words, seconds FROM speech_calibration WHERE lang_code = ? ORDER BY created_at DESC LIMIT 50').all(lang) as unknown as CalibrationSample[];
+  samples(...a: Parameters<LocaleService['samples']>) {
+    return this.locales.samples(...a);
   }
 
-  addCalibration(lang: string, words: number, seconds: number) {
-    if (!(words >= 5) || !(seconds > 0)) throw new EngineError('VALIDATION', 'Calibration needs words >= 5 and seconds > 0');
-    this.engine.db.prepare('INSERT INTO speech_calibration (id, lang_code, words, seconds, created_at) VALUES (?,?,?,?,?)').run(ulid(), lang, words, seconds, new Date().toISOString());
-    return this.wpm(lang);
+  addCalibration(...a: Parameters<LocaleService['addCalibration']>) {
+    return this.locales.addCalibration(...a);
   }
 
-  wpm(lang: string) {
-    return resolveWpm(lang, this.samples(lang), this.defaultWpm(lang));
+  wpm(...a: Parameters<LocaleService['wpm']>) {
+    return this.locales.wpm(...a);
   }
+
+
+
+
+
+
+
+
 
   // ---- saving and review ----
-  save(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean } = {}) {
-    return this.engine.tx(() => {
+  /** Restore an earlier version as a new one. A direction goes through its own save so only the scenes it changes are revised. */
+  restoreVersion(id: string, versionId: string) {
+    const a = this.engine.get(id);
+    if (a.kind !== 'animation_direction') return this.engine.restoreVersion(id, versionId, { actor: 'user' });
+    const v = this.engine.db.prepare('SELECT content_json FROM versions WHERE id = ? AND artifact_id = ?').get(versionId, id) as { content_json: string } | undefined;
+    if (!v) throw new EngineError('NOT_FOUND', `Version ${versionId} not found for artifact ${id}`);
+    return this.save(id, JSON.parse(v.content_json), { actor: 'user', reopen: true });
+  }
+
+  save(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean; baseVersionId?: string; provenance?: { provider?: string | null; model?: string | null; reasoning?: string | null; job_id?: string | null } } = {}) {
+    const { provenance, ...saveOpts } = opts;
+    const result = this.engine.tx(() => {
       const a = this.engine.get(id);
+      // optimistic concurrency: a second tab or device that opened an older version must not silently overwrite a newer one
+      if (opts.baseVersionId !== undefined && (a.current_version_id ?? '') !== opts.baseVersionId) {
+        throw new EngineError('EDIT_CONFLICT', 'This was changed somewhere else after you opened it. Reload to see the latest version; your edit was not saved.');
+      }
       const actor = opts.actor ?? 'user';
       this.validateShape(a, content, actor);
       // A refused or failing save rolls back everything, including scene-artifact sync.
+      if (a.kind === 'animation_direction') return this.saveDirection(a, content, { ...saveOpts, actor });
       const toSave = a.kind === 'storyboard' ? this.prepareStoryboard(a, content, actor) : content;
-      return this.engine.saveVersion(id, toSave, { ...opts, actor });
+      return this.engine.saveVersion(id, toSave, { ...saveOpts, actor });
+    });
+    // which provider, model and effort wrote this version (only for AI saves, only when something was saved)
+    const saved = result as { versionId?: string; changed?: boolean };
+    if (provenance && saved.versionId && saved.changed !== false) this.engine.noteVersion(saved.versionId, provenance);
+    return result;
+  }
+
+  /**
+   * Saves a direction and marks only the scenes it really changed for revision (with their compositions), not every
+   * scene. Unchanged scenes keep their approvals; motion-only edits are labelled so the artwork is not redone.
+   */
+  private saveDirection(a: Artifact, content: unknown, opts: { actor: Actor; reopen?: boolean }) {
+    const next = validateDirectionShape(content);
+    const prev = a.current_version_id ? (this.engine.getContent(a.id) as ReturnType<typeof validateDirectionShape>) : null;
+    const r = this.engine.saveVersion(a.id, next, { ...opts, invalidate: false });
+    if (!r.changed) return r;
+    const invalidated: string[] = [];
+    const assets = this.engine.list(a.project_id, { kind: 'scene_asset' });
+    for (const hit of diffDirection(prev, next)) {
+      if (!hit.artwork && !hit.motion) continue;
+      const asset = assets.find((x) => x.scene_id === hit.scene_id);
+      if (asset) invalidated.push(...this.engine.invalidate(asset.id, `Animation direction changed (${hit.changes.join(', ')}); ${hit.artwork ? 'artwork and motion' : 'motion only, artwork kept'}`));
+    }
+    return { ...r, invalidated };
+  }
+
+  /** Preview of what saving this direction would mark for revision, so the person can decide first. */
+  directionImpact(id: string, content: unknown) {
+    const a = this.engine.get(id);
+    if (a.kind !== 'animation_direction') throw new EngineError('VALIDATION', 'Not an animation direction');
+    const next = validateDirectionShape(content);
+    const prev = a.current_version_id ? (this.engine.getContent(a.id) as ReturnType<typeof validateDirectionShape>) : null;
+    const assets = this.engine.list(a.project_id, { kind: 'scene_asset' });
+    return diffDirection(prev, next).map((h) => {
+      const asset = assets.find((x) => x.scene_id === h.scene_id);
+      const workExists = !!asset && (asset.state === 'approved' || asset.state === 'awaiting_review');
+      return { ...h, asset_state: asset?.state ?? null, would_revise: workExists && (h.artwork || h.motion), approved_asset_affected: asset?.state === 'approved' && (h.artwork || h.motion) };
     });
   }
 
@@ -325,7 +409,8 @@ export class Studio {
         const problems = checkAgainstScript(t.words, script);
         if (problems.length) throw new EngineError('VALIDATION', 'Caption text must match the approved script', problems);
       }
-    } else if (a.kind === 'composition') validateTimelineShape(content);
+    } else if (a.kind === 'animation_direction') validateDirectionShape(content);
+    else if (a.kind === 'composition') validateTimelineShape(content);
     else if (a.kind === 'script_lang') {
       const s = validateScriptShape(content);
       // Per-language isolation: a language's script artifact only ever holds that language.
@@ -362,6 +447,7 @@ export class Studio {
       else if (a.kind === 'audio') r = this.audio.readiness(validateNarrationShape(content), this.scriptSections(a) ?? []);
       else if (a.kind === 'caption') r = await this.captionReadiness(a, content as CaptionTrack);
       else if (a.kind === 'composition') r = this.compositionReadiness(a, content);
+      else if (a.kind === 'animation_direction') r = directionReadiness(validateDirectionShape(content), this.storyboardSceneIds(a.project_id));
       else if (a.kind === 'scene_asset') r = this.assets.sceneReadiness(a.project_id, content, this.plannedAssetType(a));
       else if (a.kind === 'storyboard') {
         const base = this.storyboardBase(a);
@@ -375,6 +461,12 @@ export class Studio {
     }
     this.engine.submitForReview(id, actor);
     return { warnings };
+  }
+
+  private storyboardSceneIds(projectId: string): string[] {
+    const [sb] = this.engine.list(projectId, { kind: 'storyboard' });
+    const c = sb && (this.engine.getContent(sb.id) as StoryboardContent | null);
+    return c ? c.scenes.flatMap((s) => (s.scene_id ? [s.scene_id] : [])) : [];
   }
 
   private languageReadiness(a: Artifact, c: ScriptContent) {
@@ -393,6 +485,29 @@ export class Studio {
   }
 
   // ---- localization workflow ----
+  /**
+   * Bring an existing language version in line with the approved base script after the base was rewritten. Adapted sections whose id still
+   * exists in the base are kept exactly as written; sections the base no longer has are dropped; base sections it lacks are copied in from
+   * the base (a starting point to adapt, not a translation). If any adapted text was kept it is still marked as adapted from the older base
+   * version, so the "compare and re-check" warning stays: the base wording behind it may have changed. Approved work is protected: the
+   * save refuses unless the language was already reopened.
+   */
+  reconcileLanguage(scriptLangId: string): { versionId: string; kept: number; dropped: number; added: number } {
+    const a = this.engine.get(scriptLangId);
+    if (a.kind !== 'script_lang') throw new EngineError('VALIDATION', 'Not a language script artifact');
+    const { artifact: base, content: b } = this.baseOf(a);
+    if (base.state !== 'approved' || !b) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before updating a language version from it');
+    const current = a.current_version_id ? (this.engine.getContent(scriptLangId) as ScriptContent | null) : null;
+    if (!current) return { ...this.seedFromBase(scriptLangId), kept: 0, dropped: 0, added: b.sections.length };
+    const have = new Map(current.sections.map((x) => [x.id, x]));
+    const baseIds = new Set(b.sections.map((x) => x.id));
+    const sections = b.sections.map((x) => (have.has(x.id) ? { ...have.get(x.id)!, kind: x.kind } : { id: x.id, kind: x.kind, text: x.text }));
+    const kept = b.sections.filter((x) => have.has(x.id)).length;
+    const draft: ScriptContent = { ...current, preset: b.preset, target_seconds: b.target_seconds, sections, source_version_id: kept ? current.source_version_id : base.current_version_id! };
+    const r = this.save(scriptLangId, draft, { actor: 'system' }) as { versionId: string };
+    return { versionId: r.versionId, kept, dropped: current.sections.filter((x) => !baseIds.has(x.id)).length, added: b.sections.length - kept };
+  }
+
   /** Create a starting draft for a language from the approved base script (a copy to adapt, by hand or via a pasted LLM answer). */
   seedFromBase(scriptLangId: string): { versionId: string } {
     const a = this.engine.get(scriptLangId);
@@ -420,7 +535,7 @@ export class Studio {
     if (!b) throw new EngineError('NO_VERSION', 'The base script has no content yet');
     const target = this.getLocale(a.lang_code!);
     if (!target) throw new EngineError('VALIDATION', `Locale ${a.lang_code} is not registered`);
-    return buildAdaptationPrompt({ target, baseLang: b.lang, title: b.title, sections: b.sections.map(({ id, kind, text }) => ({ id, kind, text })), notes });
+    return buildAdaptationPrompt({ target, baseLang: b.lang, title: b.title, sections: b.sections.map(({ id, kind, text }) => ({ id, kind, text })), notes, ending: b.ending_style });
   }
 
   compare(scriptLangId: string) {
@@ -443,36 +558,21 @@ export class Studio {
     return { ...detectMix(text), warnings: languageFitWarnings(content.lang, text), heuristic: true };
   }
 
-  // ---- pronunciation ----
-  listLexicon(projectId: string, lang: string): (LexiconEntry & { id: string })[] {
-    return (this.engine.db.prepare('SELECT id, term, respelling FROM pronunciation_entries WHERE project_id = ? AND lang_code = ? ORDER BY term').all(projectId, lang) as any[]).map((r) => ({ ...r }));
+  listLexicon(...a: Parameters<LexiconService['listLexicon']>) {
+    return this.lexicon.listLexicon(...a);
   }
 
-  /** Changing pronunciation changes how narration is generated, so it marks that language's audio (and downstream) for revision. Display text and other languages are untouched. */
-  private lexiconChanged(projectId: string, lang: string): string[] {
-    const [audio] = this.engine.list(projectId, { kind: 'audio', lang_code: lang });
-    return audio ? this.engine.invalidate(audio.id, 'Pronunciation lexicon changed') : [];
+  setLexicon(...a: Parameters<LexiconService['setLexicon']>) {
+    return this.lexicon.setLexicon(...a);
   }
 
-  setLexicon(projectId: string, lang: string, term: string, respelling: string) {
-    if (!term.trim() || !respelling.trim()) throw new EngineError('VALIDATION', 'term and respelling are required');
-    if (!this.engine.getProject(projectId).languages.includes(lang)) throw new EngineError('VALIDATION', `Project has no language ${lang}`);
-    return this.engine.tx(() => {
-      this.engine.db
-        .prepare('INSERT INTO pronunciation_entries (id, project_id, lang_code, term, respelling, created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id, lang_code, term) DO UPDATE SET respelling = excluded.respelling')
-        .run(ulid(), projectId, lang, term.trim(), respelling.trim(), new Date().toISOString());
-      return { invalidated: this.lexiconChanged(projectId, lang) };
-    });
+  deleteLexicon(...a: Parameters<LexiconService['deleteLexicon']>) {
+    return this.lexicon.deleteLexicon(...a);
   }
 
-  deleteLexicon(entryId: string) {
-    return this.engine.tx(() => {
-      const e = this.engine.db.prepare('SELECT project_id, lang_code FROM pronunciation_entries WHERE id = ?').get(entryId) as { project_id: string; lang_code: string } | undefined;
-      if (!e) throw new EngineError('NOT_FOUND', 'Lexicon entry not found');
-      this.engine.db.prepare('DELETE FROM pronunciation_entries WHERE id = ?').run(entryId);
-      return { invalidated: this.lexiconChanged(e.project_id, e.lang_code) };
-    });
-  }
+
+
+
 
   ttsPreview(scriptLangId: string) {
     const { a, content } = this.scriptLang(scriptLangId);
@@ -492,14 +592,88 @@ export class Studio {
   }
 
   /** Create a deterministic draft storyboard from the approved base script. Visual descriptions are skeletons (draft: true) for a human or pasted-LLM creative pass. */
-  seedStoryboard(storyboardId: string, sceneSeconds?: number) {
+  /**
+   * Bring an existing storyboard in line with the approved base script after the script was rewritten. Scenes whose script section still
+   * exists are kept exactly as the person left them; scenes that point at sections that are gone are dropped; sections with no scene get a
+   * newly drafted one. Scene ids of kept scenes do not change, so their pictures and approvals stay attached. The earlier version stays in
+   * history. An approved storyboard is protected: it needs to be reopened first (the save refuses otherwise).
+   */
+  reconcileStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown; ending?: string } = {}) {
+    const a = this.engine.get(storyboardId);
+    const { artifact: base, content: b } = this.storyboardBase(a);
+    if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before updating the storyboard from it');
+    const current = a.current_version_id ? (this.engine.getContent(storyboardId) as StoryboardContent | null) : null;
+    if (!current) return this.seedStoryboard(storyboardId, sceneSeconds, opts);
+    const sectionIds = new Set(b.sections.map((x) => x.id));
+    const kept = current.scenes.filter((sc) => sectionIds.has(sc.script_segment_id));
+    const dropped = current.scenes.length - kept.length;
+    const covered = new Set(kept.map((sc) => sc.script_segment_id));
+    const category = this.engine.getProject(a.project_id).category ?? undefined;
+    const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined, ending: (opts.ending as never) });
+    const fresh = draft.scenes.filter((sc) => !covered.has(sc.script_segment_id));
+    const scenes = b.sections.flatMap((sec) => [...kept.filter((sc) => sc.script_segment_id === sec.id), ...fresh.filter((sc) => sc.script_segment_id === sec.id)]);
+    const result = this.save(storyboardId, { ...current, scenes }, { actor: 'system' });
+    return { ...result, kept: kept.length, dropped, added: fresh.length };
+  }
+
+  /**
+   * Draft the chosen scenes again from the script (their scene ids, order and script sections stay; everything the draft writes is replaced).
+   * Other scenes are untouched. Deterministic: no AI request. The earlier version stays in history; approved work needs reopening first.
+   */
+  redraftStoryboardScenes(storyboardId: string, sceneIds: string[], opts: { sceneSeconds?: number; draft?: boolean; cinematic?: unknown; ending?: string } = {}) {
+    const a = this.engine.get(storyboardId);
+    const { artifact: base, content: b } = this.storyboardBase(a);
+    if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before redrafting scenes from it');
+    const current = a.current_version_id ? (this.engine.getContent(storyboardId) as StoryboardContent | null) : null;
+    if (!current) throw new EngineError('NO_VERSION', 'Draft the storyboard first');
+    const wanted = new Set(sceneIds);
+    if (![...wanted].every((id) => current.scenes.some((sc) => sc.scene_id === id))) throw new EngineError('VALIDATION', 'Unknown scene');
+    const category = this.engine.getProject(a.project_id).category ?? undefined;
+    const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds: opts.sceneSeconds, direction: saved ? validateCinematic(saved) : undefined, ending: (opts.ending as never) });
+    const seen = new Map<string, number>();
+    let redrafted = 0;
+    const scenes = current.scenes.map((sc) => {
+      const n = seen.get(sc.script_segment_id) ?? 0;
+      seen.set(sc.script_segment_id, n + 1);
+      if (!wanted.has(sc.scene_id!)) return sc;
+      const fresh = draft.scenes.filter((d) => d.script_segment_id === sc.script_segment_id)[n] ?? draft.scenes.find((d) => d.script_segment_id === sc.script_segment_id);
+      if (!fresh) return sc;
+      redrafted++;
+      return { ...fresh, scene_id: sc.scene_id, order_index: sc.order_index, script_segment_id: sc.script_segment_id };
+    });
+    const result = this.save(storyboardId, { ...current, scenes }, { actor: 'system' });
+    return { ...result, redrafted };
+  }
+
+  /**
+   * Which kind of visual a scene is being made as in Visuals & Animation: a still image or an animated SVG. It is a saved choice per scene
+   * (the screen shows only that workspace) and nothing else: no artifact changes state, no asset is touched or removed, and nothing is
+   * generated. Both sets of assets stay as they are, so switching back shows them again.
+   */
+  setSceneVisualMode(projectId: string, sceneId: string, mode: unknown) {
+    if (mode !== 'still' && mode !== 'animated') throw new EngineError('VALIDATION', 'The visual is either "still" or "animated"');
+    const [sb] = this.engine.list(projectId, { kind: 'storyboard' });
+    const c = sb?.current_version_id ? (this.engine.getContent(sb.id) as StoryboardContent | null) : null;
+    if (!c?.scenes.some((sc) => sc.scene_id === sceneId)) throw new EngineError('NOT_FOUND', 'Scene not found');
+    const p = this.engine.getProject(projectId);
+    const current = (p.settings as { sceneVisual?: Record<string, string> }).sceneVisual ?? {};
+    const known = new Set(c.scenes.map((sc) => sc.scene_id!));
+    const next = Object.fromEntries(Object.entries({ ...current, [sceneId]: mode }).filter(([id]) => known.has(id)));
+    this.engine.db.prepare('UPDATE projects SET settings_json = ? WHERE id = ?').run(JSON.stringify({ ...p.settings, sceneVisual: next }), projectId);
+    return next;
+  }
+
+  seedStoryboard(storyboardId: string, sceneSeconds?: number, opts: { draft?: boolean; cinematic?: unknown; ending?: string } = {}) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);
     if (a.current_version_id) throw new EngineError('VALIDATION', 'This storyboard already has content; edit it instead of reseeding');
-    if (base.state !== 'approved' || !b) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before generating a storyboard');
+    // `draft` (the Creative Studio pipeline) plans from a saved script that is still waiting for approval; nothing is approved by doing so
+    if (!b || (base.state !== 'approved' && !opts.draft)) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before generating a storyboard');
     const category = this.engine.getProject(a.project_id).category ?? undefined;
-    const saved = this.engine.getProject(a.project_id).settings.cinematic;
-    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
+    const saved = opts.cinematic ?? this.engine.getProject(a.project_id).settings.cinematic;
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined, ending: (opts.ending as never) });
     return this.save(storyboardId, draft, { actor: 'system' });
   }
 
@@ -602,11 +776,11 @@ export class Studio {
   }
 
   /** Link assets to a scene. Saving the scene's asset artifact invalidates its compositions; an approved scene needs reopen. */
-  setSceneAssets(sceneId: string, links: { asset_id: string; role?: string }[], primary: string, opts: { reopen?: boolean } = {}) {
+  setSceneAssets(sceneId: string, links: { asset_id: string; role?: string }[], primary: string, opts: { reopen?: boolean; baseVersionId?: string } = {}) {
     const art = this.sceneArtifact(sceneId);
     this.assets.checkSceneLinks(art.project_id, links, primary);
     const content = { assets: links.map((l) => ({ asset_id: l.asset_id, role: l.role ?? (l.asset_id === primary ? 'primary' : 'overlay') })), primary_asset_id: primary };
-    return this.save(art.id, content, { actor: 'user', reopen: opts.reopen });
+    return this.save(art.id, content, { actor: 'user', reopen: opts.reopen, baseVersionId: opts.baseVersionId });
   }
 
   sceneImagePrompt(sceneId: string, providerId = 'manual-prompt') {
@@ -671,7 +845,9 @@ export class Studio {
   /** User approval plus the follow-ups it implies: audio approval anchors scene timing and calibrates speech rate. */
   approve(id: string, note?: string) {
     const a = this.engine.get(id);
+    if (a.kind === 'scene_asset') this.creativeConfig.requireComplete(a.project_id, 'approving scene artwork'); // direct API calls cannot skip the creative plan
     this.engine.approve(id, { actor: 'user', note });
+    if (a.kind === 'scene_asset') recordBasis(this.engine, this.engine.get(id), this.animation);
     if (a.kind === 'audio' || a.kind === 'caption') this.anchorScenes(a.project_id, a.lang_code!);
     if (a.kind === 'audio') this.calibrateFromAudio(a);
   }
@@ -749,10 +925,10 @@ export class Studio {
     return { clip, ...this.save(audioId, { ...prev, chunks }, { actor: 'user', reopen: opts.reopen }) };
   }
 
-  setMix(audioId: string, mix: unknown, opts: { reopen?: boolean } = {}) {
+  setMix(audioId: string, mix: unknown, opts: { reopen?: boolean; baseVersionId?: string } = {}) {
     const prev = this.engine.getContent(audioId) as NarrationContent | null;
     if (!prev) throw new EngineError('NO_VERSION', 'Add narration before configuring the mix');
-    return this.save(audioId, { ...prev, mix: validateMixShape(mix) as MixSpec }, { actor: 'user', reopen: opts.reopen });
+    return this.save(audioId, { ...prev, mix: validateMixShape(mix) as MixSpec }, { actor: 'user', reopen: opts.reopen, baseVersionId: opts.baseVersionId });
   }
 
   whisperStatus() {
@@ -897,7 +1073,7 @@ export class Studio {
     return this.save(compId, this.render.build(compId, undefined, { overrides_all: all }), { actor: 'user', reopen: opts.reopen });
   }
 
-  async renderComposition(compId: string, variants: ('captioned' | 'clean')[], opts: { reopen?: boolean; signal?: AbortSignal; onProgress?: (pct: number, msg: string) => void } = {}) {
+  async renderComposition(compId: string, variants: ('captioned' | 'clean')[], opts: RenderOptions & { reopen?: boolean } = {}) {
     const comp = this.engine.get(compId);
     if (comp.kind !== 'composition') throw new EngineError('VALIDATION', 'Not a composition artifact');
     const finalArt = this.engine.list(comp.project_id, { kind: 'final_render', lang_code: comp.lang_code ?? undefined, format: comp.format ?? undefined })[0];
@@ -911,7 +1087,7 @@ export class Studio {
         throw new EngineError('PROTECTED', 'The final render is approved; pass reopen to render again');
       }
     };
-    const result = await this.render.render(compId, variants, { signal: opts.signal, onProgress: opts.onProgress, beforeStart: requireCurrent });
+    const result = await this.render.render(compId, variants, { ...opts, beforeStart: requireCurrent });
     requireCurrent();
     if (finalArt) {
       const prev = (this.engine.getContent(finalArt.id) as { renders?: Record<string, unknown>[] } | null)?.renders ?? [];
@@ -922,75 +1098,14 @@ export class Studio {
     return result;
   }
 
-  // ---- deleting a project ----
-  private async dirSize(dir: string): Promise<{ files: number; bytes: number }> {
-    let files = 0;
-    let bytes = 0;
-    if (!existsSync(dir)) return { files, bytes };
-    for (const e of await readdir(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) {
-        const r = await this.dirSize(p);
-        files += r.files;
-        bytes += r.bytes;
-      } else if (e.isFile()) {
-        files++;
-        bytes += (await stat(p)).size;
-      }
-    }
-    return { files, bytes };
+  deletionPreview(...a: Parameters<ProjectLifecycle['deletionPreview']>) {
+    return this.lifecycle.deletionPreview(...a);
   }
 
-  /** What deleting a project would remove, shown to the person before they confirm. */
-  async deletionPreview(projectId: string) {
-    const p = this.engine.getProject(projectId);
-    const count = (sql: string) => (this.engine.db.prepare(sql).get(projectId) as { n: number }).n;
-    const disk = await this.dirSize(join(this.config.root, 'projects', `proj_${projectId}`));
-    return {
-      id: p.id,
-      name: p.name,
-      artifacts: count('SELECT COUNT(*) AS n FROM artifacts WHERE project_id = ?'),
-      approved: count("SELECT COUNT(*) AS n FROM artifacts WHERE project_id = ? AND state = 'approved'"),
-      assets: count('SELECT COUNT(*) AS n FROM assets WHERE project_id = ?'),
-      audio_clips: count('SELECT COUNT(*) AS n FROM audio_clips WHERE project_id = ?'),
-      renders: count('SELECT COUNT(*) AS n FROM renders WHERE project_id = ?'),
-      active_jobs: count("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND state IN ('queued','running')"),
-      files: disk.files,
-      bytes: disk.bytes,
-      keeps: ['Items you added to the shared library', 'Export packages and archives already saved under exports/'],
-    };
+  deleteProject(...a: Parameters<ProjectLifecycle['deleteProject']>) {
+    return this.lifecycle.deleteProject(...a);
   }
 
-  /**
-   * Permanently delete a project and its files. Irreversible, so it needs the exact project name, and it
-   * refuses while the project has queued or running jobs. Files are moved aside first and only removed after
-   * the database change succeeds; if the database change fails they are moved back.
-   */
-  async deleteProject(projectId: string, confirmName: unknown) {
-    const p = this.engine.getProject(projectId);
-    if (typeof confirmName !== 'string' || confirmName !== p.name) throw new EngineError('VALIDATION', 'Type the project name exactly to confirm deletion');
-    const active = (this.engine.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ? AND state IN ('queued','running')").get(projectId) as { n: number }).n;
-    if (active) throw new EngineError('BUSY', `This project has ${active} queued or running job(s). Cancel them or wait, then try again.`);
-    const dir = join(this.config.root, 'projects', `proj_${projectId}`);
-    const trash = join(this.config.root, 'cache', `trash_${ulid()}`);
-    let moved = false;
-    if (existsSync(dir)) {
-      await mkdir(join(this.config.root, 'cache'), { recursive: true });
-      await rename(dir, trash);
-      moved = true;
-    }
-    try {
-      this.engine.tx(() => {
-        const scenes = this.engine.db.prepare('SELECT scene_id FROM artifacts WHERE project_id = ? AND scene_id IS NOT NULL').all(projectId) as { scene_id: string }[];
-        for (const s of scenes) this.engine.db.prepare('DELETE FROM scene_timing WHERE scene_id = ?').run(s.scene_id);
-        this.engine.db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
-      });
-    } catch (e) {
-      if (moved) await rename(trash, dir);
-      throw e;
-    }
-    let cleanup: 'removed' | 'left in cache' = 'removed';
-    if (moved) await rm(trash, { recursive: true, force: true }).catch(() => (cleanup = 'left in cache'));
-    return { deleted: true, name: p.name, files_removed: moved, cleanup };
-  }
+
+
 }

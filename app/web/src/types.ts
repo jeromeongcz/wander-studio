@@ -19,7 +19,7 @@ export interface Project {
   id: string;
   name: string;
   category: string | null;
-  settings: { formats?: string[]; animatedSvg?: Partial<AnimatedSvgSettings>; cinematic?: { camera?: string; style?: string; transition?: string; custom_text?: string } };
+  settings: { sceneVisual?: Record<string, 'still' | 'animated'>; formats?: string[]; animatedSvg?: Partial<AnimatedSvgSettings>; cinematic?: { camera?: string; style?: string; transition?: string; custom_text?: string } };
   languages: string[];
   artifacts: Artifact[];
 }
@@ -39,4 +39,4 @@ export const langName = (c: string) => LANG_LABEL[c] ?? c;
 export const FORMAT_LABEL: Record<string, string> = { vertical_9x16: 'Vertical 9:16', horizontal_16x9: 'Horizontal 16:9', square_1x1: 'Square 1:1' };
 export const formatName = (f: string) => FORMAT_LABEL[f] ?? f;
 export const ASSET_TYPES = ['ai_image', 'stock_photo', 'stock_video', 'illustration', 'background', 'map', 'infographic', 'icon', 'character', 'prop', 'motion_graphic', 'text_overlay'];
-export const SECTION_KINDS = ['hook', 'intro', 'main', 'payoff', 'cta', 'other'];
+export const SECTION_KINDS = ['hook', 'setup', 'intro', 'main', 'development', 'climax', 'payoff', 'closing', 'cta', 'other'];

@@ -7,6 +7,7 @@ import { EngineError } from '../../engine.ts';
  * Health status (ok/detail/latency/lastError) is cached per provider for the Settings UI.
  */
 export class LLMProviderRegistry {
+  intercept?: (provider:TextLLMProvider)=>TextLLMProvider;
   private providers = new Map<string, LLMProvider>();
   private activeId: string | null = null;
   private fallbackId: string | null = null;
@@ -34,14 +35,14 @@ export class LLMProviderRegistry {
   text(id: string): TextLLMProvider {
     const p = this.get(id);
     if (!('generateText' in p)) throw new Error(`Provider "${id}" does not support text generation`);
-    return p as TextLLMProvider;
+    return this.intercept?.(p as TextLLMProvider) ?? p as TextLLMProvider;
   }
 
   active(): TextLLMProvider | null {
     if (!this.activeId) return null;
     const p = this.providers.get(this.activeId);
     if (!p || !('generateText' in p)) return null;
-    return p as TextLLMProvider;
+    return this.intercept?.(p as TextLLMProvider) ?? p as TextLLMProvider;
   }
 
   activeIdOrNull(): string | null {
@@ -52,7 +53,7 @@ export class LLMProviderRegistry {
     if (!this.fallbackId) return null;
     const p = this.providers.get(this.fallbackId);
     if (!p || !('generateText' in p)) return null;
-    return p as TextLLMProvider;
+    return this.intercept?.(p as TextLLMProvider) ?? p as TextLLMProvider;
   }
 
   fallbackIdOrNull(): string | null {

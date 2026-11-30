@@ -1,3 +1,7 @@
+import { compileCharacter } from './character-presets.ts';
+import { bakeChain } from './ik-chain.ts';
+import { compileEnvironment } from './environment-presets.ts';
+import { compileCamera } from './camera-presets.ts';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { SaxesParser } from 'saxes';
@@ -101,7 +105,7 @@ export function parseArtwork(svg: unknown): Drawing {
 const record=(v:unknown):Record<string,any>=>v!==null && typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:bad('Expected a JSON object.');
 const number=(v:unknown,min:number,max:number):number=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max?v:bad('Invalid animation number.');
 const pair=(v:unknown,min:number,max:number):[number,number]=>Array.isArray(v)&&v.length===2?[number(v[0],min,max),number(v[1],min,max)]:bad('Expected [x,y].');
-type MotionValue=number|[number,number]|string;
+export type MotionValue=number|[number,number]|string;
 function pathParts(s:unknown){
   if(typeof s!=='string'||s.length>3500||!/^M/.test(s))return bad('Path deformation needs a bounded absolute SVG path.');
   const tokens=s.match(/[MLCQZ]|[+-]?(?:\d+(?:\.\d*)?|\.\d+)/g)??[];
@@ -155,6 +159,23 @@ function compileIK(value:unknown,d:Drawing):unknown[] {
       ...track,
       id: 'ik-v1-' + createHash('sha256').update(track.target + ' ' + track.property).digest('hex').slice(0,22),
     }));
+  });
+}
+
+function compileIKChains(value:unknown,d:Drawing):unknown[] {
+  if(value===undefined)return [];
+  if(!Array.isArray(value)||value.length>8)return bad('Use at most 8 IK chains.');
+  return value.flatMap((entry:unknown)=>{
+    const spec=record(entry);
+    const groups=Array.isArray(spec.groups)?spec.groups:bad('Name the bones of the IK chain.') as never;
+    const els=groups.map((g:unknown)=>typeof g==='string'?drawingTarget(d,g):undefined);
+    if(els.some((e:DrawingElement|undefined)=>e?.tag!=='g'||e.attr.transform))return bad('IK chain bones must be named, untransformed groups.');
+    for(let i=1;i<els.length;i++){
+      let parent=els[i]!.parent;
+      while(parent&&parent!==els[i-1]){if(parent.attr.transform)return bad('IK chain bones cannot cross an intermediate SVG transform.');parent=parent.parent;}
+      if(parent!==els[i-1])return bad('Each IK chain bone must be nested in the one before it.');
+    }
+    return bakeChain(spec as never).tracks.map(track=>({...track,id:'ik-v1-'+createHash('sha256').update(track.target+' '+track.property).digest('hex').slice(0,22)}));
   });
 }
 
@@ -213,7 +234,7 @@ function compileCycles(value:unknown,duration:number):unknown[] {
 export function readMotion(input:unknown,d:Drawing):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
-  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration)];
+  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileIKChains(o.ikChains,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d)];
   const walk=bakeWalk(o.walk,d,duration);
   for(const entry of authored){
     const t=record(entry);
@@ -295,6 +316,8 @@ function value(t:MotionTrack,sec:number):MotionValue {
   return Array.isArray(a.value)&&Array.isArray(b.value)?[lerp(a.value[0],b.value[0]),lerp(a.value[1],b.value[1])]:lerp(a.value as number,b.value as number);
 }
 const fmt=(x:number)=>Number(x.toFixed(4));
+/** The value of a track at a moment, exactly as the renderer interpolates it (easing included). */
+export function sampleTrack(track:MotionTrack,sec:number):MotionValue{return value(track,sec);}
 type FrameOptions = {hiddenTargets?:readonly string[]};
 
 /** Serialize static subtrees once for an export while retaining byte-identical frame output. */

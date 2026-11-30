@@ -1,3 +1,4 @@
+import { repairGenerated } from '../local-repair.ts';
 import { EngineError } from '../engine.ts';
 
 export const CONFIDENCE = ['well-documented', 'disputed', 'legend'] as const;
@@ -69,7 +70,7 @@ export function parseModelJson(text: string): unknown {
   const last = t.lastIndexOf(close);
   if (last <= first) throw new EngineError('PROVIDER_ERROR', 'The answer contained incomplete JSON');
   try {
-    return JSON.parse(t.slice(first, last + 1));
+    return repairGenerated(t.slice(first,last+1),'json',JSON.parse).value;
   } catch {
     throw new EngineError('PROVIDER_ERROR', 'The answer was not valid JSON');
   }
