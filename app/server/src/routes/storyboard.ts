@@ -22,6 +22,10 @@ export function registerStoryboardRoutes(app: FastifyInstance, { studio, engine 
     const s = body(req).scene_seconds;
     return reply.status(201).send(studio.seedStoryboard((req.params as { id: string }).id, typeof s === 'number' ? s : undefined));
   });
+  app.post('/artifacts/:id/reconcile-storyboard', async (req) => {
+    const s = body(req).scene_seconds;
+    return studio.reconcileStoryboard((req.params as { id: string }).id, typeof s === 'number' ? s : undefined);
+  });
   app.get('/artifacts/:id/storyboard-prompt', async (req) => ({ prompt: studio.storyboardPrompt((req.params as { id: string }).id, (req.query as { notes?: string }).notes) }));
   app.get('/artifacts/:id/timeline/:lang', async (req) => {
     const { id, lang } = req.params as { id: string; lang: string };

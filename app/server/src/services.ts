@@ -462,6 +462,29 @@ export class Studio {
   }
 
   // ---- localization workflow ----
+  /**
+   * Bring an existing language version in line with the approved base script after the base was rewritten. Adapted sections whose id still
+   * exists in the base are kept exactly as written; sections the base no longer has are dropped; base sections it lacks are copied in from
+   * the base (a starting point to adapt, not a translation). If any adapted text was kept it is still marked as adapted from the older base
+   * version, so the "compare and re-check" warning stays: the base wording behind it may have changed. Approved work is protected: the
+   * save refuses unless the language was already reopened.
+   */
+  reconcileLanguage(scriptLangId: string): { versionId: string; kept: number; dropped: number; added: number } {
+    const a = this.engine.get(scriptLangId);
+    if (a.kind !== 'script_lang') throw new EngineError('VALIDATION', 'Not a language script artifact');
+    const { artifact: base, content: b } = this.baseOf(a);
+    if (base.state !== 'approved' || !b) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before updating a language version from it');
+    const current = a.current_version_id ? (this.engine.getContent(scriptLangId) as ScriptContent | null) : null;
+    if (!current) return { ...this.seedFromBase(scriptLangId), kept: 0, dropped: 0, added: b.sections.length };
+    const have = new Map(current.sections.map((x) => [x.id, x]));
+    const baseIds = new Set(b.sections.map((x) => x.id));
+    const sections = b.sections.map((x) => (have.has(x.id) ? { ...have.get(x.id)!, kind: x.kind } : { id: x.id, kind: x.kind, text: x.text }));
+    const kept = b.sections.filter((x) => have.has(x.id)).length;
+    const draft: ScriptContent = { ...current, preset: b.preset, target_seconds: b.target_seconds, sections, source_version_id: kept ? current.source_version_id : base.current_version_id! };
+    const r = this.save(scriptLangId, draft, { actor: 'system' }) as { versionId: string };
+    return { versionId: r.versionId, kept, dropped: current.sections.filter((x) => !baseIds.has(x.id)).length, added: b.sections.length - kept };
+  }
+
   /** Create a starting draft for a language from the approved base script (a copy to adapt, by hand or via a pasted LLM answer). */
   seedFromBase(scriptLangId: string): { versionId: string } {
     const a = this.engine.get(scriptLangId);
@@ -546,6 +569,31 @@ export class Studio {
   }
 
   /** Create a deterministic draft storyboard from the approved base script. Visual descriptions are skeletons (draft: true) for a human or pasted-LLM creative pass. */
+  /**
+   * Bring an existing storyboard in line with the approved base script after the script was rewritten. Scenes whose script section still
+   * exists are kept exactly as the person left them; scenes that point at sections that are gone are dropped; sections with no scene get a
+   * newly drafted one. Scene ids of kept scenes do not change, so their pictures and approvals stay attached. The earlier version stays in
+   * history. An approved storyboard is protected: it needs to be reopened first (the save refuses otherwise).
+   */
+  reconcileStoryboard(storyboardId: string, sceneSeconds?: number) {
+    const a = this.engine.get(storyboardId);
+    const { artifact: base, content: b } = this.storyboardBase(a);
+    if (base.state !== 'approved' || !b) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before updating the storyboard from it');
+    const current = a.current_version_id ? (this.engine.getContent(storyboardId) as StoryboardContent | null) : null;
+    if (!current) return this.seedStoryboard(storyboardId, sceneSeconds);
+    const sectionIds = new Set(b.sections.map((x) => x.id));
+    const kept = current.scenes.filter((sc) => sectionIds.has(sc.script_segment_id));
+    const dropped = current.scenes.length - kept.length;
+    const covered = new Set(kept.map((sc) => sc.script_segment_id));
+    const category = this.engine.getProject(a.project_id).category ?? undefined;
+    const saved = this.engine.getProject(a.project_id).settings.cinematic;
+    const draft = draftScenes(b, category, { samples: this.samples(b.lang), defaultWpm: this.defaultWpm(b.lang), sceneSeconds, direction: saved ? validateCinematic(saved) : undefined });
+    const fresh = draft.scenes.filter((sc) => !covered.has(sc.script_segment_id));
+    const scenes = b.sections.flatMap((sec) => [...kept.filter((sc) => sc.script_segment_id === sec.id), ...fresh.filter((sc) => sc.script_segment_id === sec.id)]);
+    const result = this.save(storyboardId, { ...current, scenes }, { actor: 'system' });
+    return { ...result, kept: kept.length, dropped, added: fresh.length };
+  }
+
   seedStoryboard(storyboardId: string, sceneSeconds?: number) {
     const a = this.engine.get(storyboardId);
     const { artifact: base, content: b } = this.storyboardBase(a);

@@ -22,6 +22,7 @@ export function registerSketchesRoutes(app: FastifyInstance, { studio }: Sketche
     if (!Number.isInteger(index) || index < 0) throw new EngineError('VALIDATION', 'Unknown scene');
     return studio.sketches.importSvg(p.id, index, body(req).svg, { reopen: body(req).reopen === true });
   });
+  app.post('/artifacts/:id/reconcile-language', async (req) => studio.reconcileLanguage((req.params as { id: string }).id));
   app.post('/artifacts/:id/seed-from-base', async (req, reply) => reply.status(201).send(studio.seedFromBase((req.params as { id: string }).id)));
   app.get('/artifacts/:id/adaptation-prompt', async (req) => {
     const q = req.query as { notes?: string };

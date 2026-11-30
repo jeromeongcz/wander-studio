@@ -237,6 +237,19 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
   const preview: any[] = baseDoc.data?.content?.sections ?? [];
   const have = (sketches.data ?? []).filter((r) => r.asset_id).length;
   const total = c ? c.scenes.length : preview.length;
+  // The script was rewritten after this storyboard was drafted: some scenes point at sections that no longer exist, or sections have no scene.
+  const sectionIds = new Set(preview.map((x: any) => x.id));
+  const orphaned = c ? c.scenes.filter((x: any) => !sectionIds.has(x.script_segment_id)).length : 0;
+  const uncovered = c ? preview.filter((x: any) => x.text?.trim() && !c.scenes.some((y: any) => y.script_segment_id === x.id)).length : 0;
+  const reconcile = async () => {
+    if (dirty) { push('warn', 'Save the storyboard first, then update it from the script.'); return; }
+    if (!confirm(`Update the storyboard from the approved script?\n\nScenes whose script section still exists are kept exactly as they are. ${orphaned} scene(s) point at sections that are gone and will be removed; ${uncovered} section(s) without a scene get a new drafted scene. The earlier version stays in the history.`)) return;
+    try {
+      const r = await api.post<{ kept: number; dropped: number; added: number }>(`/artifacts/${art.id}/reconcile-storyboard`);
+      push('ok', `Storyboard updated: ${r.kept} kept, ${r.dropped} removed, ${r.added} added.`);
+      done();
+    } catch (e) { push('error', e instanceof Error ? e.message : 'Could not update the storyboard'); }
+  };
   const portrait = (project.settings.formats ?? ['vertical_9x16'])[0];
   const ratio = portrait === 'horizontal_16x9' ? '16 / 9' : portrait === 'square_1x1' ? '1 / 1' : '9 / 16';
 
@@ -417,6 +430,15 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
         </div>
       </section>
       {base.state !== 'approved' && <div className="notice warn">Approve the base script first: the scenes come from it.</div>}
+      {base.state === 'approved' && c && (orphaned > 0 || uncovered > 0) && (
+        <div className="notice warn" role="alert">
+          <strong>The script changed after this storyboard was drafted.</strong>{' '}
+          {orphaned > 0 && `${orphaned} scene${orphaned === 1 ? '' : 's'} point${orphaned === 1 ? 's' : ''} at script sections that no longer exist. `}
+          {uncovered > 0 && `${uncovered} script section${uncovered === 1 ? ' has' : 's have'} no scene. `}
+          It cannot be sent for review until they match.{' '}
+          <Btn small kind="primary" onClick={reconcile}>Update storyboard from the script</Btn>
+        </div>
+      )}
       {!plan && status.data && !status.data.loggedIn && <div className="notice warn"><strong>{status.data.detail}.</strong> {status.data.fix}</div>}
       {!plan && !drawing && lastDraw?.state === 'failed' && have < total && <div className="notice bad"><strong>Last drawing run had problems.</strong> {lastDraw.error?.message}</div>}
       {!c && base.state === 'approved' && !seedError && !loaded.error ? <Loading what="Preparing storyboard scenes" /> : !c ? (
