@@ -4,6 +4,7 @@
 // give the same tracks). Drivers are read from the clip's own saved tracks exactly as the renderer plays them.
 import { EngineError } from '../engine.ts';
 import { sampleTrack } from './model.ts';
+import { groupBounds } from './bounds.ts';
 import type { Drawing, Motion, MotionTrack } from './model.ts';
 
 const bad = (message: string): never => { throw new EngineError('VALIDATION', message); };
@@ -49,7 +50,10 @@ function sampleKeys(duration: number, extra: number[] = []): number[] {
  *       // follow-through: the part lags its driver, overshoots and settles (hair, a cape, an antenna, a hanging lantern)
  *   { kind: 'drop', target, from, start?, gravity?, restitution?, ground? }
  *       // falls from `from` px above where it rests, lands on the ground at 0, bounces with `restitution`, comes to rest
- *   { kind: 'attach', target, to }
+ *   { kind: 'throw', target, start?, vx, vy?, gravity?, restitution?, onTop?, floor? }
+ *       // a projectile (a thrown ball, a kicked stone): leaves its drawn place at (vx, vy) px/s, falls under gravity, and lands on the top of the
+ *       // group `onTop` when its shape meets it, else on the picture's floor (or `floor`, px down from its start); bounces and rolls to rest
+ *   { kind: 'attach', target, to, orbit? }
  *       // rigid attachment: the target repeats the driver's turning and moving exactly (a held prop)
  * ]
  */
@@ -137,14 +141,80 @@ export function simulatePhysics(drawing: Drawing, motion: Motion, spec: unknown)
       const keys = [...byTime.entries()].sort((a, b) => a[0] - b[0]).map(([time, h]) => ({ time, value: [0, round(-h)] as [number, number], ease: 'linear' }));
       tracks.push({ target, property: 'translate', keys });
       report.items.push({ target, kind: 'drop', impacts, rest_time: rest });
+    } else if (e.kind === 'throw') {
+      const start = num(e.start ?? 0, 0, duration, 'throw start');
+      const vx = num(e.vx, -3000, 3000, 'throw speed across'), vy = num(e.vy ?? 0, -3000, 3000, 'throw speed up');
+      const g = num(e.gravity ?? 980, 50, 5000, 'gravity');
+      const bounce = num(e.restitution ?? 0.45, 0, 0.9, 'bounce');
+      claim(target, 'translate');
+      const me = groupBounds(drawing, target) ?? bad(`The shapes in ${target} cannot be measured, so it cannot be thrown against anything.`);
+      const [W, H] = drawing.size;
+      const platform = e.onTop === undefined ? null : (() => { const id = text(e.onTop, 'The surface'); return { id, box: groupBounds(drawing, id) ?? bad(`The shapes in ${id} cannot be measured, so nothing can land on it.`) }; })();
+      const floorDrop = e.floor === undefined ? H - me.y1 : num(e.floor, 1, 10000, 'floor');
+      if (floorDrop <= 0) bad(`${target} is already at the bottom of the picture; give a floor.`);
+      let x = 0, y = 0, vX = vx, vY = vy, t = start, rest: number | null = null;
+      const impacts: { time: number; speed: number; on: string }[] = [];
+      const samples: { t: number; x: number; y: number; hit: boolean }[] = [{ t: 0, x: 0, y: 0, hit: false }, { t: start, x: 0, y: 0, hit: false }];
+      const total = Math.ceil((duration - start) / DT);
+      const surfaceDrop = (px: number) => { // how far down the shape can fall at sideways offset px before it meets something
+        if (platform && me.x1 + px > platform.box.x0 && me.x0 + px < platform.box.x1 && platform.box.y0 >= me.y1 - 1) return { drop: platform.box.y0 - me.y1, on: platform.id };
+        return { drop: floorDrop, on: 'the floor' };
+      };
+      for (let i = 0; i < total; i++) {
+        vY -= g * DT; y += vY * DT; x += vX * DT; t = start + (i + 1) * DT;
+        const s0 = surfaceDrop(x);
+        if (y <= -s0.drop && vY < 0) {
+          const speed = Math.abs(vY);
+          y = -s0.drop; impacts.push({ time: round(t), speed: round(speed), on: s0.on });
+          vY = speed * bounce; vX *= 0.75; // each bounce also loses some of the sideways speed
+          if (vY < 8) { vY = 0; while (Math.abs(vX) > 1 && i < total - 1) { vX *= Math.pow(0.5, DT / 0.25); x += vX * DT; t += DT; i++; if (i % 12 === 0) samples.push({ t, x, y, hit: false }); } rest = round(t); samples.push({ t, x, y, hit: true }); break; }
+          samples.push({ t, x, y, hit: true });
+        } else if (i % 12 === 0) samples.push({ t, x, y, hit: false });
+        if (x < -W * 2 || x > W * 3) { samples.push({ t, x, y, hit: false }); break; } // out of the picture: stop simulating
+      }
+      const hits = samples.filter((q) => q.hit || q.t === 0 || q.t === start);
+      const air = samples.filter((q) => !hits.includes(q));
+      if (hits.length > MAX_KEYS - 6) bad('That throw bounces too many times for one track. Use less bounce or a shorter clip.');
+      const room = MAX_KEYS - hits.length;
+      const kept = air.length <= room ? air : Array.from({ length: room }, (_, i) => air[Math.floor((i * air.length) / room)]);
+      const byTime = new Map<number, [number, number]>();
+      for (const q of [...hits, ...kept]) byTime.set(round(Math.min(duration, q.t)), [round(q.x), round(-q.y)]);
+      const lastKey = [...byTime.entries()].sort((a, b) => a[0] - b[0]).at(-1)!;
+      if (lastKey[0] < round(duration)) byTime.set(round(duration), lastKey[1]);
+      const keys = [...byTime.entries()].sort((a, b) => a[0] - b[0]).map(([time, v]) => ({ time, value: v, ease: 'linear' }));
+      tracks.push({ target, property: 'translate', keys });
+      report.items.push({ target, kind: 'throw', impacts: impacts.map(({ time, speed }) => ({ time, speed })), rest_time: rest, ...(impacts[0] ? { copied_tracks: undefined } : {}) } as never);
     } else if (e.kind === 'attach') {
       const to = text(e.to, 'The attachment driver');
       const driven = motion.tracks.filter((t) => t.target === to && (t.property === 'rotate' || t.property === 'translate'));
       if (!driven.length) bad(`${to} has no turning or moving motion to attach to.`);
+      if (e.orbit === true) {
+        // a held prop that is NOT inside its driver: when the driver turns about its pivot the prop swings round that pivot (not about its own
+        // centre), moves with the driver's own travel, and turns with it, so it stays in the hand however the arm moves
+        const spin = driven.find((t) => t.property === 'rotate');
+        if (!spin?.pivot) bad(`${to} needs a turning track with a pivot for ${target} to swing round it.`);
+        const mine = groupBounds(drawing, target) ?? bad(`The shapes in ${target} cannot be measured, so it cannot be held where it is drawn.`);
+        const Q: [number, number] = [(mine.x0 + mine.x1) / 2, (mine.y0 + mine.y1) / 2];
+        const P = spin!.pivot as [number, number];
+        const move = driven.find((t) => t.property === 'translate');
+        claim(target, 'translate'); claim(target, 'rotate');
+        const times = [...new Set([...sampleKeys(duration), ...driven.flatMap((t) => t.keys.map((k) => round(k.time)))])].sort((a, b) => a - b);
+        const picked = times.length <= MAX_KEYS ? times : Array.from({ length: MAX_KEYS }, (_, i) => times[Math.floor((i * times.length) / MAX_KEYS)]);
+        const move2: [number, number][] = [], turn: number[] = [];
+        for (const t of picked) {
+          const th = sampleTrack(spin!, t) as number, D = move ? (sampleTrack(move, t) as [number, number]) : [0, 0];
+          const c = Math.cos((th * Math.PI) / 180), sn = Math.sin((th * Math.PI) / 180), dx = Q[0] - P[0], dy = Q[1] - P[1];
+          move2.push([round(D[0] + P[0] + c * dx - sn * dy - Q[0]), round(D[1] + P[1] + sn * dx + c * dy - Q[1])]); turn.push(round(th));
+        }
+        tracks.push({ target, property: 'translate', keys: picked.map((time, i) => ({ time, value: move2[i], ease: 'linear' })) });
+        tracks.push({ target, property: 'rotate', pivot: [round(Q[0]), round(Q[1])], keys: picked.map((time, i) => ({ time, value: turn[i], ease: 'linear' })) });
+        report.items.push({ target, kind: 'attach', copied_tracks: 2 });
+        continue;
+      }
       for (const d of driven) claim(target, d.property);
       for (const d of driven) tracks.push({ target, property: d.property, ...(d.pivot ? { pivot: d.pivot } : {}), keys: d.keys.map((k) => ({ ...k })) });
       report.items.push({ target, kind: 'attach', copied_tracks: driven.length });
-    } else bad('A physics item is a spring, a drop or an attach.');
+    } else bad('A physics item is a spring, a drop, a throw or an attach.');
   }
   return { tracks, report };
 }

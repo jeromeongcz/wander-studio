@@ -85,7 +85,7 @@ test('physics is added to a saved clip without touching its own tracks, and is v
 test('bad physics is refused clearly', () => {
   const refuses = (spec: unknown, re: RegExp, motion = base) => assert.throws(() => simulatePhysics(art, motion, spec), re);
   refuses([], /1–12/);
-  refuses([{ kind: 'orbit', target: 'cape' }], /spring, a drop or an attach/);
+  refuses([{ kind: 'orbit', target: 'cape' }], /spring, a drop, a throw or an attach/);
   refuses([{ kind: 'spring', target: 'cape', follow: { target: 'hat' } }], /no rotate motion to follow/);
   refuses([{ kind: 'spring', target: 'cape', follow: { target: 'body' }, stiffness: 500 }], /spring stiffness/);
   refuses([{ kind: 'spring', target: 'cape', follow: { target: 'body' }, damping: 0 }], /spring damping/);
@@ -128,4 +128,47 @@ test('wind moves a spring-driven part even when its driver is still; stronger wi
   assert.notDeepEqual(run({ strength: 0.3, seed: 5 }), breeze, 'a different seed gives different gusts');
   assert.ok(run({ strength: 0.3, direction: -1 }).every((v) => v <= 0.01) || mean(run({ strength: 0.3, direction: -1 })) < -1, 'the other direction leans the other way');
   assert.throws(() => run({ strength: 2 }), /wind strength/);
+});
+
+const yard = parseArtwork(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600" width="400" height="600">
+  <g id="ledge"><rect x="120" y="400" width="160" height="30" fill="#555"/></g>
+  <g id="ball"><circle cx="60" cy="300" r="20" fill="#e44"/></g>
+  <g id="arm"><rect x="100" y="95" width="50" height="10" fill="#456"/></g>
+  <g id="lantern"><rect x="145" y="95" width="10" height="16" fill="#fc6"/></g></svg>`);
+const still = readMotion({ duration: 5, tracks: [{ target: 'ledge', property: 'opacity', keys: [{ time: 0, value: 1 }, { time: 5, value: 1 }] }] }, yard);
+
+test('a thrown ball flies, lands on the surface its shape meets, bounces and comes to rest; with nothing under it, it lands on the floor', () => {
+  const onLedge = simulatePhysics(yard, still, [{ kind: 'throw', target: 'ball', vx: 180, vy: 250, onTop: 'ledge' }]);
+  const keys = onLedge.tracks[0].keys.map((k) => ({ t: k.time, v: k.value as [number, number] }));
+  const last = keys.at(-1)!.v;
+  assert.ok(Math.abs(last[1] - 80) < 0.5, `it rests on the ledge: the ball's bottom (320) meets the ledge top (400): offset ${last[1]}`);
+  assert.ok(last[0] > 150, `it travelled across: ${last[0]}`);
+  const impacts = (onLedge.report.items[0] as { impacts: { time: number; speed: number }[] }).impacts;
+  assert.ok(impacts.length >= 2, 'it bounced');
+  assert.ok(impacts[1].speed < impacts[0].speed, 'each bounce is weaker');
+  assert.ok(keys.every((k) => k.v[1] <= 80.5), 'and never sinks below the ledge');
+  const noLedge = simulatePhysics(yard, still, [{ kind: 'throw', target: 'ball', vx: 40, vy: 100 }]);
+  const end = noLedge.tracks[0].keys.at(-1)!.value as [number, number];
+  assert.ok(Math.abs(end[1] - 280) < 0.5, `with nothing under it, it falls to the picture floor (320 to 600): ${end[1]}`);
+  // a ball thrown so that it clears the ledge sideways does not land on it
+  const miss = simulatePhysics(yard, still, [{ kind: 'throw', target: 'ball', vx: 900, vy: 0, onTop: 'ledge' }]);
+  assert.ok((miss.tracks[0].keys.at(-1)!.value as [number, number])[1] > 100, 'it misses the ledge and falls past it');
+  assert.deepEqual(simulatePhysics(yard, still, [{ kind: 'throw', target: 'ball', vx: 180, vy: 250, onTop: 'ledge' }]).tracks, onLedge.tracks, 'deterministic');
+  assert.throws(() => simulatePhysics(yard, still, [{ kind: 'throw', target: 'ball', vx: 1, onTop: 'nope' }]), /cannot be measured/);
+  assert.throws(() => simulatePhysics(yard, still, [{ kind: 'throw', target: 'ball', vx: 99999 }]), /throw speed across/);
+});
+
+test('an attached prop can orbit its driver\'s pivot instead of just copying its turn, so it stays in the hand', () => {
+  const swing = readMotion({ duration: 4, tracks: [{ target: 'arm', property: 'rotate', pivot: [100, 100], keys: [{ time: 0, value: 0 }, { time: 2, value: 90 }, { time: 4, value: 0 }] }] }, yard);
+  const { tracks, report } = simulatePhysics(yard, swing, [{ kind: 'attach', target: 'lantern', to: 'arm', orbit: true }]);
+  const at = (prop: string, t: number) => tracks.find((x) => x.property === prop)!.keys.reduce((best, k) => (Math.abs(k.time - t) < Math.abs(best.time - t) ? k : best)).value;
+  assert.equal(at('rotate', 2), 90, 'it turns with the arm');
+  const d = at('translate', 2) as [number, number];
+  // the lantern's centre is (150, 103); the arm pivot is (100, 100): turned 90 degrees clockwise about it, the centre moves to (97, 150), a shift of (-53, 47)
+  assert.ok(Math.abs(d[0] - (-53)) < 0.6 && Math.abs(d[1] - 47) < 0.6, `swung round the shoulder: ${d}`);
+  assert.deepEqual(at('translate', 0), [0, 0], 'at rest it sits where it was drawn');
+  assert.equal(report.items[0].kind, 'attach');
+  const plain = simulatePhysics(yard, swing, [{ kind: 'attach', target: 'lantern', to: 'arm' }]);
+  assert.deepEqual(plain.tracks.map((x) => x.property), ['rotate'], 'without orbit it only copies the turn (the old behaviour)');
+  assert.throws(() => simulatePhysics(yard, readMotion({ duration: 2, tracks: [{ target: 'arm', property: 'translate', keys: [{ time: 0, value: [0, 0] }, { time: 1, value: [5, 0] }] }] }, yard), [{ kind: 'attach', target: 'lantern', to: 'arm', orbit: true }]), /turning track with a pivot/);
 });
