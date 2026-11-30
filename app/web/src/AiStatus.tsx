@@ -43,6 +43,7 @@ export function AiStatus({ provider, model }: { provider: string; model: string 
     setError('');
     try { await api.put('/llm/config', { aiProfile: id }); window.dispatchEvent(new Event('wander-llm-changed')); load(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not switch'); }
   };
+  const stepName = (id: string) => STAGE_LABEL[id] ?? id;
   return (
     <div className="ai-status" ref={box} style={{ position: 'relative' }}>
       <button className="ai-label" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="AI provider, profile and what is running"
@@ -50,26 +51,45 @@ export function AiStatus({ provider, model }: { provider: string; model: string 
         {live && <span aria-hidden style={{ marginRight: 4 }}>●</span>}{label}
       </button>
       {open && (
-        <div className="notif-panel" role="dialog" aria-label="AI status" style={{ minWidth: 300 }}>
-          <div className="row gap notif-h"><strong className="grow">AI</strong><span className="muted small">{health ? (health.ok ? 'connected' : 'problem') : 'checking…'}</span></div>
-          {health && !health.ok && <p className="small ss-warn" role="status">{health.detail}</p>}
-          <p className="small" style={{ margin: '4px 0' }}>Provider: <b>{provider}</b>{model ? ` · ${model}` : ''}{provider === 'openrouter' ? ' · Free models only' : ''}</p>
-          {data && (
-            <div role="radiogroup" aria-label="Optimization profile" className="stack">
-              {data.profiles.map((p) => <label key={p.id} className="row gap small" title={p.summary}><input type="radio" name="hdr-profile" checked={data.profile === p.id} onChange={() => switchProfile(p.id)} /> {p.label}</label>)}
+        <div className="notif-panel ai-menu" role="dialog" aria-label="AI status">
+          <div className="ai-menu-head">
+            <div className="grow">
+              <strong>{provider}</strong>
+              <div className="muted small">{model ?? 'Provider default model'}{provider === 'openrouter' ? ' · free models only' : ''}</div>
             </div>
+            <span className={`ai-health ${health ? (health.ok ? 'ok' : 'bad') : ''}`}>{health ? (health.ok ? 'Connected' : 'Problem') : 'Checking…'}</span>
+          </div>
+          {health && !health.ok && <p className="small ss-warn" role="status" style={{ margin: '0 0 8px' }}>{health.detail}</p>}
+
+          {data && (
+            <section>
+              <h4>Profile</h4>
+              <div className="row gap wrap" role="radiogroup" aria-label="Optimization profile">
+                {data.profiles.map((p) => <label key={p.id} className="ai-profile" title={p.summary}><input type="radio" name="hdr-profile" checked={data.profile === p.id} onChange={() => switchProfile(p.id)} />{p.label}</label>)}
+              </div>
+            </section>
           )}
           {error && <p className="small ss-warn" role="alert">{error}</p>}
-          <h4 style={{ margin: '8px 0 2px' }}>Running now</h4>
-          {jobs.length === 0 ? <p className="muted small" style={{ margin: 0 }}>No AI work is running.</p> : (
-            <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>{jobs.map((j) => <li key={j.id}>{STAGE_LABEL[STAGE_OF[j.kind]] ?? j.kind.replace(/_/g, ' ')}: {j.params?.ai?.provider} {j.params?.ai?.model ?? 'default model'}{j.params?.ai?.reasoning ? ` · ${j.params.ai.reasoning} effort` : ''}</li>)}</ul>
-          )}
-          <h4 style={{ margin: '8px 0 2px' }}>Each stage uses</h4>
-          <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
-            {(data?.stages ?? []).map((s) => <li key={s.stage}>{STAGE_LABEL[s.stage] ?? s.stage}: {s.model ?? 'provider default'}, {s.reasoning ?? 'default'} effort</li>)}
-          </ul>
-          {usage && <p className="muted small" style={{ margin: '8px 0 0' }}>{usage.calls} request{usage.calls === 1 ? '' : 's'} so far{usage.failed ? `, ${usage.failed} failed` : ''}{usage.calls_without_tokens ? '; token counts unavailable from this provider' : ''}. Rate-limit information is shown only when a provider reports it.</p>}
-          <a className="btn btn-sm" href="#/settings" onClick={() => setOpen(false)} style={{ marginTop: 8 }}>Open Settings → AI Provider</a>
+
+          <section>
+            <h4>Running now</h4>
+            {jobs.length === 0 ? <p className="muted small" style={{ margin: 0 }}>No AI work is running.</p> : (
+              <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>{jobs.map((j) => <li key={j.id}>{stepName(STAGE_OF[j.kind]) ?? j.kind.replace(/_/g, ' ')}: {j.params?.ai?.provider} {j.params?.ai?.model ?? 'default model'}{j.params?.ai?.reasoning ? ` · ${j.params.ai.reasoning} effort` : ''}</li>)}</ul>
+            )}
+          </section>
+
+          <section>
+            <h4>Each step uses</h4>
+            <table className="ai-menu-table" aria-label="What each step uses now">
+              <thead><tr><th>Step</th><th>Model</th><th>Effort</th></tr></thead>
+              <tbody>{(data?.stages ?? []).map((s) => <tr key={s.stage}><td>{stepName(s.stage)}</td><td>{s.model ?? 'default'}</td><td>{s.reasoning ?? 'default'}</td></tr>)}</tbody>
+            </table>
+          </section>
+
+          <div className="ai-menu-foot">
+            <span className="muted small">{usage ? `${usage.calls} request${usage.calls === 1 ? '' : 's'} so far${usage.failed ? `, ${usage.failed} failed` : ''}${usage.calls_without_tokens ? '; token counts unavailable' : ''}` : ''}</span>
+            <a className="btn btn-sm" href="#/settings" onClick={() => setOpen(false)}>Change in Settings</a>
+          </div>
         </div>
       )}
     </div>

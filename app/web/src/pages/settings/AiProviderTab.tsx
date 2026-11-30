@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { AiLimitsPanel } from './AiLimitsPanel';
+import { AiStepsCard } from './AiStepsCard';
 import { useAsync, useInterval } from '../../hooks';
 import { Btn, Card, ErrorBox, Field, Icon, Loading, Modal, Pill, useToast } from '../../ui';
 
@@ -170,8 +170,6 @@ export function AiProviderTab() {
   const [fetchingOpenRouterModels, setFetchingOpenRouterModels] = useState(false);
   const [openRouterKeySaved, setOpenRouterKeySaved] = useState(false);
 
-  // Video production models (Research, Script, Storyboard) - for Claude/OpenRouter
-  const [videoModelsInput, setVideoModelsInput] = useState({ research: '', script: '', storyboard: '', direction: '' });
 
   // Restore hosts/models and credential presence; saved secrets stay on the server.
   useEffect(() => {
@@ -190,8 +188,6 @@ export function AiProviderTab() {
         setOpenRouterImageModelInput(c.openrouter.imageModel || '');
         setOpenRouterKeySaved(Boolean(c.openrouter.hasApiKey));
       }
-      const models = { research: '', script: '', storyboard: '', direction: '', ...c.videoModels };
-      setVideoModelsInput(models);
       if (c.selectedModel) setSelectedModel(c.selectedModel);
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -242,14 +238,6 @@ export function AiProviderTab() {
     } catch { /* ignore */ }
   };
 
-
-  const persistVideoModels = async () => {
-    try {
-      await api.put('/llm/config', { videoModels: videoModelsInput });
-      await activeLLM.reload();
-      window.dispatchEvent(new Event('wander-llm-changed'));
-    } catch { /* ignore */ }
-  };
 
   const fetchOpenRouterModels = async () => {
     setFetchingOpenRouterModels(true);
@@ -743,35 +731,10 @@ export function AiProviderTab() {
           })()}
         </div>
 
-        {activeLLM.data?.active && (
-          <div className="scene" style={{ marginTop: 16, border: '1px solid var(--muted)', borderRadius: 8, padding: 12 }}>
-            <div className="row gap" style={{ marginBottom: 8, alignItems: 'center' }}>
-              <strong style={{ fontSize: 15 }}>Video Production Models</strong>
-              <span className="muted small">Per-stage model overrides for Research, Script, Storyboard and Animation Direction</span>
-            </div>
-            <div className="form" style={{ marginTop: 8 }}>
-              {([['research', 'Research model'], ['script', 'Script model'], ['storyboard', 'Storyboard and artwork model'], ['direction', 'Animation Direction model']] as const).map(([stage, label]) => (
-                <Field key={stage} label={label} hint="Use the model ID from the active provider. Leave blank to use its selected model.">
-                  <input value={videoModelsInput[stage]} onChange={(e) => setVideoModelsInput({ ...videoModelsInput, [stage]: e.target.value })} disabled={switching !== null} />
-                </Field>
-              ))}
-              <div className="row gap" style={{ marginTop: 8 }}>
-                <Btn small kind="primary" disabled={switching !== null} onClick={persistVideoModels}>
-                  {switching !== null ? 'Saving…' : 'Save video models'}
-                </Btn>
-                {(videoModelsInput.research || videoModelsInput.script || videoModelsInput.storyboard) && (
-                  <Btn small kind="ghost" disabled={switching !== null} onClick={() => setVideoModelsInput({ research: '', script: '', storyboard: '', direction: '' })}>
-                    Clear all
-                  </Btn>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeLLM.data?.active && <AiLimitsPanel active={activeLLM.data.active} />}
 
       </Card>
+
+      <AiStepsCard active={activeLLM.data?.active} />
 
       {/* Fallback provider selection */}
       {providers.length > 1 && (
