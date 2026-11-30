@@ -195,10 +195,10 @@ export class ScriptWriter {
     if (a.state === 'approved' && !reopen) throw new EngineError('PROTECTED', `${a.label} is approved; pass reopen to replace it (the approved version stays in history)`);
   }
 
-  private store(scriptId: string, b: ScriptBrief, answer: string, reopen?: boolean) {
+  private store(scriptId: string, b: ScriptBrief, answer: string, reopen?: boolean, provenance?: { provider: string; model: string | null; reasoning: string | null }) {
     const dropped: string[] = [];
     const content = parseScriptAnswer(answer, { title: b.topic, lang: b.lang, seconds: b.seconds, cinematic: b.cinematic, animation:b.animation }, dropped);
-    const saved = this.s.save(scriptId, content, { actor: 'ai', reopen });
+    const saved = this.s.save(scriptId, content, { actor: 'ai', reopen, ...(provenance ? { provenance } : {}) });
     // report the real count: the person asked for a number and should see if the writer missed it
     const directed = content.sections.filter((s) => s.cinematic).length;
     return { ...saved, sections: content.sections.length, requested: b.scenes, directed, dropped: dropped.slice(0, 30) };
@@ -217,7 +217,7 @@ export class ScriptWriter {
       requireBudget(this.s.engine, 'script', projectId, this.s.config.aiBudgets?.script);
       const reasoning = this.s.config.aiReasoning?.script;
       const answer = await this.s.meter(active, { stage: 'script', project_id: projectId, model: this.s.modelForStage('script'), reasoning }).generateText({ prompt: buildScriptPrompt(b), model: this.s.modelForStage('script'), reasoning });
-      return this.store(scriptId, b, answer, o.reopen);
+      return this.store(scriptId, b, answer, o.reopen, { provider: active.id, model: this.s.modelForStage('script') ?? null, reasoning: reasoning ?? null });
     } finally {
       this.writing.delete(scriptId);
     }

@@ -252,7 +252,7 @@ export class DirectionWriter {
     if (!drafts.length && picked.length) throw new EngineError('PROVIDER_ERROR', 'The AI’s answer had no usable scene plans. Nothing was changed.');
     const existing = this.s.engine.getContent(p.directionId) as AnimationDirectionContent | null;
     const merged = mergeDrafts(existing, drafts, p.overwrite === true);
-    if (merged.applied.length) this.s.save(p.directionId, merged.content, { actor: 'ai', reopen: p.reopen });
+    if (merged.applied.length) this.s.save(p.directionId, merged.content, { actor: 'ai', reopen: p.reopen, provenance: { provider: active.id, model: model ?? null, reasoning: reasoning ?? null, job_id: ctx.job.id } });
     return { drafted: merged.applied.length, kept_existing: merged.kept.length, skipped: skipped.length, repairs: repairs.slice(0, 20), local: t.local.length, reused: t.cached.length, requests: Math.ceil(picked.length / MAX_BATCH) };
   }
 }

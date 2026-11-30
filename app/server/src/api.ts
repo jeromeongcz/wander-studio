@@ -27,6 +27,7 @@ import { validateDirectionShape, effectiveProfile, sceneSummary, deriveRequireme
 import { assetProgress } from './job-progress.ts';
 import { summarizeUsage } from './ai-usage.ts';
 import { budgetStatus } from './ai-budget.ts';
+import { diffJson } from './json-diff.ts';
 import { validateStyleSpec, checkAgainstSpec, svgColours, pixelColours } from './style-spec.ts';
 import type { StyleSpec } from './style-spec.ts';
 import { benchmarkReport, compareSettings } from './ai-benchmark.ts';
@@ -271,7 +272,31 @@ export function buildApi(engine: Engine, config: Partial<AppConfig> = {}, llm?: 
   });
   app.get('/artifacts/:id/history', async (req) => {
     const { id } = req.params as { id: string };
-    return { versions: engine.versions(id), events: engine.events(id) };
+    return { versions: engine.versions(id), events: engine.events(id), notes: engine.versionNotes(id) };
+  });
+  app.put('/versions/:id/label', async (req) => {
+    const label = body(req).label;
+    if (label !== null && (typeof label !== 'string' || label.length > 80)) throw new EngineError('VALIDATION', 'A label is up to 80 characters, or null to clear it.');
+    engine.noteVersion((req.params as { id: string }).id, { label: label === null ? '' : label.trim() });
+    return { ok: true };
+  });
+  // two versions side by side: the paths that differ, with before and after (long values are shortened)
+  app.get('/artifacts/:id/versions/compare', async (req) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { a?: string; b?: string };
+    const find = (v?: string) => { const r = engine.db.prepare('SELECT id, seq, content_json, created_at, created_by FROM versions WHERE id = ? AND artifact_id = ?').get(v ?? '', id) as { id: string; seq: number; content_json: string; created_at: string; created_by: string } | undefined; if (!r) throw new EngineError('NOT_FOUND', 'Choose two versions of this artifact.'); return r; };
+    const A = find(q.a), B = find(q.b);
+    return { a: { id: A.id, seq: A.seq, created_at: A.created_at, created_by: A.created_by }, b: { id: B.id, seq: B.seq, created_at: B.created_at, created_by: B.created_by }, ...diffJson(JSON.parse(A.content_json), JSON.parse(B.content_json)) };
+  });
+  app.get('/projects/:id/versions/retention', async (req) => {
+    const keep = Number((req.query as { keep?: string }).keep ?? 20);
+    if (!Number.isInteger(keep) || keep < 5 || keep > 1000) throw new EngineError('VALIDATION', 'Keep between 5 and 1000 versions per item.');
+    return { keep, artifacts: engine.versionRetention((req.params as { id: string }).id, keep, false), protected: 'The current version, approved versions, versions with a review event, labelled versions and versions a scene was approved against are never removed.' };
+  });
+  app.post('/projects/:id/versions/prune', async (req) => {
+    const keep = body(req).keep;
+    if (typeof keep !== 'number' || !Number.isInteger(keep) || keep < 5 || keep > 1000 || body(req).confirm !== true) throw new EngineError('VALIDATION', 'Choose how many versions to keep (5 to 1000) and confirm.');
+    return { keep, artifacts: engine.versionRetention((req.params as { id: string }).id, keep, true) };
   });
   app.post('/artifacts/:id/restore', async (req) => {
     const b = body(req);

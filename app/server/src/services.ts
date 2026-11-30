@@ -348,8 +348,9 @@ export class Studio {
     return this.save(id, JSON.parse(v.content_json), { actor: 'user', reopen: true });
   }
 
-  save(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean; baseVersionId?: string } = {}) {
-    return this.engine.tx(() => {
+  save(id: string, content: unknown, opts: { actor?: Actor; reopen?: boolean; baseVersionId?: string; provenance?: { provider?: string | null; model?: string | null; reasoning?: string | null; job_id?: string | null } } = {}) {
+    const { provenance, ...saveOpts } = opts;
+    const result = this.engine.tx(() => {
       const a = this.engine.get(id);
       // optimistic concurrency: a second tab or device that opened an older version must not silently overwrite a newer one
       if (opts.baseVersionId !== undefined && (a.current_version_id ?? '') !== opts.baseVersionId) {
@@ -358,10 +359,14 @@ export class Studio {
       const actor = opts.actor ?? 'user';
       this.validateShape(a, content, actor);
       // A refused or failing save rolls back everything, including scene-artifact sync.
-      if (a.kind === 'animation_direction') return this.saveDirection(a, content, { ...opts, actor });
+      if (a.kind === 'animation_direction') return this.saveDirection(a, content, { ...saveOpts, actor });
       const toSave = a.kind === 'storyboard' ? this.prepareStoryboard(a, content, actor) : content;
-      return this.engine.saveVersion(id, toSave, { ...opts, actor });
+      return this.engine.saveVersion(id, toSave, { ...saveOpts, actor });
     });
+    // which provider, model and effort wrote this version (only for AI saves, only when something was saved)
+    const saved = result as { versionId?: string; changed?: boolean };
+    if (provenance && saved.versionId && saved.changed !== false) this.engine.noteVersion(saved.versionId, provenance);
+    return result;
   }
 
   /**

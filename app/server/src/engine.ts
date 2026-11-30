@@ -343,6 +343,39 @@ export class Engine {
     return (this.db.prepare('SELECT * FROM versions WHERE artifact_id = ? ORDER BY seq').all(id) as unknown as VersionRow[]).map((r) => ({ ...r }));
   }
 
+  /** Provenance and labels for an artifact's versions, keyed by version id. */
+  versionNotes(id: string): Record<string, { label: string | null; provider: string | null; model: string | null; reasoning: string | null; job_id: string | null }> {
+    const rows = this.db.prepare('SELECT n.* FROM version_notes n JOIN versions v ON v.id = n.version_id WHERE v.artifact_id = ?').all(id) as { version_id: string; label: string | null; provider: string | null; model: string | null; reasoning: string | null; job_id: string | null }[];
+    return Object.fromEntries(rows.map((r) => [r.version_id, { label: r.label, provider: r.provider, model: r.model, reasoning: r.reasoning, job_id: r.job_id }]));
+  }
+  noteVersion(versionId: string, n: { label?: string | null; provider?: string | null; model?: string | null; reasoning?: string | null; job_id?: string | null }) {
+    if (!this.db.prepare('SELECT 1 FROM versions WHERE id = ?').get(versionId)) throw new EngineError('NOT_FOUND', 'Version not found.');
+    this.db.prepare(`INSERT INTO version_notes (version_id, label, provider, model, reasoning, job_id, created_at) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(version_id) DO UPDATE SET label = COALESCE(excluded.label, label), provider = COALESCE(excluded.provider, provider), model = COALESCE(excluded.model, model), reasoning = COALESCE(excluded.reasoning, reasoning), job_id = COALESCE(excluded.job_id, job_id)`)
+      .run(versionId, n.label ?? null, n.provider ?? null, n.model ?? null, n.reasoning ?? null, n.job_id ?? null, new Date().toISOString());
+  }
+
+  /**
+   * Which older versions could be removed to keep only the newest `keep` per artifact. Never removed: the current version, any approved
+   * version or one that ever had an approval event, any labelled version, and any version a scene's recorded basis points at.
+   */
+  versionRetention(projectId: string, keep: number, apply: boolean) {
+    const out: { artifact_id: string; label: string; removable: number; kept_protected: number; removed: number }[] = [];
+    for (const a of this.db.prepare('SELECT id, label, current_version_id FROM artifacts WHERE project_id = ?').all(projectId) as { id: string; label: string; current_version_id: string | null }[]) {
+      const all = this.db.prepare('SELECT id, seq, approved_at FROM versions WHERE artifact_id = ? ORDER BY seq DESC').all(a.id) as { id: string; seq: number; approved_at: string | null }[];
+      const protectedIds = new Set<string>([a.current_version_id ?? '']);
+      for (const v of all) if (v.approved_at) protectedIds.add(v.id);
+      for (const e of this.db.prepare('SELECT DISTINCT version_id FROM approval_events WHERE artifact_id = ? AND version_id IS NOT NULL').all(a.id) as { version_id: string }[]) protectedIds.add(e.version_id);
+      for (const n of this.db.prepare("SELECT n.version_id FROM version_notes n JOIN versions v ON v.id = n.version_id WHERE v.artifact_id = ? AND n.label IS NOT NULL AND n.label != ''").all(a.id) as { version_id: string }[]) protectedIds.add(n.version_id);
+      for (const b of this.db.prepare('SELECT version_id FROM scene_basis WHERE artifact_id = ? AND version_id IS NOT NULL').all(a.id) as { version_id: string }[]) protectedIds.add(b.version_id);
+      const newest = new Set(all.slice(0, keep).map((v) => v.id));
+      const doomed = all.filter((v) => !newest.has(v.id) && !protectedIds.has(v.id));
+      if (apply) for (const v of doomed) this.db.prepare('DELETE FROM versions WHERE id = ?').run(v.id);
+      if (doomed.length || all.some((v) => !newest.has(v.id))) out.push({ artifact_id: a.id, label: a.label, removable: doomed.length, kept_protected: all.filter((v) => !newest.has(v.id) && protectedIds.has(v.id)).length, removed: apply ? doomed.length : 0 });
+    }
+    return out;
+  }
+
   events(id: string) {
     return this.db.prepare('SELECT * FROM approval_events WHERE artifact_id = ? ORDER BY created_at, id').all(id);
   }

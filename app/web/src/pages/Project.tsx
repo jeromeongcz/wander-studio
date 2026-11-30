@@ -12,6 +12,7 @@ import { ProjectDetailsEditor } from '../stages/shared';
 import { DeleteProject } from '../stages/DeleteProject';
 import { StyleSpecCard } from '../stages/StyleSpec';
 import { CharacterSheetsCard } from '../stages/CharacterSheets';
+import { VersionRetentionCard } from '../stages/VersionRetention';
 import { ResearchStage } from '../stages/Research';
 import { ScriptStage } from '../stages/Script';
 import { LocalizeStage } from '../stages/Localize';
@@ -278,6 +279,7 @@ function Overview() {
     <>
       <Card title="Project details"><ProjectDetailsEditor project={project} onSaved={reload} /></Card>
       <StyleSpecCard projectId={project.id} storyboardId={arts.find((a) => a.kind === 'storyboard')?.id} />
+      <VersionRetentionCard projectId={project.id} />
       <CharacterSheetsCard projectId={project.id} storyboardId={arts.find((a) => a.kind === 'storyboard')?.id} />
       {attention.length > 0 && (
         <Card title="Needs your attention">

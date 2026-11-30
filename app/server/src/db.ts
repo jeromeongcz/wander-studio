@@ -461,6 +461,9 @@ const MIGRATIONS: string[] = [
   // reusable character identity sheets: stable ids, traits, per-trait locks, view and rig references (CON-01)
   `CREATE TABLE character_sheets (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, traits_json TEXT NOT NULL, locks_json TEXT NOT NULL, views_json TEXT NOT NULL, rig_ref TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
   CREATE INDEX idx_character_sheets_project ON character_sheets(project_id);`,
+
+  // version labels and AI provenance (VER-01): which provider, model and reasoning effort made a version, and a person's own label
+  `CREATE TABLE version_notes (version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE, label TEXT, provider TEXT, model TEXT, reasoning TEXT, job_id TEXT, created_at TEXT NOT NULL);`,
 ];
 
 export function openDb(path: string = ':memory:'): DatabaseSync {

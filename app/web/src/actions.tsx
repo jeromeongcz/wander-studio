@@ -58,6 +58,8 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
   const { push, fail } = useToast();
   const [hist, setHist] = useState<any>(null);
   const [burst, setBurst] = useState(false);
+  const [pick, setPick] = useState<string[]>([]);
+  const [cmp, setCmp] = useState<{ a: { seq: number }; b: { seq: number }; changes: { path: string; before: string; after: string }[]; same: boolean; truncated: boolean } | null>(null);
   const a = artifact;
   const look = !a.current_version_id && a.state === 'not_started' ? LOOK.empty : LOOK[a.state];
   const submit = async () => {
@@ -130,7 +132,13 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
                     <tr key={v.id}>
                       <td>#{v.seq}</td>
                       <td className="small">{new Date(v.created_at).toLocaleString()}</td>
-                      <td>{v.approved_at ? <span className="pill pill-good">approved</span> : <span className="muted small">{v.created_by}</span>}</td>
+                      <td>
+                        {v.approved_at ? <span className="pill pill-good">approved</span> : <span className="muted small">{v.created_by}</span>}
+                        {hist.notes?.[v.id]?.label && <div className="small"><b>{hist.notes[v.id].label}</b></div>}
+                        {hist.notes?.[v.id]?.provider && <div className="muted small">{hist.notes[v.id].provider}{hist.notes[v.id].model ? ` · ${hist.notes[v.id].model}` : ''}{hist.notes[v.id].reasoning ? ` · ${hist.notes[v.id].reasoning} effort` : ''}</div>}
+                      </td>
+                      <td><label className="small row gap"><input type="checkbox" aria-label={`Compare version ${v.seq}`} checked={pick.includes(v.id)} onChange={(e) => setPick((cur) => (e.target.checked ? [...cur, v.id].slice(-2) : cur.filter((x) => x !== v.id)))} /> compare</label></td>
+                      <td><Btn small kind="ghost" onClick={async () => { const label = prompt('Label this version (up to 80 characters; labelled versions are never removed by cleanup). Leave empty to clear.', hist.notes?.[v.id]?.label ?? ''); if (label === null) return; try { await api.put(`/versions/${v.id}/label`, { label: label.trim() || null }); setHist(await api.get(`/artifacts/${a.id}/history`)); } catch (e) { fail(e); } }}>Label</Btn></td>
                       <td>
                         <Btn
                           small
@@ -149,6 +157,22 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
                 </tbody>
               </table>
             </div>
+            {pick.length === 2 && (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <Btn small kind="primary" onClick={async () => { try { setCmp(await api.get(`/artifacts/${a.id}/versions/compare?a=${pick[0]}&b=${pick[1]}`)); } catch (e) { fail(e); } }}>Compare the two selected versions</Btn>
+              </div>
+            )}
+            {cmp && (
+              <div style={{ gridColumn: '1 / -1' }} aria-label="Version comparison">
+                <h4>Version #{cmp.a.seq} compared with #{cmp.b.seq}</h4>
+                {cmp.same ? <p className="muted small">They are identical.</p> : (
+                  <table><thead><tr><th>Where</th><th>#{cmp.a.seq}</th><th>#{cmp.b.seq}</th></tr></thead><tbody>
+                    {cmp.changes.map((c, i) => <tr key={i}><td className="small"><code>{c.path}</code></td><td className="small">{c.before}</td><td className="small">{c.after}</td></tr>)}
+                  </tbody></table>
+                )}
+                {cmp.truncated && <p className="muted small">Only the first changes are shown.</p>}
+              </div>
+            )}
             <div>
               <h4>Review events</h4>
               <table>
