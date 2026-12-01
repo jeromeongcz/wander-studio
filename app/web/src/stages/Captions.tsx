@@ -6,6 +6,7 @@ import { useAsync } from '../hooks';
 import { Btn, Card, CopyBtn, Empty, Field, Loading, Modal, Pill, Tabs, fmtSec, useToast } from '../ui';
 import { langName } from '../types';
 import { runJob } from '../progress';
+import { ask } from '../ask';
 
 export function CaptionsStage() {
   const { project } = useProject();
@@ -39,7 +40,7 @@ function LangCaptions({ lang }: { lang: string }) {
 
   const align = (method: 'heuristic' | 'asr') => async () => {
     const reopen = art.state === 'approved';
-    if (reopen && !confirm('Captions are approved. Align again?\n\nThis replaces word timings and marks renders as needing revision.')) return;
+    if (reopen && !await ask({ title: 'Align captions again?', confirm: 'Align again', message: 'Captions are approved. Align again?\n\nThis replaces word timings and marks renders as needing revision.' })) return;
     await runJob(project.id, 'align_captions', art.id, { captionId: art.id, method, reopen });
     push('ok', 'Captions aligned to the narration');
     done();

@@ -7,7 +7,6 @@ import { Btn, Card, Empty, Field, Loading, Pill, useToast } from '../ui';
 import { EstimateBar, SectionsEditor, sid } from './shared';
 import type { Section } from './shared';
 import { langName } from '../types';
-import { ScriptWriterCard } from './ScriptWriter';
 
 export function ScriptStage() {
   const { project, find, reload } = useProject();
@@ -16,7 +15,6 @@ export function ScriptStage() {
   const loaded = useAsync(() => api.get<any>(`/artifacts/${art.id}`), [art.id, art.current_version_id]);
   const presets = useAsync(() => api.get<any[]>('/script-presets'), []);
   const outlines = useAsync(() => api.get<any[]>('/templates?kind=script_outline'), []);
-  const research = find('research')!;
   const [c, setC] = useState<any>(null);
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
@@ -37,7 +35,7 @@ export function ScriptStage() {
   return (
     <>
       <ArtifactBar artifact={art} onChanged={() => { reload(); loaded.reload(); }}>{dirty && <Pill tone="warn">unsaved</Pill>}</ArtifactBar>
-      <ScriptWriterCard artifactId={art.id} hasText={!empty} onWritten={() => { reload(); loaded.reload(); }} />
+      <p className="muted small" style={{ margin: 0 }}>To generate or rewrite this script with AI, or to change the video settings, use <a href={`#/p/${project.id}/creative`}>Plan &amp; Configuration</a>. Here you edit the characters and the script.</p>
       <Card title="Base script">
         <div className="form">
           <Field label="Title"><input value={c.title} onChange={(e) => edit({ title: e.target.value })} /></Field>

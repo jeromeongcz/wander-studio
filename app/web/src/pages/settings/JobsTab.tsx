@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { api } from '../../api';
 import { useAsync, useInterval } from '../../hooks';
-import { Btn, Card, Empty, ErrorBox, Loading, Pill } from '../../ui';
+import { Btn, Card, Empty, ErrorBox, Loading, Pill, AiIcon, AI_JOB_KINDS } from '../../ui';
+import { ask } from '../../ask';
 
 interface JobSummary {
   id: string;
@@ -26,7 +27,7 @@ export function JobsTab() {
   const toggle = (id: string) => setSel(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]);
   const deleteSelected = async () => {
     if (!sel.length) return;
-    if (!confirm(`Delete ${sel.length} job${sel.length === 1 ? '' : 's'}? Their saved recovery stages will also be removed. This cannot be undone.`)) return;
+    if (!await ask({ title: 'Delete jobs?', confirm: 'Delete', danger: true, message: `Delete ${sel.length} job${sel.length === 1 ? '' : 's'}? Their saved recovery stages will also be removed. This cannot be undone.` })) return;
     for (const id of sel) await api.del(`/jobs/${id}`);
     setSel([]);
     jobs.reload();
@@ -74,15 +75,15 @@ export function JobsTab() {
                   {j.error?.recovery && <p className="muted small">{j.error.recovery}</p>}
                   <div className="row gap wrap">
                     {(j.state === 'queued' || j.state === 'running') && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/cancel`); jobs.reload(); }}>Cancel</Btn>}
-                    {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>{j.kind === 'sketch_scenes' ? 'Retry failed assets' : 'Resume saved stages'}</Btn>}
-                    {j.kind === 'animated_svg_generate' && ['failed', 'cancelled'].includes(j.state) && <span className="hint">Resume from this scene in Storyboard to confirm the provider and references.</span>}
+                    {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => { await api.post(`/jobs/${j.id}/retry`); jobs.reload(); }}>{AI_JOB_KINDS.has(j.kind) && <AiIcon />} {j.kind === 'sketch_scenes' ? 'Retry failed assets' : 'Resume saved stages'}</Btn>}
+                    {j.kind === 'animated_svg_generate' && ['failed', 'cancelled'].includes(j.state) && <span className="hint">Resume from this scene in Visuals &amp; Animation to confirm the provider and references.</span>}
                   </div>
                   {!!j.checkpoints?.length && <details><summary>{j.checkpoints.filter((s: any) => s.state === 'complete').length} saved stage(s)</summary>
                     {j.checkpoints.map((s: any) => <div key={s.stage} className="row gap wrap"><code>{s.stage}</code><span>{s.state}</span>
                       {['failed', 'cancelled'].includes(j.state) && !j.waiting_for_exit && !j.superseded_by && j.kind !== 'animated_svg_generate' && <Btn small onClick={async () => {
-                        if (!confirm(j.kind === 'sketch_scenes' ? 'Repair this scene from the selected stage? Other scene checkpoints are kept.' : 'Repair this stage and all following stages? Earlier saved stages will be kept.')) return;
+                        if (!await ask({ title: 'Repair from here?', confirm: 'Repair', message: j.kind === 'sketch_scenes' ? 'Repair this scene from the selected stage? Other scene checkpoints are kept.' : 'Repair this stage and all following stages? Earlier saved stages will be kept.' })) return;
                         await api.post(`/jobs/${j.id}/retry`, {fromStage:s.stage}); jobs.reload();
-                      }}>Repair from here</Btn>}
+                      }}>{AI_JOB_KINDS.has(j.kind) && <AiIcon />} Repair from here</Btn>}
                     </div>)}
                   </details>}
 

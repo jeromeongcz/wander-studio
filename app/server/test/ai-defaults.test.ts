@@ -117,3 +117,13 @@ test('a chosen model the provider no longer lists is warned about, never replace
   assert.match(by.direction.warning, /nothing will be switched for you/);
   assert.equal(w.studio.assignments().find((a) => a.stage === 'direction')!.model, 'old-model', 'the choice is untouched');
 });
+
+test('a provider whose model list is only a fallback catalog is never warned about a model missing from it', async () => {
+  const w = world({ videoModels: { direction: 'sonnet' }, videoModelsProvider: 'fake' });
+  Object.assign(w.studio.llm.get('fake'), { catalogOnly: true, listModels: async () => [{ id: 'one-documented-id', name: 'One' }] });
+  const r = (await w.app.inject({ url: '/ai/assignments/check' })).json();
+  assert.equal(r.can_check, false);
+  assert.ok(r.stages.every((s: { status: string; warning: string | null }) => s.status === 'unchecked' && !s.warning));
+  assert.equal((await w.app.inject({ url: '/ai/assignments' })).json().discovery.can_list_models, false);
+});
+

@@ -14,13 +14,16 @@ export function resolveClaudeBin(override?: string): string {
   return findTool('claude');
 }
 
+// Detailed layered artwork on a large model can run well past ten minutes. The person can cancel the job at any time.
+const GENERATION_TIMEOUT = 20 * 60_000;
+
 function exec(bin: string, args: string[], opts: { input?: string; cwd?: string; timeout: number; signal?: AbortSignal }): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = execFile(bin, args, { cwd: opts.cwd, timeout: opts.timeout, maxBuffer: 32 * 1024 * 1024, signal: opts.signal }, (err, stdout, stderr) => {
       if (opts.signal?.aborted) return reject(new LLMProviderError('CANCELLED', 'Cancelled'));
       const e = err as (NodeJS.ErrnoException & { code?: string | number; killed?: boolean }) | null;
       if (e && e.code === 'ENOENT') return reject(new LLMProviderError('PROVIDER_ERROR', `Claude Code was not found at "${bin}"`));
-      if (e?.killed) return reject(new LLMProviderError('PROVIDER_ERROR', 'Claude Code took too long and was stopped'));
+      if (e?.killed) return reject(new LLMProviderError('PROVIDER_ERROR', 'Claude Code took too long and was stopped. A faster model or a lower reasoning effort finishes sooner.'));
       resolve({ stdout: String(stdout), stderr: String(stderr), code: e ? (typeof e.code === 'number' ? e.code : 1) : 0 });
     });
     if (opts.input !== undefined) child.stdin?.end(opts.input);
@@ -76,6 +79,7 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
         return { ok: false, detail: `Sign-in failed: ${msg}`, latencyMs: Date.now() - start, lastError: msg, checkedAt: new Date().toISOString() };
       }
     },
+    catalogOnly: true, // listModels is a documented fallback, not what this account offers; aliases such as "sonnet" are not in it
     async listModels(){
       return [{id:'claude-sonnet-4-5-20250929',name:'Claude Sonnet 4.5 (documented pinned ID; account availability unverified)',reasoning:[],source:'https://code.claude.com/docs/en/model-config — documented catalog fallback, not account discovery'}];
     },
@@ -97,7 +101,7 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
           '--disable-slash-commands',
           '--strict-mcp-config',
         ];
-        const r = await exec(bin, args, { input: prompt, cwd, timeout: 8 * 60_000, signal });
+        const r = await exec(bin, args, { input: prompt, cwd, timeout: GENERATION_TIMEOUT, signal });
         let j: { is_error?: boolean; result?: unknown } | null = null;
         try { j = JSON.parse(r.stdout); } catch { /* not JSON */ }
         if (!j) throw new LLMProviderError('PROVIDER_ERROR', `Claude Code returned something unreadable${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);

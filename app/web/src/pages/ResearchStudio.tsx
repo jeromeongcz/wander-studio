@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
-import { Btn, Card, CopyBtn, Empty, Field, Icon, Loading, Modal, Pill, Tabs, useToast } from '../ui';
+import { Btn, Card, CopyBtn, Empty, Field, Icon, Loading, Modal, Pill, Tabs, useToast, AiIcon } from '../ui';
 import { CategoryPicker } from '../stages/shared';
 import { useTopicFilter } from './TopicFilters';
 import { ProgressFooter } from '../progress';
 import { LANG_LABEL, formatName } from '../types';
+import { ask } from '../ask';
 
 const CONF: Record<string, { tone: 'good' | 'warn' | 'info'; label: string; help: string }> = {
   'well-documented': { tone: 'good', label: 'Well documented', help: 'Several reliable sources agree' },
@@ -54,7 +55,7 @@ export function ResearchWorkspace() {
 
   const start = async () => {
     if (!sessionStorage.getItem('wander-cc-research-ok')) {
-      if (!confirm('This runs Claude Code on this computer, using your Claude plan.\n\nIt can search the web and open pages, but it cannot read your files or run commands. Only the category, your search, your notes and the number of topics are sent.\n\nIt can take several minutes. Continue?')) return;
+      if (!await ask({ title: 'Start researching?', confirm: 'Start research', ai: true, message: 'This runs Claude Code on this computer, using your Claude plan.\n\nIt can search the web and open pages, but it cannot read your files or run commands. Only the category, your search, your notes and the number of topics are sent.\n\nIt can take several minutes.' })) return;
       sessionStorage.setItem('wander-cc-research-ok', '1');
     }
     await api.post('/studio/research/batches', { count, focus, notes, category });
@@ -142,7 +143,7 @@ export function ResearchWorkspace() {
                 </div>
               )}
               <div className="row gap wrap">
-                <Btn kind="primary" disabled={!ready || !!running} onClick={start}><Icon name="spark" small /> {running ? 'Researching…' : `Research ${count} topic${count === 1 ? '' : 's'}`}</Btn>
+                <Btn kind="primary" disabled={!ready || !!running} onClick={start}><AiIcon /> {running ? 'Researching…' : `Research ${count} topic${count === 1 ? '' : 's'}`}</Btn>
                 <Btn onClick={() => setManual(true)}>Use a prompt instead…</Btn>
               </div>
               <span className="muted small">A run takes a few minutes: it reads real web pages.</span>
@@ -150,7 +151,7 @@ export function ResearchWorkspace() {
                 <Btn key={batch.id} disabled={!ready} onClick={async () => {
                   try { await api.post(`/studio/research/batches/${batch.id}/resume`); data.reload(); }
                   catch (error) { fail(error); }
-                }}>Resume {batch.focus || batch.category || 'research'} from saved responses</Btn>
+                }}><AiIcon /> Resume {batch.focus || batch.category || 'research'} from saved responses</Btn>
               ))}
               {last && !running && last.state !== 'done' && (
                 <div className={`notice ${last.state === 'failed' ? 'bad' : 'warn'}`}>

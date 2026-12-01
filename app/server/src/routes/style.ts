@@ -63,13 +63,13 @@ export function registerStyleRoutes(app: FastifyInstance, { studio, llm, config,
     profile: config.aiProfile ?? 'balanced',
     profiles: Object.entries(PROFILE_INFO).map(([id, v]) => ({ id, ...v, stages: AI_STAGES.map((stage) => ({ stage, ...profileRecommendation(id, stage) })) })),
     stages: studio.assignments(),
-    discovery: (() => { const p = llm?.active(); return { provider: p?.id ?? null, can_list_models: !!p && 'listModels' in p, note: !p ? 'No provider selected.' : 'listModels' in p ? 'This provider can list its available models: use Refresh available models in Settings.' : `${p.name} does not offer a model list this app can read, so there is no verified catalogue: type the model name the provider accepts, or leave it blank to use the provider's own default. Exact versions are therefore not discovered.` }; })(),
+    discovery: (() => { const p = llm?.active(); return { provider: p?.id ?? null, can_list_models: !!p && 'listModels' in p && !p.catalogOnly, note: !p ? 'No provider selected.' : 'listModels' in p && !p.catalogOnly ? 'This provider can list its available models.' : `${p.name} does not offer a model list this app can read, so there is no verified catalogue: type the model name the provider accepts, or leave it blank to use the provider's own default. Exact versions are therefore not discovered.` }; })(),
     notes: ['Reasoning effort is sent only to providers that support it (Claude Code does); the others ignore it.', 'Models are never recommended here: the app has no verified cost or quality data for them. Set a model per stage yourself, or leave it to the provider’s own default.'],
   }));
   // Is each explicitly chosen model still offered by the provider? Only providers that can list models can answer; others say so.
   app.get('/ai/assignments/check', async () => {
     const p = llm?.active();
-    const listed = p && 'listModels' in p && typeof p.listModels === 'function' ? new Set((await p.listModels().catch(() => [])).map((m: { id: string }) => m.id)) : null;
+    const listed = p && !p.catalogOnly && 'listModels' in p && typeof p.listModels === 'function' ? new Set((await p.listModels().catch(() => [])).map((m: { id: string }) => m.id)) : null;
     return { provider: p?.id ?? null, can_check: !!listed && listed.size > 0, stages: studio.assignments().filter((a) => a.model).map((a) => ({ stage: a.stage, model: a.model, status: !listed || !listed.size ? 'unchecked' : listed.has(a.model!) ? 'available' : 'not offered by the provider now', warning: listed && listed.size && !listed.has(a.model!) ? `"${a.model}" is not in ${p!.id}'s current model list. It may have been renamed, retired or deprecated; nothing will be switched for you.` : null })) };
   });
   app.get('/ai/benchmark', async (req) => benchmarkReport(studio, { project_id: (req.query as { project_id?: string }).project_id || undefined }));

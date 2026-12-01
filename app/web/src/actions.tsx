@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { api, ApiError } from './api';
 import { Btn, Icon, Modal, StateBadge, useToast } from './ui';
 import type { Artifact, State } from './types';
+import { ask, askText } from './ask';
 
 /**
  * Save artifact content. Approved work is protected by the server; when it refuses, ask once and retry with
@@ -12,10 +13,10 @@ import type { Artifact, State } from './types';
 export async function saveArtifact(id: string, content: unknown, opts: { baseVersionId?: string; narrow?: boolean } = {}): Promise<{ changed: boolean; invalidated: string[] }> {
   const preview = opts.narrow ? undefined : await api.post<{snapshot:string; affected:string[]; nodes:{id:string;label:string;state:string;current_version_id?:string}[]}>(`/artifacts/${id}/dependencies/preview`,{content});
   const affected = preview?.nodes.filter(a=>preview.affected.includes(a.id)&&a.current_version_id) ?? [];
-  if (affected.length && !confirm(`This change makes ${affected.length} saved dependent item(s) stale:
+  if (affected.length && !await ask({ title: 'Save and mark as out of date?', confirm: 'Save changes', message: `This change makes ${affected.length} saved dependent item(s) stale:
 ${affected.slice(0,8).map(a=>a.label).join('\n')}
 
-Existing content stays in history. Continue?`)) throw new ApiError(0,'CANCELLED','Edit cancelled');
+Existing content stays in history.` })) throw new ApiError(0,'CANCELLED','Edit cancelled');
   // base_version_id lets the server refuse a save made from an older copy (another tab or device changed it meanwhile)
   const send = (reopen: boolean) => api.put(`/artifacts/${id}/content`, { content, ...(preview ? { snapshot: preview.snapshot } : {}), ...(reopen ? { reopen: true } : {}), ...(opts.baseVersionId !== undefined ? { base_version_id: opts.baseVersionId } : {}) });
   try {
@@ -29,7 +30,7 @@ Existing content stays in history. Continue?`)) throw new ApiError(0,'CANCELLED'
         const hit = impact?.dependents.filter((d) => d.would_revoke) ?? [];
         detail = hit.length ? `${hit.length} approved or in-review item${hit.length === 1 ? '' : 's'} will be marked "needs revision": ${hit.slice(0, 5).map((d) => d.label).join(', ')}${hit.length > 5 ? `, and ${hit.length - 5} more` : ''}` : 'nothing that depends on it is approved yet';
       }
-      if (!confirm(`This is approved. Edit it anyway?\n\nThe approved version stays in history, and ${detail}.`)) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
+      if (!await ask({ title: 'Edit approved work?', confirm: 'Edit anyway', message: `This is approved. Edit it anyway?\n\nThe approved version stays in history, and ${detail}.` })) throw new ApiError(0, 'CANCELLED', 'Edit cancelled');
       return send(true);
     }
     throw e;
@@ -41,7 +42,7 @@ export async function withReopen<T>(fn: (reopen: boolean) => Promise<T>): Promis
     return await fn(false);
   } catch (e) {
     if (e instanceof ApiError && e.code === 'PROTECTED') {
-      if (!confirm('This is approved. Change it anyway?\n\nDependent work will be marked "needs revision"; the approved version stays in history.')) throw new ApiError(0, 'CANCELLED', 'Cancelled');
+      if (!await ask({ title: 'Change approved work?', confirm: 'Change anyway', message: 'This is approved. Change it anyway?\n\nDependent work will be marked "needs revision"; the approved version stays in history.' })) throw new ApiError(0, 'CANCELLED', 'Cancelled');
       return fn(true);
     }
     throw e;
@@ -83,7 +84,12 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
     onChanged();
   };
   const simple = (path: string, msg: string) => async () => {
-    const note = path === 'reject' || path === 'request-revision' ? prompt('Note (optional)') ?? undefined : undefined;
+    let note: string | undefined;
+    if (path === 'reject' || path === 'request-revision') {
+      const typed = await askText({ title: path === 'reject' ? 'Reject this?' : 'Request changes?', message: 'Note (optional)', confirm: path === 'reject' ? 'Reject' : 'Request changes' });
+      if (typed === null) return;
+      note = typed.trim() || undefined;
+    }
     await api.post(`/artifacts/${a.id}/${path}`, { note });
     push('ok', msg);
     onChanged();
@@ -148,7 +154,7 @@ export function ArtifactBar({ artifact, onChanged, children, actions }: { artifa
                         {hist.notes?.[v.id]?.provider && <div className="muted small">{hist.notes[v.id].provider}{hist.notes[v.id].model ? ` · ${hist.notes[v.id].model}` : ''}{hist.notes[v.id].reasoning ? ` · ${hist.notes[v.id].reasoning} effort` : ''}</div>}
                       </td>
                       <td><label className="small row gap"><input type="checkbox" aria-label={`Compare version ${v.seq}`} checked={pick.includes(v.id)} onChange={(e) => setPick((cur) => (e.target.checked ? [...cur, v.id].slice(-2) : cur.filter((x) => x !== v.id)))} /> compare</label></td>
-                      <td><Btn small kind="ghost" onClick={async () => { const label = prompt('Label this version (up to 80 characters; labelled versions are never removed by cleanup). Leave empty to clear.', hist.notes?.[v.id]?.label ?? ''); if (label === null) return; try { await api.put(`/versions/${v.id}/label`, { label: label.trim() || null }); setHist(await api.get(`/artifacts/${a.id}/history`)); } catch (e) { fail(e); } }}>Label</Btn></td>
+                      <td><Btn small kind="ghost" onClick={async () => { const label = await askText({ title: 'Label this version', message: 'Up to 80 characters. Labelled versions are never removed by cleanup. Leave empty to clear.', confirm: 'Save label', value: hist.notes?.[v.id]?.label ?? '' }); if (label === null) return; try { await api.put(`/versions/${v.id}/label`, { label: label.trim() || null }); setHist(await api.get(`/artifacts/${a.id}/history`)); } catch (e) { fail(e); } }}>Label</Btn></td>
                       <td>
                         <Btn
                           small

@@ -7,6 +7,7 @@ import { Btn, Card, CopyBtn, Empty, Field, Loading, Modal, Pill, Tabs, useToast 
 import { EstimateBar, SectionsEditor } from './shared';
 import type { Section } from './shared';
 import { langName } from '../types';
+import { ask } from '../ask';
 
 export function LocalizeStage() {
   const { project, reload } = useProject();
@@ -25,7 +26,7 @@ export function LocalizeStage() {
           <select style={{ width: 200 }} value={adding} onChange={(e) => setAdding(e.target.value)} aria-label="Language to add"><option value="">Add a language…</option>{addable.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}</select>
           <Btn disabled={!adding} onClick={async () => { await api.post(`/projects/${project.id}/languages`, { lang: adding }); push('ok', 'Language added'); setAdding(''); reload(); }}>Add</Btn>
           <Btn kind="danger" onClick={async () => {
-            if (!confirm(`Remove ${langName(lang)} and everything made for it?`)) return;
+            if (!await ask({ title: 'Remove language?', confirm: 'Remove', danger: true, message: `Remove ${langName(lang)} and everything made for it?` })) return;
             await api.del(`/projects/${project.id}/languages/${lang}`);
             push('ok', 'Language removed');
             setLang(project.languages.find((l) => l !== lang) ?? project.languages[0]);
@@ -70,7 +71,7 @@ function LangEditor({ lang }: { lang: string }) {
   const missing = c ? baseSections.filter((x) => x.text?.trim() && !hereIds.has(x.id)).length : 0;
   const reconcile = async () => {
     if (dirty) { push('warn', 'Save your changes first, then update this version from the base script.'); return; }
-    if (!confirm(`Update this version from the approved base script?\n\nSections you adapted that still exist in the base are kept exactly as written. ${gone} section(s) the base no longer has will be removed; ${missing} base section(s) you do not have yet are copied in from the base for you to adapt. The earlier version stays in the history.`)) return;
+    if (!await ask({ title: 'Update from the base script?', confirm: 'Update', message: `Update this version from the approved base script?\n\nSections you adapted that still exist in the base are kept exactly as written. ${gone} section(s) the base no longer has will be removed; ${missing} base section(s) you do not have yet are copied in from the base for you to adapt. The earlier version stays in the history.` })) return;
     try {
       const r = await api.post<{ kept: number; dropped: number; added: number }>(`/artifacts/${art.id}/reconcile-language`);
       push('ok', `Updated: ${r.kept} kept, ${r.dropped} removed, ${r.added} copied from the base.`);

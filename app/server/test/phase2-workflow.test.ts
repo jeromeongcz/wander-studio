@@ -1,3 +1,4 @@
+import './isolate-root.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -47,3 +48,20 @@ test('workflow monitoring and measured recommendation APIs use persisted runtime
 test('Ollama streaming emits text and a single provider-reported terminal usage record',async()=>{const {ollamaProvider}=await import('../src/providers/llm/ollama.ts');const encoder=new TextEncoder(),chunks=['{"response":"hel","done":false}\n','{"response":"lo","done":true,"model":"exact-1","prompt_eval_count":3,"eval_count":2}\n'];const reports:any[]=[],text:string[]=[];const provider=ollamaProvider((async()=>new Response(new ReadableStream({start(controller){for(const c of chunks)controller.enqueue(encoder.encode(c));controller.close();}}))) as typeof fetch);assert.equal(await provider.generateText({model:'exact-1',prompt:'fixture',onChunk:c=>text.push(c),onUsage:u=>reports.push(u)}),'hello');assert.deepEqual(text,['hel','lo']);assert.deepEqual(reports,[{inputTokens:3,outputTokens:2,totalTokens:5}]);});
 
 test('human approval and manual correction feedback links to the exact generated version without changing model assignments',async()=>{const f=fixture();try{let requestId='';await f.runtime.wrap(f.provider,'script').generateText({prompt:'generated',onRequest:id=>{requestId=id;}});const project=f.engine.createProject('Feedback',['en']),artifact=f.engine.createArtifact({projectId:project,kind:'script_base',label:'Script'});const version=f.engine.saveVersion(artifact,{text:'generated'},{actor:'ai'}).versionId;f.runtime.linkOutput(`artifact:${artifact}:${version}`,[requestId]);f.engine.submitForReview(artifact);f.engine.approve(artifact,{actor:'user'});f.engine.saveVersion(artifact,{text:'human correction'},{actor:'user',reopen:true});const events=f.db.prepare('SELECT event FROM ai_feedback WHERE request_id=?').all(requestId) as {event:string}[];assert.deepEqual(events.map(e=>e.event),['approved','correction']);assert.equal(f.calls(),1);assert.equal(f.engine.versions(artifact).length,2);}finally{f.db.close();}});
+
+test('a workflow policy with no effort of its own keeps the step effort; an explicit workflow or one-off choice still wins',async()=>{const f=fixture();try{
+ const sent=async(policy:ReturnType<typeof defaultPolicy>,args:Record<string,unknown>)=>{f.runtime.settings=settings(policy);return JSON.parse(await f.runtime.wrap(f.provider,'script').generateText({prompt:JSON.stringify([policy,args]),...args}));};
+ const blank=defaultPolicy();blank.global={model:'',reasoning:'default'};
+ assert.deepEqual([(await sent(blank,{model:'exact-1',reasoning:'high'})).model,(await sent(blank,{model:'exact-1',reasoning:'high'})).reasoning],['exact-1','high']);
+ const modelOnly=defaultPolicy();modelOnly.stages.script={model:'exact-2',reasoning:'default'};
+ assert.equal((await sent(modelOnly,{model:'exact-1',reasoning:'low'})).reasoning,'low','an inherited effort is not checked against the workflow model');
+ const own=defaultPolicy();own.global={model:'exact-1',reasoning:'low'};
+ assert.equal((await sent(own,{reasoning:'high'})).reasoning,'low');
+ assert.equal((await sent(blank,{reasoning:'high',workflowOverride:{model:'exact-1',reasoning:'default'}})).reasoning,'default');
+}finally{f.db.close();}});
+
+test('saving one provider does not recheck another provider whose saved choices are unchanged',async()=>{const {buildApi}=await import('../src/api.ts');const {LLMProviderRegistry}=await import('../src/providers/llm/registry.ts');const root=await mkdtemp(join(tmpdir(),'wander-workflow-save-')),previous=process.env.WANDER_ROOT;process.env.WANDER_ROOT=root;const f=fixture(),registry=new LLMProviderRegistry();registry.register(f.provider);registry.register({...f.provider,id:'other'});registry.setActive('fixture');const old=defaultPolicy();old.global={model:'exact-1'};const kept={active:old.profile,profiles:{[old.profile]:old}};const app=buildApi(f.engine,{root,workflow:{version:1,providers:{other:kept}}},registry);try{
+ const added={...defaultPolicy(),cache:true};const put=(providers:object)=>app.inject({method:'PUT',url:'/llm/workflow',payload:{consent:true,settings:{version:1,providers}}});
+ const ok=await put({other:kept,fixture:{active:'balanced',profiles:{balanced:added}}});assert.equal(ok.statusCode,200,ok.body);
+ const changed=structuredClone(kept);changed.profiles.balanced!.global={model:'missing'};assert.notEqual((await put({other:changed})).statusCode,200);
+}finally{await app.close();f.db.close();if(previous===undefined)delete process.env.WANDER_ROOT;else process.env.WANDER_ROOT=previous;await rm(root,{recursive:true,force:true});}});

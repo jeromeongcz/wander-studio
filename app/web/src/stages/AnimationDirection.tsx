@@ -3,8 +3,9 @@ import { api } from '../api';
 import { saveArtifact, ArtifactBar } from '../actions';
 import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
-import { Btn, Card, Empty, Loading, Modal, Pill, useToast } from '../ui';
+import { Btn, Card, Empty, Loading, Modal, Pill, useToast, AiIcon } from '../ui';
 import { useCinematic } from './Direction';
+import { ask } from '../ask';
 
 type Mode = 'static' | 'animated';
 type Intensity = 'subtle' | 'medium' | 'strong';
@@ -34,16 +35,20 @@ function draftFor(sc: any): SceneDir {
   return {
     scene_id: sc.scene_id, mode: animated ? 'animated' : 'static',
     ...(animated ? { characters: split(plan.characters), environment: plan.environment || plan.setting || '', objects: split(plan.props), beats: (plan.beats ?? []).map((b: any) => ({ start: b.start, end: b.end, actor: b.actor, action: b.action })) } : {}),
+    ...(animated && plan.body ? { body_language: String(plan.body).slice(0, 200) } : {}),
+    ...(animated && plan.continuity ? { continuity: String(plan.continuity).slice(0, 200) } : {}),
     ...(sc.camera?.movement ? { camera: { movement: sc.camera.movement } } : {}),
   };
 }
+/** A saved scene that only says still or animated has no plan yet. */
+const unplanned = (s: SceneDir) => Object.keys(s).every((k) => k === 'scene_id' || k === 'mode' || k === 'plan_review');
 
 /**
  * Animation Direction Studio: planning only. Per scene the person plans characters, environment, objects,
  * interactions, camera, choreography and the assets Visuals & Animation must make. Nothing is drawn or animated here.
  */
 export function AnimationDirectionStage() {
-  const { find, reload } = useProject();
+  const { project, find, reload } = useProject();
   const art = find('animation_direction');
   const sb = find('storyboard')!;
   const { push, fail } = useToast();
@@ -77,7 +82,8 @@ export function AnimationDirectionStage() {
     const c = doc.data?.content;
     setLoadedVersion(doc.data?.current_version_id ?? '');
     if (c) setD({ schema: 3, mode: c.mode, profile: c.profile ?? { intensity: 'medium' }, scenes: c.scenes });
-  }, [doc.data, doc.loading, dirty]);
+    else if ((project.settings.animatedSvg?.mode ?? 'static') !== 'static') setD((x) => ({ ...x, mode: 'animated' }));
+  }, [doc.data, doc.loading, dirty, project.settings.animatedSvg?.mode]);
 
   if (!art) return <Empty>This video has no animation direction yet. Reload the page.</Empty>;
   if (sbDoc.loading || doc.loading) return <Loading what="Loading animation direction" />;
@@ -88,16 +94,24 @@ export function AnimationDirectionStage() {
     const planned = new Set(d.scenes.filter((x) => x.characters?.length || x.environment || x.beats?.length || x.objects?.length).map((x) => x.scene_id));
     const todo = storyScenes.filter((x) => !planned.has(x.scene_id));
     if (!todo.length) { push('warn', 'Every scene already has a plan. Edit one, or clear it to draft it again.'); return; }
-    if (!confirm(`Ask the selected AI provider to draft plans for ${todo.length} scene${todo.length === 1 ? '' : 's'}?\n\nOnly each scene’s picture description and narration line are sent. Scenes you have already planned are not touched, and nothing is approved. If the provider is Claude Code, this uses your Claude plan.`)) return;
+    if (!await ask({ title: 'Draft plans with AI?', confirm: 'Draft plans', ai: true, message: `Ask the selected AI provider to draft plans for ${todo.length} scene${todo.length === 1 ? '' : 's'}?\n\nOnly each scene’s picture description and narration line are sent. Scenes you have already planned are not touched, and nothing is approved. If the provider is Claude Code, this uses your Claude plan.` })) return;
     const call = (reopen: boolean) => api.post<{ job: { id: string }; scenes: number }>(`/artifacts/${art!.id}/direction/draft`, { reopen });
     try {
       let r;
-      try { r = await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('This direction is approved. Drafting adds a new version and marks the scenes it changes for revision. Continue?')) r = await call(true); else throw e; }
+      try { r = await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && await ask({ title: 'Reopen approved direction?', confirm: 'Reopen and draft', ai: true, message: 'This direction is approved. Drafting adds a new version and marks the scenes it changes for revision.' })) r = await call(true); else throw e; }
       setDrafting({ id: r.job.id, scenes: r.scenes });
     } catch (e) { fail(e); }
   };
   const edit = (next: Direction) => { setD(next); setDirty(true); };
-  const sceneOf = (id: string): SceneDir => d.scenes.find((s) => s.scene_id === id) ?? { scene_id: id, mode: d.mode === 'animated' ? 'animated' : 'static' };
+  /** The storyboard's own plan for an animated scene that has none saved. Shown for editing; nothing is saved until the person saves. */
+  const fromStoryboard = (id: string): SceneDir | null => {
+    const saved = d.scenes.find((s) => s.scene_id === id);
+    const st = storyScenes.find((x) => x.scene_id === id);
+    if (d.mode !== 'animated' || st?.animation_plan?.mode !== 'animated' || (saved && (saved.mode !== 'animated' || !unplanned(saved)))) return null;
+    return { ...saved, ...draftFor(st) };
+  };
+  const sceneOf = (id: string): SceneDir => fromStoryboard(id) ?? d.scenes.find((s) => s.scene_id === id) ?? { scene_id: id, mode: d.mode === 'animated' ? 'animated' : 'static' };
+  const prefilled = storyScenes.filter((x) => fromStoryboard(x.scene_id)).length;
   const setScene = (id: string, patch: Partial<SceneDir>) => edit({ ...d, scenes: [...d.scenes.filter((s) => s.scene_id !== id), { ...sceneOf(id), ...patch }] });
   /** Ask the server (fixed rules, no AI) what this scene's plan needs, and add whatever is not listed yet. */
   const derive = async (id: string) => {
@@ -131,8 +145,9 @@ export function AnimationDirectionStage() {
 
   return (
     <div className="stack">
-      <ArtifactBar artifact={art} onChanged={reload} actions={<><Btn onClick={draftWithAI} disabled={!!drafting || dirty} title={dirty ? 'Save your changes first' : 'Ask the selected AI provider to draft plans for scenes that have none'}>{drafting ? 'Drafting…' : 'Draft with AI…'}</Btn><Btn kind="primary" onClick={preview} disabled={!dirty && !!art.current_version_id}>Save direction</Btn></>} />
+      <ArtifactBar artifact={art} onChanged={reload} actions={<><Btn onClick={draftWithAI} disabled={!!drafting || dirty} title={dirty ? 'Save your changes first' : 'Ask the selected AI provider to draft plans for scenes that have none'}><AiIcon /> {drafting ? 'Drafting…' : 'Draft with AI…'}</Btn><Btn kind="primary" onClick={preview} disabled={!dirty && !prefilled && !!art.current_version_id}>Save direction</Btn></>} />
       {drafting && <div className="notice row gap" role="status"><span className="grow">Drafting {drafting.scenes} scene plan{drafting.scenes === 1 ? '' : 's'}. This can take a minute or more. Finished batches are kept if you cancel.</span><Btn small kind="danger" onClick={async () => { await api.post(`/jobs/${drafting.id}/cancel`); }}>Cancel</Btn></div>}
+      {prefilled > 0 && !drafting && <div className="notice" role="status">{prefilled} scene plan{prefilled === 1 ? ' is' : 's are'} filled in from the storyboard and not saved yet. Edit what you want, then choose Save direction.</div>}
       <Card title="Plan the motion">
         <p className="muted">This step only plans. Pictures, rigging and animation are made in Visuals &amp; Animation. Saving a change marks only the scenes it affects (and their renders) for revision; scenes you did not change keep their approvals.</p>
         <div className="row gap wrap" role="radiogroup" aria-label="Direction mode">
@@ -157,13 +172,14 @@ export function AnimationDirectionStage() {
               <Btn small kind="ghost" onClick={() => setOpen(isOpen ? null : st.scene_id)} aria-expanded={isOpen}>{isOpen ? 'Hide plan' : 'Edit plan'}</Btn></>}>
             {(() => {
               const saved = review.data?.scenes.find((x) => x.scene_id === st.scene_id);
-              const line = (!dirty && saved?.summary) || [s.characters?.length && `${s.characters.length} character(s)`, s.environment, s.beats?.length && `${s.beats.length} beat(s)`, req.length && `${req.length} asset(s) required`].filter(Boolean).join(' · ') || 'No plan yet.';
+              const filled = !!fromStoryboard(st.scene_id);
+              const line = (!dirty && !filled && saved?.summary) || [s.characters?.length && `${s.characters.length} character(s)`, s.environment, s.beats?.length && `${s.beats.length} beat(s)`, req.length && `${req.length} asset(s) required`].filter(Boolean).join(' · ') || 'No plan yet.';
               const approvedAll = review.data?.artifact_state === 'approved';
               return (
                 <div className="row gap wrap" style={{ alignItems: 'center' }}>
                   <p className="muted small grow" data-testid={`plan-summary-${st.scene_id}`}>{line}</p>
-                  {saved && !dirty && <Pill tone={saved.reviewed ? 'good' : 'neutral'}>{saved.reviewed ? (approvedAll ? 'Approved with the direction' : 'Plan reviewed') : 'Not reviewed'}</Pill>}
-                  {saved && !dirty && !approvedAll && (
+                  {saved && !dirty && !filled && <Pill tone={saved.reviewed ? 'good' : 'neutral'}>{saved.reviewed ? (approvedAll ? 'Approved with the direction' : 'Plan reviewed') : 'Not reviewed'}</Pill>}
+                  {saved && !dirty && !filled && !approvedAll && (
                     <Btn small kind="ghost" onClick={async () => { try { await api.post(`/artifacts/${art.id}/direction/scenes/${st.scene_id}/review`, { approved: !saved.reviewed }); reload(); review.reload(); } catch (e) { fail(e); } }}>{saved.reviewed ? 'Withdraw review' : 'Mark plan reviewed'}</Btn>
                   )}
                 </div>

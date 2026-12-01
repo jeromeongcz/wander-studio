@@ -42,12 +42,16 @@ export class AIRuntime {
       const override = args.workflowOverride ?? forcedOverride;
       const strict = !!pinnedSettings?.providers[provider.id] || !!args.workflowOverride;
       const resolved = resolveAssignment(policy,task,override,args.model);
-      const assignment = {...resolved, reasoning: resolved.reasoning && resolved.reasoning !== 'default' ? resolved.reasoning : (!resolved.reasoning || !pinnedSettings?.providers[provider.id]) ? args.reasoning : resolved.reasoning};
+      // A blank or 'default' workflow effort inherits the step's effort (args). Only a one-off override of 'default' asks for the provider's own.
+      // Vision adapters have no verified effort control, so under saved workflow settings they get an effort only when one is set there.
+      const explicit = !!resolved.reasoning && resolved.reasoning !== 'default';
+      const keep = !explicit && (override?.reasoning === 'default' || !!visionImages && !!pinnedSettings?.providers[provider.id]);
+      const assignment = {...resolved, reasoning: explicit ? resolved.reasoning : keep ? 'default' : args.reasoning};
       if(strict&&!catalog.length&&(policy.global.model||policy.stages[task]?.model||override?.model)){
         if(!provider.listModels)throw new EngineError('MODEL_UNAVAILABLE','Model discovery is unavailable. Verify the configured model before generation.');
         const discovered=await provider.listModels();catalog.push(...discovered);this.catalogs.set(provider.id,discovered);
       }
-      if (strict && (policy.global.model || policy.stages[task]?.model || override?.model || override?.reasoning)) validateAssignment(assignment,catalog,!!(policy.global.model||policy.stages[task]?.model||override?.model));
+      if (strict && (policy.global.model || policy.stages[task]?.model || override?.model || override?.reasoning)) validateAssignment(resolved,catalog,!!(policy.global.model||policy.stages[task]?.model||override?.model));
       if(visionImages&&assignment.reasoning&&assignment.reasoning!=='default')throw new EngineError('VALIDATION','This vision adapter has no verified reasoning control; use provider default');
       args.signal?.throwIfAborted();
       const key=hash({images:visionImages?.map(x=>hash(Buffer.from(x).toString('base64'))),configurationHash,provider:provider.id,model:assignment.model??null,reasoning:assignment.reasoning,stage:task,prompt:args.prompt,tools:args.tools??'',temperature:args.temperature??null,limit:args.maxOutputTokens??null});
