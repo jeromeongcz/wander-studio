@@ -1,3 +1,4 @@
+import './shape-motion.css';
 import type { ReactNode } from 'react';
 import { MotionLanes } from './MotionLanes';
 import { ProceduralMotion } from './ProceduralMotion';
@@ -200,6 +201,13 @@ function PackageField({ label, value, change, accept, max, required }: { label: 
       <textarea aria-label={label} value={value} onChange={(e) => change(e.target.value)} required={required} spellCheck={false} rows={4} className="animated-code" />
     </Field>
   );
+}
+
+function MotionToolGroup({ title, summary, children }: { title: string; summary: string; children: ReactNode }) {
+  return <details className="shape-motion-tool">
+    <summary><span><strong>{title}</strong><small>{summary}</small></span></summary>
+    <div className="shape-motion-tool-body">{children}</div>
+  </details>;
 }
 
 export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, title, brief, targetDuration, approvedStoryboard, progress, hasApprovedStill, projectStrategy, refreshToken, onAttached }: { progress?: ReactNode;
@@ -592,9 +600,36 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     </div>;
   };
 
+  const motionRequest = <>
+    {exactPrompt('motion')}
+    <Field label="Motion direction (optional)" wide><textarea value={motionBrief} onChange={e => setMotionBrief(e.target.value)} maxLength={3000} rows={2} placeholder="Describe beats, contacts, holds, atmosphere or camera, or leave blank to focus on the selected tracks." /></Field>
+    <details className="stack"><summary>Dialogue timing &amp; walk tips</summary>
+      <p className="hint">With Advanced complexity and a side-profile rig with separate thigh, shin and foot groups, you can request up to four planted steps.</p>
+      <Field label="Scene-relative viseme cues (JSON array)" wide><textarea value={dialogueCues} onChange={e => setDialogueCues(e.target.value)} maxLength={7000} rows={3} placeholder='[{"start":0.2,"end":0.4,"shape":"open"}]' /></Field>
+      <p className="hint">Enable dialogue in the project settings. Enter your own cues, or estimate them from a WAV excerpt that starts at this scene’s first frame. Review the estimates before sending timing to the AI. The WAV is processed locally, not sent to the provider.</p>
+      <div className="form">
+        <Field label="Scene WAV excerpt"><input type="file" accept=".wav,audio/wav,audio/x-wav" disabled={analyzingTiming} onChange={e=>setTimingAudio(e.target.files?.[0])}/></Field>
+        <Field label="Speech recognizer"><select value={dialogueRecognizer} onChange={e=>setDialogueRecognizer(e.target.value)} disabled={analyzingTiming}>
+          <option value="phonetic">Multilingual phonetic</option><option value="pocketSphinx">English</option>
+        </select></Field>
+      </div>
+      <Btn busy={analyzingTiming} disabled={!timingAudio || working} onClick={async()=>{
+        if(!timingAudio)return;
+        if(timingAudio.size>12*1024*1024)throw new Error('Choose a WAV no larger than 12 MB.');
+        setAnalyzingTiming(true);
+        try {
+          const result=await api.postBinary<{cues:unknown[]}>(`${path}/dialogue-cues?recognizer=${dialogueRecognizer}`,timingAudio);
+          setDialogueCues(JSON.stringify(result.cues,null,2));push('ok','Estimated cues are ready for review.');
+        }finally{setAnalyzingTiming(false);}
+      }}>Estimate cues locally</Btn>
+    </details>
+    <Btn kind={record?.animation ? "ghost" : "primary"} disabled={!provider.data?.active || working} onClick={() => generateScene('motion')}><AiIcon /> {record?.animation ? 'Generate replacement motion' : 'Generate motion for approved artwork'}</Btn>
+    {!provider.data?.active && <p className="hint">Choose an AI provider in Settings to generate motion. Local tools below don’t need one.</p>}
+  </>;
+
   const stage = {
     artwork: { number: '01', title: 'Build the artwork', detail: 'Create and approve the layered drawing that the motion will use.' },
-    animation: { number: '02', title: 'Shape the motion', detail: 'Preview timing, direct movement and approve the animated scene.' },
+    animation: { number: '02', title: 'Shape the motion', detail: 'Preview and approve the scene, or open the tools you need to adjust its motion.' },
     layers: { number: '03', title: 'Work with layers', detail: 'Inspect groups, refine artwork and save reusable elements.' },
     render: { number: '04', title: 'Render the scene', detail: 'Export the finished clip and place it in the composition.' },
   }[tab];
@@ -757,7 +792,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           {record?.passes && record.passes.length > 0 && <details><summary>Generation passes ({record.passes.length})</summary><pre>{JSON.stringify(record.passes, null, 2)}</pre></details>}
         </>}
         {tab === 'animation' && <>
-          <div className="animated-motion-grid">
+          <div className="animated-motion-grid shape-motion-overview">
           <div className="animated-motion-preview">
           <div className="animated-preview-heading"><span>Motion preview</span><div className="row gap"><Pill>{time.toFixed(2)} / {duration.toFixed(2)} s</Pill>{record?.animation && previewFrame?.revision === revision && <Btn small onClick={() => setMotionLightbox(true)}>Enlarge</Btn>}</div></div>
           {record?.animation && previewFrame && previewFrame.revision === revision && <button type="button" className="animated-motion-zoom" onClick={() => setMotionLightbox(true)} aria-label="Open animation preview enlarged" title="Open enlarged preview"><img className="animated-preview" src={previewFrame.src} alt={`Scene ${index + 1} at ${previewFrame.time.toFixed(2)} seconds`} /></button>}
@@ -770,31 +805,101 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             <Field label={`Preview playhead · ${time.toFixed(2)} s`} wide><input type="range" aria-label="Preview playhead in seconds" min={0} max={maxTime} step={0.02} value={time} onChange={(e) => { setPlaying(false); setPreviewError(false); setTime(Number(e.target.value)); }} /></Field>
           </div> : <p className="animated-empty-preview">Generate or import motion to preview this scene.</p>}
           </div>
-          <div className="animated-motion-direction">
-          {exactPrompt('motion')}
-          {record?.artworkApproved ? <>
-            <Field label="Motion direction (optional)" wide><textarea value={motionBrief} onChange={e => setMotionBrief(e.target.value)} maxLength={3000} rows={2} placeholder="Describe beats, contacts, holds, atmosphere or camera, or leave blank to focus on the selected tracks." /></Field>
-            <p className="hint">In Advanced complexity, a side-profile rig with separate thigh, shin and foot groups can use a planted-foot walk. Ask for up to four steps in this shot.</p>
-            <details className="stack"><summary>Optional dialogue timing</summary>
-              <Field label="Scene-relative viseme cues (JSON array)" wide><textarea value={dialogueCues} onChange={e => setDialogueCues(e.target.value)} maxLength={7000} rows={3} placeholder='[{"start":0.2,"end":0.4,"shape":"open"}]' /></Field>
-              <p className="hint">Enable dialogue in the project settings. Enter your own cues, or estimate them from a WAV excerpt that starts at this scene’s first frame. Review the estimates before sending timing to the AI. The WAV is processed locally, not sent to the provider.</p>
-              <div className="form">
-                <Field label="Scene WAV excerpt"><input type="file" accept=".wav,audio/wav,audio/x-wav" disabled={analyzingTiming} onChange={e=>setTimingAudio(e.target.files?.[0])}/></Field>
-                <Field label="Speech recognizer"><select value={dialogueRecognizer} onChange={e=>setDialogueRecognizer(e.target.value)} disabled={analyzingTiming}>
-                  <option value="phonetic">Multilingual phonetic</option><option value="pocketSphinx">English</option>
-                </select></Field>
+          <section className="animated-motion-direction shape-motion-actions" aria-label="Motion actions">
+          {record?.animation ? <>
+            <header><h4>Review motion</h4>
+              <p>{record.state === 'draft' ? 'Play or scrub the preview, then approve when the motion is ready.' : 'This motion is approved. Edits create a new draft for review.'}</p>
+              <span className="small muted">{tracks.length} motion track{tracks.length === 1 ? '' : 's'} · {duration.toFixed(2)} s</span>
+            </header>
+          {record?.state === 'draft' && record.animation && <Btn kind="primary" disabled={working || previewError || previewedRevision !== revision} onClick={() => mutate('approve')}>Approve previewed animation</Btn>}
+            {record.state === 'draft' && previewedRevision !== revision && <p className="hint">Approval unlocks when the preview loads.</p>}
+            {record.animation && tracks.length > 0 && <div className="shape-motion-quick">
+              <h5>Make motion more visible</h5>
+              <p className="hint">Pick up to six moving layers. This uses the local animation engine, not AI.</p>
+              <Field label="Motion visibility" hint="Rig limits may cap the increase.">
+                <select value={motionVisibility} disabled={working} onChange={e => setMotionVisibility(Number(e.target.value))}>
+                  <option value="1.5">Clearer · 1.5×</option>
+                  <option value="2">Bold · 2×</option>
+                  <option value="4">Very bold · 4×</option>
+                  <option value="5">Extreme · 5×</option>
+                  <option value="6">Maximum · 6×</option>
+                </select>
+              </Field>
+              <div className="shape-motion-targets" role="group" aria-label="Moving layers">
+                {[...new Set(tracks.map(t => String(t.target)))].map(id => <label className="shape-motion-target" key={id}>
+                  <input type="checkbox" checked={motionTargets.includes(id)} disabled={working || (!motionTargets.includes(id) && motionTargets.length >= 6)}
+                    onChange={e => setMotionTargets(old => e.target.checked ? [...old,id] : old.filter(x => x !== id))}/><code>{id}</code>
+                </label>)}
               </div>
-              <Btn busy={analyzingTiming} disabled={!timingAudio || working} onClick={async()=>{
-                if(!timingAudio)return;
-                if(timingAudio.size>12*1024*1024)throw new Error('Choose a WAV no larger than 12 MB.');
-                setAnalyzingTiming(true);
-                try {
-                  const result=await api.postBinary<{cues:unknown[]}>(`${path}/dialogue-cues?recognizer=${dialogueRecognizer}`,timingAudio);
-                  setDialogueCues(JSON.stringify(result.cues,null,2));push('ok','Estimated cues are ready for review.');
-                }finally{setAnalyzingTiming(false);}
-              }}>Estimate cues locally</Btn>
+              <div className="row gap wrap">
+                <Btn disabled={working || motionEditBusy || !motionTargets.length} onClick={() => localMotion({ operation:'amplify', targets:motionTargets, multiplier:motionVisibility })}>Apply strength</Btn>
+                {canUndoMotionRefinement && <Btn disabled={working || motionEditBusy} title="Restore the previous motion as a draft" onClick={async () => {
+                  if (!previousMotion || !await ask({ title: 'Undo motion change?', confirm: 'Undo', message: 'Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.' })) return;
+                  await localMotion({ operation:'undo', sourceRevision:previousMotion.revision });
+                }}>Undo latest</Btn>}
+                {previousMotion?.hasAnimation && <Btn kind="ghost" onClick={() => setCompareMode(!compareMode)} aria-pressed={compareMode}>{compareMode ? 'Hide before / after' : 'Compare with previous'}</Btn>}
+              </div>
+              {compareMode && previousMotion?.hasAnimation && (
+                <div className="row gap wrap" aria-label="Before and after" style={{ alignItems: 'flex-start' }}>
+                  {[['Before (previous revision)', previousMotion.revision], ['After (this draft)', revision ?? '']].map(([label, rev]) => (
+                    <figure key={label} style={{ margin: 0 }}>
+                      <img className="animated-preview" alt={`${label} at ${previewTime.toFixed(1)} seconds`} style={{ maxWidth: 220 }} src={url(`${path}/preview?revision=${encodeURIComponent(rev)}&time=${previewTime}`)} />
+                      <figcaption className="muted small">{label} · {previewTime.toFixed(1)}s</figcaption>
+                    </figure>
+                  ))}
+                  <p className="muted small grow">Both show the same moment. Move the preview time above to compare other moments. Nothing here changes either revision.</p>
+                </div>
+              )}
+            </div>}
+          </> : record?.artworkApproved ? <>
+            <header><h4>Create motion</h4><p>Describe how the scene should move. Generation uses the approved artwork without redrawing it.</p></header>
+            {motionRequest}
+          </> : <header><h4>Approve the artwork first</h4><p>Finish the layered artwork before generating motion for this scene.</p></header>}
+          </section>
+          </div>
+          {record && <section className="shape-motion-toolbox" aria-label="Motion tools">
+          <header><h4>Motion tools</h4><p>Open a section when you need it.</p></header>
+          {record.animation && <>
+          <MotionToolGroup title="Timing & keyframes" summary="Timeline, keyframe edits and narration timing">
+            {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} onMoveKey={(trackId, keyIndex, time) => localMotion({operation:'keyframe',trackId,keyIndex,time})} />}
+          {tracks.length > 0 && <details className="stack"><summary>Edit individual keyframes</summary>
+            {tracks.map((track,idx)=><div key={String(track.id ?? idx)} className="row gap wrap">
+              <code>{String(track.target)} · {String(track.property)}</code>
+              {Array.isArray(track.keys) && (track.keys as {time:number; value:unknown; ease?:string}[]).map((key,i)=><span key={i} className="row gap">
+                <button type="button" className="chip" title={`Preview at ${key.time.toFixed(2)} seconds`} onClick={() => { setPlaying(false); setPreviewError(false); setTime(key.time); }}>{key.time.toFixed(2)}s</button>
+                {record?.artworkApproved && typeof track.id === 'string' && ['translate','rotate','scale','opacity'].includes(String(track.property)) && !/^(walk|ik)-v1-/.test(track.id) &&
+                  <Btn small disabled={working || motionEditBusy} onClick={() => setKeyEdit({revision:record.revision,trackId:String(track.id),keyIndex:i,time:String(key.time),value:JSON.stringify(key.value),ease:key.ease ?? ''})}>Edit</Btn>}
+              </span>)}
+            </div>)}
+          </details>}
+          </MotionToolGroup>
+          </>}
+          {record.artworkApproved && record.animation && <>
+          <MotionToolGroup title="Advanced corrections" summary="Fine-tune local motion or opt in to AI">
+            {tracks.length > 0 && <MotionCorrectionPanel key={revision} path={path} revision={String(revision)} duration={duration} layers={layerIds} topLayers={topLayers}
+                targets={motionTargets} setTargets={setMotionTargets} mode={correctionMode} setMode={setCorrectionMode} brief={motionBrief} setBrief={setMotionBrief}
+                working={working||motionEditBusy} aiAvailable={!!provider.data?.active} onAI={()=>generateScene('refine-motion')} onApplied={()=>{data.reload();history.reload();}}
+                onUndo={canUndoMotionRefinement?async()=>{if(previousMotion&&await ask({ title: 'Restore previous motion?', confirm: 'Restore', message: 'Restore the previous motion as a new draft?' }))await localMotion({operation:'undo',sourceRevision:previousMotion.revision});}:undefined}/>}
+            <details className="stack"><summary>AI correction from a written instruction</summary>
+            {record.artworkApproved && record.animation && <div className="row gap wrap" role="radiogroup" aria-label="Motion correction mode">
+              <b className="small">Motion correction mode</b>
+              <label className="small row gap"><input type="radio" name={`fixmode-${index}`} checked={fixMode === 'engine'} onChange={() => setFixMode('engine')} /> Animation Engine (default: local rules, no AI requests)</label>
+              <label className="small row gap"><input type="radio" name={`fixmode-${index}`} checked={fixMode === 'ai'} onChange={() => setFixMode('ai')} /> AI Assisted (opt-in: sends a request to the selected provider)</label>
+            </div>}
+            {record.artworkApproved && record.animation && fixMode === 'ai' && <div className="stack" aria-label="Correct motion with AI">
+              <label>Describe the change in your own words
+                <textarea rows={2} maxLength={500} value={aiFix} placeholder="e.g. make the walk heavier, or have the wave come after he turns" onChange={e => setAiFix(e.target.value)} disabled={aiFixBusy} />
+              </label>
+              <div className="row gap wrap">
+                <Btn small disabled={aiFixBusy || working || motionEditBusy || aiFix.trim().length < 4 || !provider.data?.active} onClick={correctWithAI}><AiIcon /> {aiFixBusy ? 'Working out the edits…' : 'Correct with AI…'}</Btn>
+                <span className="muted small">{provider.data?.active ? 'The AI can only choose from the local edits above (strengthen, smooth, limit, retime, presets, one keyframe, procedural, physics); every one is checked against this artwork and rig, and if any fails nothing is saved.' : 'Choose an AI provider in Settings first.'}</span>
+              </div>
+            </div>}
             </details>
-            <Btn kind="primary" disabled={!provider.data?.active || working} onClick={() => generateScene('motion')}><AiIcon /> {record.animation ? 'Generate replacement motion' : 'Generate motion for approved artwork'}</Btn>
+          </MotionToolGroup>
+          </>}
+          {record.artworkApproved && <>
+          <MotionToolGroup title="Presets & reuse" summary="Add secondary movement, use the plan or transfer motion">
             <details className="stack"><summary>Reuse motion without replacing artwork</summary>
               <p className="hint">Transfer reusable track timing, opacity and transforms by role. Drawings, path geometry and source pivots are not copied.</p>
               {!!record.animation && record.state !== 'draft' && <>
@@ -853,48 +958,6 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
             {record.artworkApproved && <ProceduralMotion onSavePreset={savePreset} layerIds={layerIds} joints={((record.rig as { joints?: { id: string; target: string; pivot: [number, number] }[] } | undefined)?.joints) ?? []} busy={working || motionEditBusy} onApply={edit => localMotion(edit)} />}
-            {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} onMoveKey={(trackId, keyIndex, time) => localMotion({operation:'keyframe',trackId,keyIndex,time})} />}
-            {record.artworkApproved && <div className="stack" aria-label="Rig coverage">
-              <div className="row gap wrap">
-                <Btn small onClick={async () => { try { setCoverage(await api.get(`${path}/rig-coverage`)); } catch (e) { fail(e); } }}>Check rig against the plan</Btn>
-                {coverage && <Pill tone={coverage.planned === 0 ? 'neutral' : coverage.passed ? (coverage.findings.some(f => f.severity === 'warn') ? 'warn' : 'good') : 'bad'}>{coverage.planned === 0 ? 'No joints planned' : `${coverage.matched} of ${coverage.planned} planned joints in the rig`}</Pill>}
-                <span className="muted small">Compares the rig's joints, parents, pivots and angle limits with the joints Animation Direction planned for this scene.</span>
-              </div>
-              {coverage && <ul className="te-findings">{coverage.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>}
-            </div>}
-            {record.artworkApproved && record.animation && <div className="row gap wrap" role="radiogroup" aria-label="Motion correction mode">
-              <b className="small">Motion correction mode</b>
-              <label className="small row gap"><input type="radio" name={`fixmode-${index}`} checked={fixMode === 'engine'} onChange={() => setFixMode('engine')} /> Animation Engine (default: local rules, no AI requests)</label>
-              <label className="small row gap"><input type="radio" name={`fixmode-${index}`} checked={fixMode === 'ai'} onChange={() => setFixMode('ai')} /> AI Assisted (opt-in: sends a request to the selected provider)</label>
-            </div>}
-            {record.artworkApproved && record.animation && fixMode === 'ai' && <div className="stack" aria-label="Correct motion with AI">
-              <label>Describe the change in your own words
-                <textarea rows={2} maxLength={500} value={aiFix} placeholder="e.g. make the walk heavier, or have the wave come after he turns" onChange={e => setAiFix(e.target.value)} disabled={aiFixBusy} />
-              </label>
-              <div className="row gap wrap">
-                <Btn small disabled={aiFixBusy || working || motionEditBusy || aiFix.trim().length < 4 || !provider.data?.active} onClick={correctWithAI}><AiIcon /> {aiFixBusy ? 'Working out the edits…' : 'Correct with AI…'}</Btn>
-                <span className="muted small">{provider.data?.active ? 'The AI can only choose from the local edits above (strengthen, smooth, limit, retime, presets, one keyframe, procedural, physics); every one is checked against this artwork and rig, and if any fails nothing is saved.' : 'Choose an AI provider in Settings first.'}</span>
-              </div>
-            </div>}
-            {record && <details className="stack" aria-label="Edit artwork locally">
-              <summary>Edit artwork locally (no AI)</summary>
-              <div className="row gap wrap">
-                <label className="small">Edit <select aria-label="Artwork edit" value={artEdit.op} onChange={e => setArtEdit({ ...artEdit, op: e.target.value })}><option value="replace-colour">Replace a colour</option><option value="optimize">Make the file smaller</option><option value="transform-layer">Move or scale a layer</option></select></label>
-                {artEdit.op === 'replace-colour' && <>
-                  <label className="small">From <input aria-label="Colour to replace" placeholder="#3366cc" value={artEdit.from} onChange={e => setArtEdit({ ...artEdit, from: e.target.value })} style={{ width: 90 }} /></label>
-                  <label className="small">To <input aria-label="New colour" placeholder="#112233" value={artEdit.to} onChange={e => setArtEdit({ ...artEdit, to: e.target.value })} style={{ width: 90 }} /></label>
-                  <label className="small">Include near colours (0 to 0.3) <input aria-label="Colour tolerance" inputMode="decimal" value={artEdit.tolerance} onChange={e => setArtEdit({ ...artEdit, tolerance: e.target.value })} style={{ width: 60 }} /></label>
-                </>}
-                {artEdit.op === 'transform-layer' && <>
-                  <label className="small">Layer <select aria-label="Layer to edit" value={artEdit.target} onChange={e => setArtEdit({ ...artEdit, target: e.target.value })}><option value="">Choose…</option>{layerIds.map(id => <option key={id}>{id}</option>)}</select></label>
-                  <label className="small">Move x <input aria-label="Move horizontally" inputMode="decimal" value={artEdit.dx} onChange={e => setArtEdit({ ...artEdit, dx: e.target.value })} style={{ width: 60 }} /></label>
-                  <label className="small">y <input aria-label="Move vertically" inputMode="decimal" value={artEdit.dy} onChange={e => setArtEdit({ ...artEdit, dy: e.target.value })} style={{ width: 60 }} /></label>
-                  <label className="small">Scale <input aria-label="Scale" inputMode="decimal" value={artEdit.scale} onChange={e => setArtEdit({ ...artEdit, scale: e.target.value })} style={{ width: 60 }} /></label>
-                </>}
-                <Btn small kind="primary" disabled={artEditBusy || working || (artEdit.op === 'replace-colour' && (!artEdit.from || !artEdit.to)) || (artEdit.op === 'transform-layer' && !artEdit.target)} onClick={editArtwork}>Apply</Btn>
-              </div>
-              <span className="muted small">Plain rules, no AI request. The result is a new draft revision of the artwork (the old one stays in history) and must be approved again. A layer the motion moves cannot be moved or scaled here.</span>
-            </details>}
             {record.artworkApproved && (presets.data?.length ?? 0) > 0 && <div className="row gap wrap" aria-label="Preset library">
               <label className="small">Preset library
                 <select value={presetId} onChange={e => setPresetId(e.target.value)} aria-label="Saved motion preset">
@@ -936,6 +999,18 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 {!planMotion.applied.length && !planMotion.needs_pivot.length && !planMotion.unmatched.length && <li><span className="grow">The plan has nothing for this scene to suggest.</span></li>}
               </ul>}
             </div>}
+          </MotionToolGroup>
+          </>}
+          {record.artworkApproved && <>
+          <MotionToolGroup title="Checks" summary="Review rig coverage, framing and saved motion">
+            {record.artworkApproved && <div className="stack" aria-label="Rig coverage">
+              <div className="row gap wrap">
+                <Btn small onClick={async () => { try { setCoverage(await api.get(`${path}/rig-coverage`)); } catch (e) { fail(e); } }}>Check rig against the plan</Btn>
+                {coverage && <Pill tone={coverage.planned === 0 ? 'neutral' : coverage.passed ? (coverage.findings.some(f => f.severity === 'warn') ? 'warn' : 'good') : 'bad'}>{coverage.planned === 0 ? 'No joints planned' : `${coverage.matched} of ${coverage.planned} planned joints in the rig`}</Pill>}
+                <span className="muted small">Compares the rig's joints, parents, pivots and angle limits with the joints Animation Direction planned for this scene.</span>
+              </div>
+              {coverage && <ul className="te-findings">{coverage.findings.map(f => <li key={f.id}><Pill tone={f.severity === 'error' ? 'bad' : f.severity === 'warn' ? 'warn' : 'info'}>{f.severity}</Pill><span className="grow">{f.message}</span></li>)}</ul>}
+            </div>}
             {record.animation && <div className="stack" aria-label="Camera framing">
               <div className="row gap wrap">
                 <Btn small disabled={framingBusy || working} onClick={async () => { setFramingBusy(true); try { setFraming(await api.get(`${path}/camera-framing`)); } catch (e) { fail(e); } finally { setFramingBusy(false); } }}>{framingBusy ? 'Checking…' : 'Check camera framing'}</Btn>
@@ -969,61 +1044,36 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 {!inspection.findings.length && <li className="muted small">{inspection.feet.length ? `${inspection.sampled} frames checked: feet hold their ground (largest slip ${inspection.max_slip_px} px) and the weight stays supported.` : 'No problems found.'}</li>}
               </ul>}
             </div>}
-            {record.animation && tracks.length > 0 && <fieldset className="choices">
-              <legend>Refine selected motion targets only</legend>
-              <Field label="Motion visibility" hint="Runs locally. Rig constraints can reduce the selected strength.">
-                <select value={motionVisibility} disabled={working} onChange={e => setMotionVisibility(Number(e.target.value))}>
-                  <option value="1.5">Clearer · about 1.5× current movement</option>
-                  <option value="2">Bold · about 2× current movement</option>
-                  <option value="4">Very bold · about 4× current movement</option>
-                  <option value="5">Extreme · about 5× current movement</option>
-                  <option value="6">Maximum · about 6× current movement</option>
-                </select>
-              </Field>
+          </MotionToolGroup>
+          </>}
+          {record.artworkApproved && record.animation && <>
+          <MotionToolGroup title="Generate replacement motion" summary="Change the direction or add dialogue cues">
+            {motionRequest}
+          </MotionToolGroup>
+          </>}
+          <MotionToolGroup title="Artwork & JSON" summary="Local artwork edits and manual animation data">
+            {record && <details className="stack" aria-label="Edit artwork locally">
+              <summary>Edit artwork locally (no AI)</summary>
               <div className="row gap wrap">
-                {[...new Set(tracks.map(t => String(t.target)))].map(id => <label className="row gap small" key={id}>
-                  <input type="checkbox" checked={motionTargets.includes(id)} disabled={working || (!motionTargets.includes(id) && motionTargets.length >= 6)}
-                    onChange={e => setMotionTargets(old => e.target.checked ? [...old,id] : old.filter(x => x !== id))}/><code>{id}</code>
-                </label>)}
+                <label className="small">Edit <select aria-label="Artwork edit" value={artEdit.op} onChange={e => setArtEdit({ ...artEdit, op: e.target.value })}><option value="replace-colour">Replace a colour</option><option value="optimize">Make the file smaller</option><option value="transform-layer">Move or scale a layer</option></select></label>
+                {artEdit.op === 'replace-colour' && <>
+                  <label className="small">From <input aria-label="Colour to replace" placeholder="#3366cc" value={artEdit.from} onChange={e => setArtEdit({ ...artEdit, from: e.target.value })} style={{ width: 90 }} /></label>
+                  <label className="small">To <input aria-label="New colour" placeholder="#112233" value={artEdit.to} onChange={e => setArtEdit({ ...artEdit, to: e.target.value })} style={{ width: 90 }} /></label>
+                  <label className="small">Include near colours (0 to 0.3) <input aria-label="Colour tolerance" inputMode="decimal" value={artEdit.tolerance} onChange={e => setArtEdit({ ...artEdit, tolerance: e.target.value })} style={{ width: 60 }} /></label>
+                </>}
+                {artEdit.op === 'transform-layer' && <>
+                  <label className="small">Layer <select aria-label="Layer to edit" value={artEdit.target} onChange={e => setArtEdit({ ...artEdit, target: e.target.value })}><option value="">Choose…</option>{layerIds.map(id => <option key={id}>{id}</option>)}</select></label>
+                  <label className="small">Move x <input aria-label="Move horizontally" inputMode="decimal" value={artEdit.dx} onChange={e => setArtEdit({ ...artEdit, dx: e.target.value })} style={{ width: 60 }} /></label>
+                  <label className="small">y <input aria-label="Move vertically" inputMode="decimal" value={artEdit.dy} onChange={e => setArtEdit({ ...artEdit, dy: e.target.value })} style={{ width: 60 }} /></label>
+                  <label className="small">Scale <input aria-label="Scale" inputMode="decimal" value={artEdit.scale} onChange={e => setArtEdit({ ...artEdit, scale: e.target.value })} style={{ width: 60 }} /></label>
+                </>}
+                <Btn small kind="primary" disabled={artEditBusy || working || (artEdit.op === 'replace-colour' && (!artEdit.from || !artEdit.to)) || (artEdit.op === 'transform-layer' && !artEdit.target)} onClick={editArtwork}>Apply</Btn>
               </div>
-              <div className="row gap wrap">
-                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}><AiIcon /> Refine with AI</Btn>
-                <Btn kind="primary" disabled={working || motionEditBusy || !motionTargets.length} onClick={() => localMotion({ operation:'amplify', targets:motionTargets, multiplier:motionVisibility })}>Make motion more visible</Btn>
-                {canUndoMotionRefinement && <Btn disabled={working || motionEditBusy} title="Restore the previous motion as a draft" onClick={async () => {
-                  if (!previousMotion || !await ask({ title: 'Undo motion change?', confirm: 'Undo', message: 'Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.' })) return;
-                  await localMotion({ operation:'undo', sourceRevision:previousMotion.revision });
-                }}>Undo latest</Btn>}
-                {previousMotion?.hasAnimation && <Btn kind="ghost" onClick={() => setCompareMode(!compareMode)} aria-pressed={compareMode}>{compareMode ? 'Hide before / after' : 'Compare with previous'}</Btn>}
-              </div>
-              {compareMode && previousMotion?.hasAnimation && (
-                <div className="row gap wrap" aria-label="Before and after" style={{ alignItems: 'flex-start' }}>
-                  {[['Before (previous revision)', previousMotion.revision], ['After (this draft)', revision ?? '']].map(([label, rev]) => (
-                    <figure key={label} style={{ margin: 0 }}>
-                      <img className="animated-preview" alt={`${label} at ${previewTime.toFixed(1)} seconds`} style={{ maxWidth: 220 }} src={url(`${path}/preview?revision=${encodeURIComponent(rev)}&time=${previewTime}`)} />
-                      <figcaption className="muted small">{label} · {previewTime.toFixed(1)}s</figcaption>
-                    </figure>
-                  ))}
-                  <p className="muted small grow">Both show the same moment. Move the preview time above to compare other moments. Nothing here changes either revision.</p>
-                </div>
-              )}
-              <MotionCorrectionPanel key={revision} path={path} revision={String(revision)} duration={duration} layers={layerIds} topLayers={topLayers}
-                targets={motionTargets} setTargets={setMotionTargets} mode={correctionMode} setMode={setCorrectionMode} brief={motionBrief} setBrief={setMotionBrief}
-                working={working||motionEditBusy} aiAvailable={!!provider.data?.active} onAI={()=>generateScene('refine-motion')} onApplied={()=>{data.reload();history.reload();}}
-                onUndo={canUndoMotionRefinement?async()=>{if(previousMotion&&await ask({ title: 'Restore previous motion?', confirm: 'Restore', message: 'Restore the previous motion as a new draft?' }))await localMotion({operation:'undo',sourceRevision:previousMotion.revision});}:undefined}/>
-            </fieldset>}
-          </> : <p className="hint">Review and approve the layered artwork before asking for motion.</p>}
-          </div>
-          </div>
-          {tracks.length > 0 && <details className="stack"><summary>Track timeline</summary>
-            {tracks.map((track,idx)=><div key={String(track.id ?? idx)} className="row gap wrap">
-              <code>{String(track.target)} · {String(track.property)}</code>
-              {Array.isArray(track.keys) && (track.keys as {time:number; value:unknown; ease?:string}[]).map((key,i)=><span key={i} className="row gap">
-                <button type="button" className="chip" title={`Preview at ${key.time.toFixed(2)} seconds`} onClick={() => { setPlaying(false); setPreviewError(false); setTime(key.time); }}>{key.time.toFixed(2)}s</button>
-                {record?.artworkApproved && typeof track.id === 'string' && ['translate','rotate','scale','opacity'].includes(String(track.property)) && !/^(walk|ik)-v1-/.test(track.id) &&
-                  <Btn small disabled={working || motionEditBusy} onClick={() => setKeyEdit({revision:record.revision,trackId:String(track.id),keyIndex:i,time:String(key.time),value:JSON.stringify(key.value),ease:key.ease ?? ''})}>Edit</Btn>}
-              </span>)}
-            </div>)}
-          </details>}
+              <span className="muted small">Plain rules, no AI request. The result is a new draft revision of the artwork (the old one stays in history) and must be approved again. A layer the motion moves cannot be moved or scaled here.</span>
+            </details>}
+          {record && <Btn disabled={working} onClick={beginEdit}>Edit animation JSON…</Btn>}
+          </MotionToolGroup>
+          </section>}
           {keyEdit && <Modal title="Edit motion keyframe" onClose={() => setKeyEdit(undefined)}>
             <div className="form">
               <Field label="Time in seconds"><input type="number" min={0} max={duration} step="any" value={keyEdit.time} onChange={e => setKeyEdit({ ...keyEdit,time:e.target.value })}/></Field>
@@ -1037,9 +1087,6 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               catch (error) { fail(error); }
             }}>Save motion draft</Btn>
           </Modal>}
-          {tracks.length > 0 && <p className="muted small">{tracks.length} motion track{tracks.length === 1 ? '' : 's'} over {duration.toFixed(2)} seconds.</p>}
-          {record?.state === 'draft' && record.animation && <Btn kind="primary" disabled={working || previewError || previewedRevision !== revision} onClick={() => mutate('approve')}>Approve previewed animation</Btn>}
-          {record && <Btn disabled={working} onClick={beginEdit}>Edit animation JSON…</Btn>}
         </>}
         {tab === 'layers' && <>
           {layerIds.length ? <><h3>Artwork layers</h3><ul className="animated-layers">{layerIds.slice(0, 120).map((id) => <li key={id}><code>{id}</code></li>)}</ul>{layerIds.length > 120 && <p className="muted small">Showing the first 120 layers.</p>}</> : <p className="muted small">No named layers to show yet.</p>}

@@ -1,0 +1,36 @@
+/* Animation workspace: review first, focused tools on demand. */
+.animated-motion-grid.shape-motion-overview { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 16px; }
+.shape-motion-overview .animated-preview { display: block; background: #111; }
+.shape-motion-overview .animated-motion-zoom { background: #111; }
+.shape-motion-actions { padding: clamp(14px, 2vw, 20px); border: 1px solid var(--line); border-radius: 12px; }
+.shape-motion-actions header > p,
+.shape-motion-toolbox > header > p { margin: 4px 0 0; color: var(--muted); font-size: .875rem; }
+.shape-motion-actions h4, .shape-motion-toolbox h4, .shape-motion-quick h5 { margin: 0; }
+.shape-motion-actions header > span { display: block; margin-top: 6px; }
+.shape-motion-actions > .hint, .shape-motion-quick > .hint { margin: 0; }
+.shape-motion-quick { display: grid; gap: 10px; min-width: 0; border-top: 1px solid var(--line); padding-top: 14px; }
+.shape-motion-quick .field { width: 100%; }
+.shape-motion-targets { display: flex; flex-wrap: wrap; gap: 6px; max-block-size: 9rem; overflow: auto; padding: 3px; }
+.shape-motion-target { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; max-width: 100%; padding: 3px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel3); }
+.shape-motion-target:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.shape-motion-target code { overflow-wrap: anywhere; }
+.shape-motion-toolbox { display: grid; gap: 8px; min-width: 0; }
+.shape-motion-toolbox > header { padding-top: 4px; padding-bottom: 5px; }
+.shape-motion-tool { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
+.shape-motion-tool > summary { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 50px; padding: 10px 14px; list-style: none; cursor: pointer; }
+.shape-motion-tool > summary::-webkit-details-marker { display: none; }
+.shape-motion-tool > summary > span { display: grid; gap: 2px; }
+.shape-motion-tool > summary small { color: var(--muted); font-size: .8rem; font-weight: 400; }
+.shape-motion-tool > summary::after { content: ''; flex: 0 0 7px; width: 7px; height: 7px; margin-right: 3px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.shape-motion-tool[open] > summary::after { transform: rotate(225deg); }
+.shape-motion-tool > summary:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: inherit; }
+.shape-motion-tool-body { display: grid; gap: 14px; padding: 14px; border-top: 1px solid var(--line); min-width: 0; }
+.shape-motion-tool-body > * { min-width: 0; }
+.shape-motion-tool-body > .btn { justify-self: start; }
+.shape-motion-tool-body > details { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel3); }
+.shape-motion-tool-body > details[open] > summary { margin-bottom: 10px; }
+.shape-motion-tool-body .row > code { overflow-wrap: anywhere; min-width: 0; }
+@container (max-width: 650px) {
+  .animated-motion-grid.shape-motion-overview { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .animated-motion-grid.shape-motion-overview .animated-preview { max-height: 320px; }
+}
