@@ -310,6 +310,8 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const [editing, setEditing] = useState(false);
   const editRevision = useRef<string | undefined>(undefined);
   const [time, setTime] = useState(0);
+  // the Motion Editor starts hidden; once opened it stays mounted for that scene, so hiding it loses nothing
+  const [editorShown, setEditorShown] = useState<{ path: string; open: boolean }>();
   const [previewTime, setPreviewTime] = useState(0);
   const [previewFrame, setPreviewFrame] = useState<{ src: string; revision: string; time: number }>();
   const [motionLightbox, setMotionLightbox] = useState(false);
@@ -614,6 +616,15 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     render: { number: '04', title: 'Render the scene', detail: 'Export the finished clip and place it in the composition.' },
   }[tab];
 
+  const hasEditor = tab === 'animation' && !!record?.animation;
+  const editorMounted = editorShown?.path === path;
+  const editorOpen = editorMounted && editorShown.open;
+  const summary = <>
+    {record && <Pill tone={record.state === 'draft' ? 'warn' : 'good'}>{record.state}</Pill>}
+    <Pill>{duration.toFixed(2)} s</Pill>
+    {layerIds.length > 0 && <Pill>{layerIds.length} layer{layerIds.length === 1 ? '' : 's'}</Pill>}
+  </>;
+
   return (
     <section aria-label={`Animated SVG · Scene ${index + 1}${title ? ` · ${title}` : ''}`}>
       <div className="stack animated-svg-studio">
@@ -629,9 +640,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
         {data.error && <div className="notice bad" role="alert">{data.error.message}</div>}
         {!data.error && <div className="animated-studio-status">
           <div className="row gap wrap">
-          {record && <Pill tone={record.state === 'draft' ? 'warn' : 'good'}>{record.state}</Pill>}
-          <Pill>{duration.toFixed(2)} s</Pill>
-          {layerIds.length > 0 && <Pill>{layerIds.length} layer{layerIds.length === 1 ? '' : 's'}</Pill>}
+          {!hasEditor && summary}
           {record?.assetId && <Pill tone="good">In Asset Library</Pill>}
           {working && <span className="muted small" role="status">{pending?.message ?? (pending?.state === 'running' ? 'Working…' : 'Queued…')}</span>}
           </div>
@@ -661,7 +670,16 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
         </div>}
 
         <div className="animated-stage">
-        <div className="animated-stage-heading"><span className="animated-stage-index">{stage.number}</span><div><h3>{stage.title}</h3><p>{stage.detail}</p></div></div>
+        <div className={`animated-stage-heading${hasEditor ? ' is-toggle' : ''}${hasEditor && !editorOpen ? ' is-closed' : ''}`}>
+          <span className="animated-stage-index">{stage.number}</span><div className="animated-stage-title"><h3>{stage.title}</h3><p>{stage.detail}</p></div>
+          {hasEditor && <div className="animated-stage-summary">
+            {summary}
+            {/* the button's hit area covers the whole heading */}
+            <button type="button" className="animated-stage-toggle" aria-expanded={editorOpen} onClick={() => setEditorShown({ path, open: !editorOpen })}>
+              {editorOpen ? 'Hide editor' : 'Show editor'} <span aria-hidden="true">{editorOpen ? '▴' : '▾'}</span>
+            </button>
+          </div>}
+        </div>
         {tab === 'artwork' && <>
           <div className="animated-artwork-grid">
           <div className="animated-artwork-preview">
@@ -925,7 +943,8 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               {dataTools}
             </section>
           </>;
-          return <MotionEditor key={path} path={path} listPath={`/artifacts/${artifactId}/animated-svg`} index={index} record={record as unknown as DraftRecord} svg={record.svg ?? ''}
+          if (!editorMounted) return null;
+          return <div hidden={!editorOpen}><MotionEditor key={path} path={path} listPath={`/artifacts/${artifactId}/animated-svg`} index={index} record={record as unknown as DraftRecord} svg={record.svg ?? ''}
             joints={((record.rig as { joints?: RigJoint[] } | undefined)?.joints) ?? NO_JOINTS} fps={frameRate} busy={working || motionEditBusy}
             onSaved={() => { data.reload(); history.reload(); }} onRetime={seconds => localMotion({ operation: 'retime', duration: seconds })}
             onPreset={(preset, target) => localMotion({ operation: 'preset', preset, targets: [target] })} onTime={seconds => { setPreviewError(false); setTime(seconds); }} onPending={setEditorPending}
@@ -1034,7 +1053,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               </div>}
             </div>}
               </>,
-            }} />;
+            }} /></div>;
         })()}
         {tab === 'layers' && <>
           {layerIds.length ? <><h3>Artwork layers</h3><ul className="animated-layers">{layerIds.slice(0, 120).map((id) => <li key={id}><code>{id}</code></li>)}</ul>{layerIds.length > 120 && <p className="muted small">Showing the first 120 layers.</p>}</> : <p className="muted small">No named layers to show yet.</p>}
