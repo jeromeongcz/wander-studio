@@ -405,3 +405,51 @@ Audit existing implementations before changes; consolidate overlapping requireme
 - Next candidates with a provider: the AI-DEF profiles and recommended defaults (need the provider's real model catalog), AI-assisted motion correction (MOT-COR-04), the forest acceptance run (E2E-01/02).
 
 - Forest acceptance (E2E-01/02): `scripts/forest-acceptance.mjs` ran 29/29 checks with real Claude direction, flite narration, CPU render, QC and restart; results and limits in `docs/animated-svg/V3-FOREST-ACCEPTANCE.md`. Artwork is hand-authored SVG and speech is robotic flite; quality was judged on frames only.
+
+## Interactive Subject Motion Editor (ME-01 to ME-15)
+
+Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on `feature/motion-editor` (base `feature/enhancement-v3`). Zero AI tokens for manual editing, playback, inspection, presets, corrections, rig edits, undo and autosave; AI only for explicit generation or correction. A box is ticked only when the whole item is done.
+
+- [ ] ME-01 Layout (Phase A, partial): toolbar, layers panel, preview, contextual tabs, timeline, resizable and collapsible panels.
+- [ ] ME-02 Direct manipulation (Phase A, partial): select, move, resize, rotate, opacity, pivot, joints, motion path points, preset drop, camera framing, guides, snapping.
+- [ ] ME-03 Timeline (Phase A, partial): playback, scrub, keys, track move and trim, appear and disappear, duration, Intro/Main/Outro segments.
+- [ ] ME-04 Per-subject Intro, Main Motion and Outro (Phase B).
+- [ ] ME-05 Keyframes, auto-key, easing curves, motion paths, central easing aliases and fallback (Phase B).
+- [ ] ME-06 Measured Motion Visibility and overlays (Phase C).
+- [ ] ME-07 Motion controls: intensity, speed, amplitude, frequency, anticipation, follow-through (Phase C).
+- [ ] ME-08 Camera editing and deterministic framing fixes (Phase C).
+- [ ] ME-09 Explained, previewed, confirmed, undoable corrections (Phase C).
+- [ ] ME-10 Unified Checks with Passed/Information/Warning/Error/Not applicable (Phase C).
+- [ ] ME-11 Grouping, hierarchy, ordering, rig inspection, IK/FK preservation (Phase D).
+- [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (basic part in Phase A; rest in Phase D).
+- [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B).
+- [ ] ME-14 Desktop and touch interaction (Phase D).
+- [ ] ME-15 Compatibility and one canonical motion model (foundation in Phase A; verification in Phase E).
+
+### Phase A checkpoint (2026-12-01)
+
+Reviewed first: `35adc40`, `9cdaf7b`, `3fc2303`. Their shared playhead, stable key dragging and visible timeline are kept and extended inside `MotionLanes`; the old duplicate scrub slider and "Edit individual keyframes" list were replaced by the timeline and inspector.
+
+Decisions:
+- `motion.layers` (optional) holds base placement per layer (offset, rotation, scale, pivot, opacity, hidden), applied outside the artwork transform and the keyframes. Absent means byte-identical to before. Artwork is never changed, so its approval and hash stay.
+- `app/shared/src/motion-eval.ts` (evaluation) and `motion-ops.ts` (edit rules and solved-motion protection) are used by both the browser preview and the server/renderer. Colour and path interpolation remain host-specific.
+- One finished interaction is one `editor` operation, one immutable draft revision and one undo step. Undo/redo/restore-original are a revision-id trail saved with the scene; they also cover older local tools and corrections on the same artwork and rig.
+- Editor changes to approved or rendered motion need `reopen` (the UI asks); approved revisions are kept.
+- Lock and isolate are view settings on the device, never saved to motion or rendered. Hide is saved and rendered.
+
+Completed and verified in the browser (temporary demo project, desktop size): selecting, moving, corner resizing and rotating a character with its parts together; a joint swing; dragging a motion path point; track trim and shift; key drag, add, copy/paste, delete and keyboard undo; play/pause and scrub; hide; preset drop onto a layer; reload keeping edits and history; failed save kept with Retry/Discard; recovery notice after reload; reopen confirmation on approved motion; approval after the rendered frame loads; a narrow 375 px stacked layout without horizontal scroll.
+
+Partial or remaining in Phase A scope:
+- ME-01: layer reordering is not supported (it would change the approved artwork). Camera has safe areas and the existing framing check only.
+- ME-02: camera framing cannot be dragged; resize is proportional only; no pinch resize (two fingers zoom the view); base pivot handle only in base mode.
+- ME-03: no Intro/Main/Outro segments (they need the ME-04 model). The camera lane is read-only. Overlap between two segments of one property cannot occur, because a property has one track.
+- Not verified in a browser: multi-select move, grid and alignment guide drawing, pivot handle drag, panel resizing, collapsing, fullscreen, loop, speed, frame step, stop/restart, timeline zoom, conflict "Apply to latest", opacity slider, dark theme.
+- Not verified at all: real touch devices, screen readers, Safari/Firefox, performance on large artwork, an MP4 render started from an edited scene (render frames and single frames are compared in tests).
+
+Known limitations: contact effects, multi-character interactions and physics compilers read keyframes only and ignore base placements; walk/IK tracks and their ancestors keep protected transform keys; regeneration keeps base placements, which may need checking against new motion; the editor needs a saved animation (a scene without one shows the earlier creation tools).
+
+Files: `app/shared/src/motion-eval.ts`, `motion-ops.ts`; `app/server/src/animation/{model,motion-editor,pose,service}.ts`; `app/web/src/stages/motion-editor/*`, `MotionLanes.tsx`, `AnimatedSvg.tsx`, `shape-motion.css`, `styles.css`, `app/web/tsconfig.json`; `app/server/test/motion-editor-ops.test.ts`.
+
+Tests: typecheck (server and web) and web build pass. `motion-editor-ops.test.ts` 11/11. Full `npm test`: 682 tests, 671 pass, 4 skipped, 7 not passing. Six also fail or are cancelled on the unchanged base `3fc2303` (storyboard restart, remote import, image prompt, acceptance render, preview/video consistency, render motion QC). The seventh, the two-scene rigged character test, timed out waiting for a job under full-suite load and passed in 3 single-file and 6 animation-suite reruns.
+
+Resume checkpoint: Phase A pushed; wait for authorization before Phase B. Start Phase B with a per-subject segment model for ME-04 in `motion-ops.ts`, then ME-05 easing normalization (check `origin/main` commit `93f11bb`, which is not in this branch), then ME-13.
