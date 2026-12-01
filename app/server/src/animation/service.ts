@@ -35,7 +35,8 @@ import { requireBudget } from '../ai-budget.ts';
 import { rigCoverage } from './rig-coverage.ts';
 import { suggestFromPlan, mapActionsToRig } from './plan-motion.ts';
 import { suggestSecondary } from './secondary.ts';
-import { replaceColour, optimizeSvg, transformLayer } from './svg-edit.ts';
+import { replaceColour, optimizeSvg, transformLayer,reorderLayer,groupLayers,ungroupLayer} from './svg-edit.ts';
+import { editRig } from './rig-edit.ts';
 import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { correctMotion, addCharacters, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
@@ -76,7 +77,7 @@ function personal(previous:{layers?:unknown;segments?:Segments;view?:{keys:{time
   const segments=Object.entries(previous?.segments??{}).filter(([,subject])=>typeof duration==='number'&&!segmentProblem(subject,duration));
   return {...(previous?.layers?{layers:previous.layers}:{}),...(segments.length?{segments:Object.fromEntries(segments)}:{}),...(view?{view}:{})};
 }
-const HISTORY_OPS=new Set(['editor','undo','redo','restore-original']);
+const HISTORY_OPS=new Set(['editor','undo','redo','restore-original','restore-revision']);
 type Stored = Draft & {history?:EditHistory;dependencyInputs?:{direction:string;motion:string};motionDepths?:Record<string,import('./motion-editor.ts').DepthPlane>;motionCorrection?:unknown;verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
 type LibraryItem={id:string;revision:string;name:string;kind:string;groupId:string;createdAt:string;svg:string;rig_json:string|null};
 type Key = ReturnType<AnimatedSvgStudio['locate']>;
@@ -295,10 +296,33 @@ export class AnimatedSvgStudio {
       case 'replace-colour':{const r=replaceColour(source.svg,b.from,b.to,b.tolerance??0);svg=r.svg;summary=`Replaced ${r.replaced} use${r.replaced===1?'':'s'} of ${String(b.from)}.`;break;}
       case 'optimize':{const r=optimizeSvg(source.svg);if(!r.changes.length)return bad('The markup is already as small as this can make it.');svg=r.svg;summary=`${r.changes.join(' ')} ${r.bytes_before} to ${r.bytes_after} bytes.`;break;}
       case 'transform-layer':{const r=transformLayer(source.svg,b.target,{dx:b.dx,dy:b.dy,scale:b.scale,about:b.about},tracked);svg=r.svg;summary=`${String(b.target)} ${r.applied}.`;break;}
-      default:return bad('Choose replace-colour, optimize or transform-layer.');
+      case 'reorder-layer':case 'group-layers':case 'ungroup-layer':{
+        const drawing=parseArtwork(source.svg);
+        const m=source.animation as {tracks:{target:string}[];layers?:object;segments?:object}|undefined;
+        const used=new Set([...tracked,...Object.keys(m?.layers??{}),...Object.keys(m?.segments??{}),...((source.rig as {joints?:{target:string}[]}|undefined)?.joints??[]).map(j=>j.target)]);
+        const r=b.operation==='reorder-layer'?reorderLayer(drawing,b.target,b.to):b.operation==='group-layers'?groupLayers(drawing,b.targets,b.name):ungroupLayer(drawing,b.target,used);
+        svg=canonicalArtwork(drawing);summary=r.summary;break;
+      }
+      default:return bad('Choose replace-colour, optimize, transform-layer, reorder-layer, group-layers or ungroup-layer.');
     }
     const result=this.savePackage(k,{svg,animation:source.animation,rig:source.rig,scene:source.scene,revision:b.revision},{artworkOnly:!source.animation,provider:source.provider});
     return {...result,summary};
+  }
+  /** A rig joint edit. The rig is part of the artwork, so the result is a new draft whose artwork needs approval again. */
+  editJoint(id:string,i:number,b:Record<string,unknown>){
+    const k=this.locate(id,i),source=this.check(k,b.revision)!;
+    this.current(k,source);
+    this.assertNoAnimationWork(k.project.id);
+    const drawing=parseArtwork(source.svg),motion=source.animation?readMotion(source.animation,drawing):undefined;
+    const rig=readRig(source.rig,drawing,motion??{duration:source.duration,tracks:[]});
+    const done=editRig(drawing,motion,rig,b.change);
+    const result=this.savePackage(k,{svg:source.svg,animation:done.animation,rig:done.rig,scene:source.scene,revision:b.revision},{artworkOnly:!done.animation,provider:source.provider});
+    return {...result,summary:done.summary};
+  }
+  /** One saved revision's motion, for viewing and comparing. Read-only. */
+  revisionMotion(id:string,i:number,revision:string){
+    const k=this.locate(id,i),current=this.get(k),found=this.revision(k,revision);
+    return {revision:found.revision,state:found.state,animation:found.animation??null,sameArtwork:!!current&&found.svg===current.svg&&canonical(found.rig)===canonical(current.rig)};
   }
   revalidateComponents(id:string,i:number,b:Record<string,unknown>){
     return this.s.engine.tx(()=>{
@@ -555,6 +579,10 @@ export class AnimatedSvgStudio {
       history = request.operation === 'undo'
         ? {original:trail.original,undo:trail.undo.slice(0,-1),redo:[...trail.redo,source.revision]}
         : {original:trail.original,undo:[...trail.undo,source.revision],redo:trail.redo.slice(0,-1)};
+    } else if (request.operation === 'restore-revision') {
+      if (typeof request.sourceRevision !== 'string') return bad('Choose a saved revision.');
+      ({animation,motionDepths} = earlier(request.sourceRevision));
+      if (canonical(animation) === canonical(current)) return bad('The motion is already the same as that revision.');
     } else if (request.operation === 'restore-original') {
       if (!source.history) return bad('This motion has not been edited yet.');
       ({animation,motionDepths} = earlier(source.history.original));
