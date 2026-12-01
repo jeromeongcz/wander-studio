@@ -13,6 +13,8 @@ import { keySpan, layerAttributes, sampleNumber, trackPart } from '../../../shar
 import type { Curve, LayerEdit } from '../../../shared/src/motion-eval.ts';
 import { checkEffect, needsPivot, segmentProblem, segmentState, segmentTurn, SLOTS } from '../../../shared/src/motion-segments.ts';
 import type { Effect, Segments, SubjectSegments } from '../../../shared/src/motion-segments.ts';
+import { checkView, viewBoxAt } from '../../../shared/src/motion-camera.ts';
+import type { CameraView, ViewBox } from '../../../shared/src/motion-camera.ts';
 
 // Use GSAP only for trusted, seekable numeric/color interpolation. No timers, DOM, or generated JavaScript.
 const { gsap } = createRequire(import.meta.url)('gsap') as typeof import('gsap');
@@ -128,7 +130,7 @@ function pathParts(s:unknown){
   return parts;
 }
 export type MotionTrack={id?:string;target:string;property:'translate'|'rotate'|'scale'|'opacity'|'path'|'fill'|'stroke'|'visibility';pivot?:[number,number];keys:{time:number;value:MotionValue;ease?:string;curve?:Curve;via?:[number,number]}[]};
-export type Motion={duration:number;tracks:MotionTrack[];layers?:Record<string,LayerEdit>;segments?:Segments};
+export type Motion={duration:number;tracks:MotionTrack[];layers?:Record<string,LayerEdit>;segments?:Segments;view?:CameraView};
 const drawableTags = new Set('g path rect circle ellipse use polygon polyline line text tspan textPath'.split(' '));
 const definitionTags = new Set('defs symbol marker clipPath mask pattern filter linearGradient radialGradient'.split(' '));
 export function drawingTarget(d:Drawing,id:string):DrawingElement|undefined {
@@ -285,6 +287,15 @@ function readSegments(value:unknown,d:Drawing,duration:number,warn?:EasingWarnin
   return out.length?Object.fromEntries(out):undefined;
 }
 
+/** The clip's camera. Easing names are normalized like any other key. */
+function readView(value:unknown,duration:number,warn?:EasingWarning):CameraView|undefined {
+  if(value===undefined||value===null)return undefined;
+  const keys=record(value).keys;
+  const view=checkView({keys:Array.isArray(keys)?keys.map((raw,index)=>{const k=record(raw),ease=normalizeEasing(k.ease,`camera key ${index+1}`,warn,'linear');return {...k,...(ease?{ease}:{})};}):keys},duration);
+  return typeof view==='string'?bad(view):view;
+}
+export const viewBoxOf=(d:Drawing)=>(d.root.attr.viewBox??'').split(/[ ,]+/).map(Number) as ViewBox;
+
 export function readMotion(input:unknown,d:Drawing,warn?:EasingWarning):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
@@ -336,8 +347,8 @@ export function readMotion(input:unknown,d:Drawing,warn?:EasingWarning):Motion {
     });
     return {id:stableId,target,property,keys:shaped,pivot:pivot===undefined?undefined:pair(pivot,-10000,10000)};
   });
-  const layers=readLayers(o.layers,d), segments=readSegments(o.segments,d,duration,warn);
-  return {duration,tracks,...(layers?{layers}:{}),...(segments?{segments}:{})};
+  const layers=readLayers(o.layers,d), segments=readSegments(o.segments,d,duration,warn), view=readView(o.view,duration,warn);
+  return {duration,tracks,...(layers?{layers}:{}),...(segments?{segments}:{}),...(view?{view}:{})};
 }
 export type Rig = { joints: { id:string; target:string; parent?:string; pivot:[number,number]; min?:number; max?:number }[] };
 export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
@@ -422,7 +433,7 @@ function frame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:FrameOpt
   for(const id of options?.hiddenTargets??[]){
     if(d.ids.has(id))changed.set(id,{...changed.get(id),display:'none',visibility:'hidden'});
   }
-  return serial(d.root,{width:String(w),height:String(h),xmlns:NS},changed,staticXml);
+  return serial(d.root,{width:String(w),height:String(h),xmlns:NS,...(m.view?{viewBox:viewBoxAt(m.view,at,viewBoxOf(d))}:{})},changed,staticXml);
 }
 function serial(el:El,extra:Record<string,string>,changed:Map<string,Record<string,string>>,staticXml?:Map<El,string>):string{
   const cached = staticXml?.get(el);

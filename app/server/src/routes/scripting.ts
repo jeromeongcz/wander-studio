@@ -118,6 +118,10 @@ export function registerScriptingRoutes(app: FastifyInstance, { studio, engine }
     try{return await studio.animation.correctMotion(id,i,body(req),controller.signal);}
     finally{req.raw.removeListener('aborted',abort);reply.raw.removeListener('close',abort);}
   });
+  app.post('/artifacts/:id/animated-svg/:index/motion/checks', async (req) => {
+    const {id,i}=sceneAnimation(req);
+    return studio.animation.motionChecks(id,i,body(req));
+  });
   app.post('/artifacts/:id/animated-svg/:index/motion/edit', async (req) => {
     const {id,i}=sceneAnimation(req);
     return studio.animation.editMotion(id,i,body(req));

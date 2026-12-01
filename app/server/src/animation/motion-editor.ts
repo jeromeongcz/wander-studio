@@ -214,7 +214,8 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
       if (slot !== 'main' && effect.duration === undefined) effect.duration = Math.max(0.05, r(factor));
       return [slot, effect];
     })) }]));
-  const animation = readMotion({ ...input, duration, tracks, ...(segments ? { segments } : {}) }, drawing);
+  const view = input.view && { keys: input.view.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) };
+  const animation = readMotion({ ...input, duration, tracks, ...(segments ? { segments } : {}), ...(view ? { view } : {}) }, drawing);
   readRig(rig, drawing, animation);
   return animation;
 }

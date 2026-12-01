@@ -1,5 +1,7 @@
 import { isLegacyEasingError, isMotionResponseStage } from '../../../shared/src/motion-easing.ts';
 import { applyEditorOps, correctionCandidate } from './motion-editor.ts';
+import { RATINGS, SAMPLE_FPS, THRESHOLDS, movingTargets, rateSubject, sampleSubjects, sampleTimes } from './measure.ts';
+import { runChecks } from './checks.ts';
 import { segmentProblem } from '../../../shared/src/motion-segments.ts';
 import type { Segments } from '../../../shared/src/motion-segments.ts';
 import { inspectMotion as inspectSampledMotion } from './motion-inspection.ts';
@@ -69,9 +71,10 @@ type EditHistory = {original:string;undo:string[];redo:string[]};
 /** History after an ordinary edit of `source`: it can be undone, and anything that had been undone is dropped. */
 const edited=(source:{revision:string;history?:EditHistory}):EditHistory=>({original:source.history?.original??source.revision,undo:[...(source.history?.undo??[]),source.revision].slice(-100),redo:[]});
 /** What a person set in the Motion Editor and a replacement motion keeps: placements, and segments that still fit. */
-function personal(previous:{layers?:unknown;segments?:Segments}|undefined,duration:number|undefined){
+function personal(previous:{layers?:unknown;segments?:Segments;view?:{keys:{time:number}[]}}|undefined,duration:number|undefined){
+  const view=previous?.view&&typeof duration==='number'&&previous.view.keys.every(k=>k.time<=duration)?previous.view:undefined;
   const segments=Object.entries(previous?.segments??{}).filter(([,subject])=>typeof duration==='number'&&!segmentProblem(subject,duration));
-  return {...(previous?.layers?{layers:previous.layers}:{}),...(segments.length?{segments:Object.fromEntries(segments)}:{})};
+  return {...(previous?.layers?{layers:previous.layers}:{}),...(segments.length?{segments:Object.fromEntries(segments)}:{}),...(view?{view}:{})};
 }
 const HISTORY_OPS=new Set(['editor','undo','redo','restore-original']);
 type Stored = Draft & {history?:EditHistory;dependencyInputs?:{direction:string;motion:string};motionDepths?:Record<string,import('./motion-editor.ts').DepthPlane>;motionCorrection?:unknown;verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
@@ -423,6 +426,40 @@ export class AnimatedSvgStudio {
     const narration=(this.s.engine.db.prepare('SELECT lang_code, audio_seconds FROM scene_timing WHERE scene_id = ?').all(k.sceneId) as {lang_code:string;audio_seconds:number}[]).map(r=>({lang:r.lang_code,seconds:r.audio_seconds}));
     const scene=k.scene as {target_duration?:number;camera?:{movement?:string;direction?:string;intensity?:string};sfx_cues?:string[]};
     return buildMotionTimeline({motion,rig,plan:dir?.scenes?.find(s=>s.scene_id===k.sceneId),sceneSeconds:scene.target_duration,camera:scene.camera,narration,sfxCues:scene.sfx_cues});
+  }
+  /**
+   * Every check and the measured visibility for the saved motion, or for it with proposed editor operations applied in
+   * memory, so a correction can be judged before it is saved. Read-only; no provider is ever called.
+   */
+  async motionChecks(id:string,index:number,b:Record<string,unknown>,signal?:AbortSignal){
+    const k=this.locate(id,index),e=this.check(k,b.revision)!;
+    if(!e.animation)return bad('This scene has no saved animation to check yet.');
+    const drawing=parseArtwork(e.svg);
+    const easingWarnings:string[]=[...((e as {easingWarnings?:string[]}).easingWarnings??[])];
+    let motion=readMotion(e.animation,drawing,w=>easingWarnings.push(w));
+    const rig=readRig(e.rig,drawing,motion);
+    if(b.ops!==undefined)motion=applyEditorOps(drawing,motion,rig,b.ops);
+    const moving=movingTargets(drawing,motion);
+    let targets=moving;
+    if(b.targets!==undefined){
+      if(!Array.isArray(b.targets)||b.targets.length>24||b.targets.some(t=>typeof t!=='string'||!drawingTarget(drawing,t)))return bad('Choose up to 24 drawable layers to measure.');
+      if(b.targets.length)targets=b.targets as string[];
+    }
+    const from=b.from===undefined?0:Number(b.from),to=b.to===undefined?motion.duration:Number(b.to);
+    if(!(from>=0&&to<=motion.duration+1e-6&&to-from>=0.05))return bad('Choose a time range inside the clip of at least 0.05 seconds.');
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const coverage=rigCoverage(dir?.scenes?.find(s=>s.scene_id===k.sceneId)?.joints,rig);
+    return this.s.render.scheduler.run('preview',async()=>{
+      // checks judge the whole clip; the visibility table follows the chosen layers and time range
+      const whole=sampleSubjects(drawing,motion,moving,sampleTimes(0,motion.duration),signal);
+      const checks=runChecks({drawing,motion,rig,coverage,easingWarnings:[...new Set(easingWarnings)],series:whole,visibility:whole.map(s=>rateSubject(drawing,motion,s))});
+      const scoped=sampleSubjects(drawing,motion,targets,sampleTimes(from,Math.min(to,motion.duration)),signal);
+      const visibility=scoped.map(s=>rateSubject(drawing,motion,s));
+      const overall=RATINGS[Math.max(0,...visibility.map(v=>RATINGS.indexOf(v.rating)))];
+      return {revision:e.revision,checks,visibility,overall,range:{from,to},thresholds:THRESHOLDS,sample_fps:SAMPLE_FPS,
+        subjects:scoped.map(s=>({target:s.target,samples:s.samples.flatMap(x=>x.box?[{time:x.time,box:x.box}]:[])})),providerCalls:0};
+    },signal);
   }
   /** Measure the saved motion of a scene (foot sliding, balance, leaving the picture). Read-only; nothing is stored or generated. */
   inspectMotion(id:string,index:number,options:{fps?:number;feet?:string[];hip?:string}={}) {
@@ -1051,7 +1088,8 @@ export class AnimatedSvgStudio {
     if(!art)throw new EngineError('NOT_FOUND','Scene asset artifact not found.');
     if(art.state==='approved'&&b.reopen!==true)throw new EngineError('PROTECTED','Reopen the approved scene asset in Visuals before replacing it.');
     const sceneMeta=e.scene as {cameraBaked?:unknown;metadata?:{cameraBaked?:unknown}}|undefined;
-    const cameraBaked=sceneMeta?.metadata?.cameraBaked===true||sceneMeta?.cameraBaked===true;
+    // a camera keyed in the Motion Editor is part of the clip, so composition must not move the camera a second time
+    const cameraBaked=sceneMeta?.metadata?.cameraBaked===true||sceneMeta?.cameraBaked===true||!!(e.animation as {view?:unknown}|undefined)?.view;
     const sourceFingerprint=e.sourceFingerprint??this.fingerprint(k);
     const attachment={camera_baked:cameraBaked,source_fingerprint:sourceFingerprint,duration_seconds:e.video.durationSeconds};
     const original=e.artworkSource?.kind==='still'?e.artworkSource.assetId:undefined;

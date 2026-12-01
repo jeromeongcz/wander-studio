@@ -4,11 +4,13 @@
 import { sampleNumber } from './motion-eval.ts';
 import type { Curve, LayerEdit, NumericValue } from './motion-eval.ts';
 import { checkEffect, needsPivot, segmentProblem } from './motion-segments.ts';
+import { checkView } from './motion-camera.ts';
+import type { CameraKey, CameraView, Shot } from './motion-camera.ts';
 import type { Effect, Segments, Slot, SubjectSegments } from './motion-segments.ts';
 
 export interface OpKey { time: number; value: any; ease?: string; curve?: Curve; via?: [number, number] }
 export interface OpTrack { id?: string; target: string; property: string; pivot?: [number, number]; keys: OpKey[] }
-export interface OpMotion { duration: number; tracks: OpTrack[]; layers?: Record<string, LayerEdit>; segments?: Segments }
+export interface OpMotion { duration: number; tracks: OpTrack[]; layers?: Record<string, LayerEdit>; segments?: Segments; view?: CameraView }
 
 export type EditorOp =
   /** Change a layer's base placement. A null field returns it to the drawn state; `set: null` resets the whole layer. */
@@ -19,6 +21,12 @@ export type EditorOp =
   | { op: 'set-track'; target: string; property: 'translate' | 'rotate' | 'scale' | 'opacity'; keys: OpKey[]; pivot?: [number, number] }
   /** Set or clear a subject's Intro, Main Motion or Outro. */
   | { op: 'segment'; target: string; slot: Slot; effect: Effect | null; pivot?: [number, number] }
+  /** Replace or remove the whole camera. */
+  | { op: 'view'; keys: CameraKey[] | null }
+  /** Add or replace the camera key at a time. A first key later than 0 also needs the shot to start from. */
+  | { op: 'view-key'; time: number; x: number; y: number; zoom: number; ease?: string; start?: Shot }
+  | { op: 'view-move'; from: number; to: number }
+  | { op: 'view-delete'; time: number }
   | { op: 'move-key'; trackId: string; from: number; to: number }
   | { op: 'delete-key'; trackId: string; time: number }
   | { op: 'delete-track'; trackId: string }
@@ -97,6 +105,13 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
   let tracks: OpTrack[] = motion.tracks;
   const layers: Record<string, LayerEdit> = { ...(motion.layers ?? {}) };
   const segments: Segments = { ...(motion.segments ?? {}) };
+  let view: CameraView | undefined = motion.view;
+  const filmed = (keys: CameraKey[]) => {
+    if (!keys.length) { view = undefined; return; }
+    const checked = checkView({ keys: [...keys].sort((a, b) => a.time - b.time) }, duration);
+    if (typeof checked === 'string') refuse(checked);
+    view = checked as CameraView;
+  };
   const find = (id: string) => tracks.find((t) => t.id === id) ?? refuse('That motion track no longer exists.');
   const protection = () => motionProtection(tracks, isWithin);
   const unlocked = (track: OpTrack, removing = false) => { const why = trackLock(track, protection(), removing); if (why) refuse(why); return track; };
@@ -182,6 +197,35 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
         if (next.intro || next.main || next.outro) segments[op.target] = next; else delete segments[op.target];
         break;
       }
+      case 'view': {
+        if (op.keys === null) view = undefined; else filmed(op.keys);
+        break;
+      }
+      case 'view-key': {
+        const time = withTime(duration, op.time);
+        const keys = view?.keys.filter((k) => Math.abs(k.time - time) >= SAME_TIME * 5) ?? [];
+        const old = view?.keys.find((k) => Math.abs(k.time - time) < SAME_TIME * 5);
+        if (!view && time >= SAME_TIME) {
+          if (!op.start) refuse('The first camera key after the start needs the shot to begin from.');
+          keys.push({ time: 0, ...op.start! });
+        }
+        keys.push({ ...old, time, x: op.x, y: op.y, zoom: op.zoom, ...(op.ease ? { ease: op.ease } : {}) });
+        filmed(keys);
+        break;
+      }
+      case 'view-move': {
+        const at = view?.keys.find((k) => Math.abs(k.time - op.from) < SAME_TIME);
+        if (!at) refuse('That camera key no longer exists.');
+        const time = withTime(duration, op.to);
+        if (view!.keys.some((k) => k !== at && Math.abs(k.time - time) < SAME_TIME)) refuse('Another camera key is already at that time.');
+        filmed(view!.keys.map((k) => (k === at ? { ...k, time } : k)));
+        break;
+      }
+      case 'view-delete': {
+        if (!view?.keys.some((k) => Math.abs(k.time - op.time) < SAME_TIME)) refuse('That camera key no longer exists.');
+        filmed(view!.keys.filter((k) => Math.abs(k.time - op.time) >= SAME_TIME));
+        break;
+      }
       case 'move-key': {
         const track = unlocked(find(op.trackId));
         const at = track.keys.findIndex((k) => Math.abs(k.time - op.from) < SAME_TIME);
@@ -248,6 +292,7 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
           const problem = segmentProblem(subject, next);
           if (problem) refuse(`${problem} Change the segments before shortening the clip.`);
         }
+        if (view?.keys.some((k) => k.time > next + SAME_TIME)) refuse('Camera keys run past that time. Move or delete them first.');
         duration = round(next);
         break;
       }
@@ -255,8 +300,8 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
         refuse('Unknown motion edit.');
     }
   }
-  const { layers: _old, segments: _segments, ...rest } = motion;
-  return { ...rest, duration, tracks, ...(Object.keys(layers).length ? { layers } : {}), ...(Object.keys(segments).length ? { segments } : {}) } as M;
+  const { layers: _old, segments: _segments, view: _view, ...rest } = motion;
+  return { ...rest, duration, tracks, ...(Object.keys(layers).length ? { layers } : {}), ...(Object.keys(segments).length ? { segments } : {}), ...(view ? { view } : {}) } as M;
 }
 
 /** The value a numeric track shows at a moment, or the untouched value when the layer has no such track. */
