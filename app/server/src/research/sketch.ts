@@ -9,7 +9,7 @@ import { professionalIllustrationGuidance } from '../animation/generate.ts';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { renderAsync } from '@resvg/resvg-js';
+import { rasterizeSvg } from '../animation/safe-raster.ts';
 import { SaxesParser } from 'saxes';
 import { join } from 'node:path';
 import { EngineError } from '../engine.ts';
@@ -133,9 +133,9 @@ export async function rasterize(svgPath: string, pngPath: string, ffmpeg: string
   if (o.signal?.aborted) throw new EngineError('CANCELLED', 'Cancelled');
   try {
     const drawing = await readFile(svgPath);
-    const rendered = await renderAsync(drawing);
+    const rendered = await rasterizeSvg(drawing, { signal: o.signal });
     if (o.signal?.aborted) throw new EngineError('CANCELLED', 'Cancelled');
-    await writeFile(pngPath, rendered.asPng());
+    await writeFile(pngPath, rendered.png);
     return;
   } catch (e) {
     if (o.signal?.aborted) throw e;
