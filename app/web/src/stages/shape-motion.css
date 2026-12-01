@@ -34,3 +34,16 @@
   .animated-motion-grid.shape-motion-overview { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .animated-motion-grid.shape-motion-overview .animated-preview { max-height: 320px; }
 }
+
+/* Motion Editor: a shared preview playhead over the saved motion lanes. */
+.motion-editor-timeline { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--panel); }
+.motion-editor-ruler { display: grid; gap: 4px; margin: 8px 0 12px; min-width: 0; }
+.motion-editor-ruler input { width: 100%; min-width: 0; min-height: 32px; accent-color: var(--brand); }
+.motion-editor-ticks { display: flex; justify-content: space-between; gap: 4px; color: var(--muted); font-size: .75rem; }
+.motion-editor-timeline .ml-track { position: relative; cursor: crosshair; }
+.motion-editor-playhead { position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-1px); background: var(--brand); z-index: 2; pointer-events: none; }
+.motion-editor-timeline .ml-key { z-index: 3; }
+@media (pointer: coarse) {
+  .motion-editor-timeline .ml-key { min-height: 16px; }
+  .motion-editor-timeline .ml-key::after { content: ''; position: absolute; inset: -6px; }
+}
