@@ -118,12 +118,22 @@ export function registerScriptingRoutes(app: FastifyInstance, { studio, engine }
     try{return await studio.animation.correctMotion(id,i,body(req),controller.signal);}
     finally{req.raw.removeListener('aborted',abort);reply.raw.removeListener('close',abort);}
   });
+  app.get('/artifacts/:id/animated-svg/:index/revisions/:revision', async (req) => {
+    const {id,i}=sceneAnimation(req);
+    return studio.animation.revisionMotion(id,i,(req.params as {revision:string}).revision);
+  });
+  app.post('/artifacts/:id/animated-svg/:index/rig/edit', async (req) => {const {id,i}=sceneAnimation(req);return studio.animation.editJoint(id,i,body(req));});
+  app.post('/artifacts/:id/animated-svg/:index/motion/checks', async (req) => {
+    const {id,i}=sceneAnimation(req);
+    return studio.animation.motionChecks(id,i,body(req));
+  });
   app.post('/artifacts/:id/animated-svg/:index/motion/edit', async (req) => {
     const {id,i}=sceneAnimation(req);
     return studio.animation.editMotion(id,i,body(req));
   });
   // Motion preset library: saved local edits to reuse on other scenes. The edit is validated again by the motion editor when applied.
-  const PRESET_OPS = ['procedural', 'physics', 'interactions', 'characters'];
+  // `subject-motion` holds one subject's Intro, Main Motion, Outro and keys, applied through the editor's own operations.
+  const PRESET_OPS = ['procedural', 'physics', 'interactions', 'characters', 'subject-motion'];
   app.get('/motion-presets', async () => studio.engine.db.prepare('SELECT id, name, kind, edit_json, created_at FROM motion_presets ORDER BY created_at DESC').all().map((r) => ({ id: r.id, name: r.name, kind: r.kind, edit: JSON.parse(String(r.edit_json)), created_at: r.created_at })));
   app.post('/motion-presets', async (req, reply) => {
     const b = body(req);

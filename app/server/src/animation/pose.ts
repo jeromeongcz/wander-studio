@@ -4,33 +4,18 @@
 import { EngineError } from '../engine.ts';
 import { drawFrame, parseArtwork, sampleTrack } from './model.ts';
 import type { Drawing, DrawingElement, Motion, Rig } from './model.ts';
+import { IDENTITY, applyMatrix, multiply, transformMatrix } from '../../../shared/src/motion-eval.ts';
+import type { Matrix } from '../../../shared/src/motion-eval.ts';
 
-export type Mat = [number, number, number, number, number, number]; // SVG matrix(a b c d e f)
-const I: Mat = [1, 0, 0, 1, 0, 0];
-const mul = (m: Mat, n: Mat): Mat => [
-  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
-  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
-  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
-];
-const apply = (m: Mat, p: [number, number]): [number, number] => [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]];
+export type Mat = Matrix;
+const I: Mat = IDENTITY;
+const mul = multiply;
+const apply = applyMatrix;
 
 /** An SVG transform list, as a matrix (applied right to left, like the browser does). */
 export function parseTransform(text: string | undefined): Mat {
-  let m = I;
-  for (const [, fn, raw] of (text ?? '').matchAll(/(\w+)\(([^)]*)\)/g)) {
-    const a = raw.trim().split(/[\s,]+/).filter(Boolean).map(Number);
-    if (a.some((x) => !Number.isFinite(x))) throw new EngineError('VALIDATION', `Unreadable transform ${fn}(${raw}).`);
-    let n: Mat;
-    if (fn === 'translate') n = [1, 0, 0, 1, a[0] ?? 0, a[1] ?? 0];
-    else if (fn === 'scale') n = [a[0] ?? 1, 0, 0, a[1] ?? a[0] ?? 1, 0, 0];
-    else if (fn === 'rotate') {
-      const r = ((a[0] ?? 0) * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
-      n = [c, s, -s, c, 0, 0];
-      if (a.length >= 3) n = mul(mul([1, 0, 0, 1, a[1], a[2]], n), [1, 0, 0, 1, -a[1], -a[2]]);
-    } else if (fn === 'matrix' && a.length === 6) n = a as Mat;
-    else throw new EngineError('VALIDATION', `The ${fn} transform cannot be inspected.`);
-    m = mul(m, n);
-  }
+  const m = transformMatrix(text);
+  if (!m) throw new EngineError('VALIDATION', `The transform "${String(text).slice(0, 80)}" cannot be inspected.`);
   return m;
 }
 

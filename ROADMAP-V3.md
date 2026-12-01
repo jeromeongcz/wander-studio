@@ -405,3 +405,145 @@ Audit existing implementations before changes; consolidate overlapping requireme
 - Next candidates with a provider: the AI-DEF profiles and recommended defaults (need the provider's real model catalog), AI-assisted motion correction (MOT-COR-04), the forest acceptance run (E2E-01/02).
 
 - Forest acceptance (E2E-01/02): `scripts/forest-acceptance.mjs` ran 29/29 checks with real Claude direction, flite narration, CPU render, QC and restart; results and limits in `docs/animated-svg/V3-FOREST-ACCEPTANCE.md`. Artwork is hand-authored SVG and speech is robotic flite; quality was judged on frames only.
+
+## Interactive Subject Motion Editor (ME-01 to ME-15)
+
+Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on `feature/motion-editor` (base `feature/enhancement-v3`). Zero AI tokens for manual editing, playback, inspection, presets, corrections, rig edits, undo and autosave; AI only for explicit generation or correction. A box is ticked only when the whole item is done.
+
+- [ ] ME-01 Layout (Phase A and D, partial): toolbar, layers panel, preview, contextual tabs, timeline, resizable and collapsible panels, layer order (camera lane in the timeline still read-only for storyboard moves).
+- [ ] ME-02 Direct manipulation (Phase A, partial): select, move, resize, rotate, opacity, pivot, joints, motion path points, preset drop, camera framing, guides, snapping.
+- [ ] ME-03 Timeline (Phase A and B, partial): playback, scrub, keys, track move and trim, appear and disappear, duration, Intro/Main/Outro segments (camera lane still read-only).
+- [ ] ME-04 Per-subject Intro, Main Motion and Outro (Phase B, partial: reveal and dissolve missing).
+- [ ] ME-05 Keyframes, auto-key, easing curves, motion paths, central easing aliases and fallback (Phase B and C, partial: pivot keyframes missing).
+- [ ] ME-06 Measured Motion Visibility and overlays (Phase C, partial: text and linked shapes cannot be measured).
+- [ ] ME-07 Motion controls: intensity, speed, amplitude, frequency, anticipation, follow-through (Phase C, partial: controls act on keyframes, not on segments).
+- [ ] ME-08 Camera editing and deterministic framing fixes (Phase C, partial: no per-key easing controls or full-bounds support for text).
+- [ ] ME-09 Explained, previewed, confirmed, undoable corrections (Phase C, partial: foot sliding, ground contact, balance and overlap have no rule and say so).
+- [ ] ME-10 Unified Checks with Passed/Information/Warning/Error/Not applicable (Phase C, partial: sampled, not continuous).
+- [ ] ME-11 Grouping, hierarchy, ordering, rig inspection, IK/FK preservation (Phase D, partial: no drag-and-drop reordering; no IK target editing).
+- [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (Phase A and D, partial: undo does not cross artwork or rig changes; versions list shows the latest 50).
+- [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B, partial: single layers only; camera moves use the earlier procedural presets).
+- [ ] ME-14 Desktop and touch interaction (Phase D, partial: not verified on a real touch device).
+- [ ] ME-15 Compatibility and one canonical motion model (verified in Phase E, partial: contact effects and physics refuse editor-placed layers instead of including them).
+
+### Phase A checkpoint (2026-12-01)
+
+Reviewed first: `35adc40`, `9cdaf7b`, `3fc2303`. Their shared playhead, stable key dragging and visible timeline are kept and extended inside `MotionLanes`; the old duplicate scrub slider and "Edit individual keyframes" list were replaced by the timeline and inspector.
+
+Decisions:
+- `motion.layers` (optional) holds base placement per layer (offset, rotation, scale, pivot, opacity, hidden), applied outside the artwork transform and the keyframes. Absent means byte-identical to before. Artwork is never changed, so its approval and hash stay.
+- `app/shared/src/motion-eval.ts` (evaluation) and `motion-ops.ts` (edit rules and solved-motion protection) are used by both the browser preview and the server/renderer. Colour and path interpolation remain host-specific.
+- One finished interaction is one `editor` operation, one immutable draft revision and one undo step. Undo/redo/restore-original are a revision-id trail saved with the scene; they also cover older local tools and corrections on the same artwork and rig.
+- Editor changes to approved or rendered motion need `reopen` (the UI asks); approved revisions are kept.
+- Lock and isolate are view settings on the device, never saved to motion or rendered. Hide is saved and rendered.
+
+Completed and verified in the browser (temporary demo project, desktop size): selecting, moving, corner resizing and rotating a character with its parts together; a joint swing; dragging a motion path point; track trim and shift; key drag, add, copy/paste, delete and keyboard undo; play/pause and scrub; hide; preset drop onto a layer; reload keeping edits and history; failed save kept with Retry/Discard; recovery notice after reload; reopen confirmation on approved motion; approval after the rendered frame loads; a narrow 375 px stacked layout without horizontal scroll.
+
+Partial or remaining in Phase A scope:
+- ME-01: layer reordering is not supported (it would change the approved artwork). Camera has safe areas and the existing framing check only.
+- ME-02: camera framing cannot be dragged; resize is proportional only; no pinch resize (two fingers zoom the view); base pivot handle only in base mode.
+- ME-03: no Intro/Main/Outro segments (they need the ME-04 model). The camera lane is read-only. Overlap between two segments of one property cannot occur, because a property has one track.
+- Not verified in a browser: multi-select move, grid and alignment guide drawing, pivot handle drag, panel resizing, collapsing, fullscreen, loop, speed, frame step, stop/restart, timeline zoom, conflict "Apply to latest", opacity slider, dark theme.
+- Not verified at all: real touch devices, screen readers, Safari/Firefox, performance on large artwork, an MP4 render started from an edited scene (render frames and single frames are compared in tests).
+
+Known limitations: contact effects, multi-character interactions and physics compilers read keyframes only and ignore base placements; walk/IK tracks and their ancestors keep protected transform keys; regeneration keeps base placements, which may need checking against new motion; the editor needs a saved animation (a scene without one shows the earlier creation tools).
+
+Files: `app/shared/src/motion-eval.ts`, `motion-ops.ts`; `app/server/src/animation/{model,motion-editor,pose,service}.ts`; `app/web/src/stages/motion-editor/*`, `MotionLanes.tsx`, `AnimatedSvg.tsx`, `shape-motion.css`, `styles.css`, `app/web/tsconfig.json`; `app/server/test/motion-editor-ops.test.ts`.
+
+Tests: typecheck (server and web) and web build pass. `motion-editor-ops.test.ts` 11/11. Full `npm test`: 682 tests, 671 pass, 4 skipped, 7 not passing. Six also fail or are cancelled on the unchanged base `3fc2303` (storyboard restart, remote import, image prompt, acceptance render, preview/video consistency, render motion QC). The seventh, the two-scene rigged character test, timed out waiting for a job under full-suite load and passed in 3 single-file and 6 animation-suite reruns.
+
+Resume checkpoint: Phase A pushed; wait for authorization before Phase B. Start Phase B with a per-subject segment model for ME-04 in `motion-ops.ts`, then ME-05 easing normalization (check `origin/main` commit `93f11bb`, which is not in this branch), then ME-13.
+
+### Phase B checkpoint (2026-12-01)
+
+Brought in first: `93f11bb` from `main` (central easing names, alias normalization, fallback warnings and local recovery of saved motion), cherry-picked as `aa46349`. Its camera change made one assertion in `camera-presets.test.ts` fail on that commit itself; the assertion now expects the fallback warning.
+
+Decisions:
+- `motion.segments[layer]` holds `pivot`, `intro`, `main`, `outro` (`app/shared/src/motion-segments.ts`). Effects are evaluated from the clock on top of untouched keyframes, by preview, inspection and render alike. Absent means none. Movement is applied outermost; turning and resizing about a pivot in the layer's own coordinates.
+- Intro ends and Outro starts at rest; Main Motion runs whole cycles and fills the gap between them unless timed explicitly, so nothing jumps. Repeat and Reverse apply to Main Motion only, since on Intro or Outro they would jump; Duration sets their speed.
+- Overlaps, out-of-range windows, solved walk/IK chains and joint limits (including effect swing and curve overshoot) are refused.
+- Keys may carry `curve` (cubic Bezier timing) and, for position, `via` (a bent path). An invalid curve is dropped with a warning.
+- Subject presets (`subject-motion` in `motion_presets`) hold one layer's segments and keys without pivots; applying scales time and distance, asks before replacing, and goes through normal editor validation.
+- Regenerated or rebound motion keeps placements and the segments that still fit; retiming stretches segments.
+
+Verified in the browser (temporary demo, desktop size): choosing Intro fly, Main float and Outro shrink; dragging the Intro and Outro boundaries; a curve preset and handle drag; bending a motion path; Auto-key; copy and paste to another layer; saving a preset; the replace confirmation (cancelled); dropping a segment preset on a layer and undoing it. An MP4 rendered from the edited scene (resvg, 360x640, 15 fps) matched preview stills with SSIM 0.967 to 0.9995 at four times.
+
+Remaining:
+- ME-04: reveal (wipe) and dissolve; no separate speed or position fields on Intro/Outro beyond Duration and the custom state.
+- ME-05: no pivot keyframes, camera position or zoom keyframes (ME-08), or draggable tangent handles beyond one bend per path stretch.
+- ME-13: presets cover one layer, not a character's parts together; no built-in camera move presets in the editor.
+
+Not verified: Reverse, Cycles, custom Intro/Outro fields, multi-layer apply, confirming a replacement, deleting a preset, moving a whole segment bar, keyboard segment edits, touch devices, Safari/Firefox, Chromium render backend with segments.
+
+Known limitations: path bend handles can sit under selection handles on short paths; contact effects and physics compilers ignore segments as they ignore placements; frame inspection samples fixed times and may miss a short Intro or Outro.
+
+Tests: typecheck and web build pass. `motion-segments.test.ts` 7/7, with the editor and easing tests 23/23. Full `npm test` before the camera assertion fix: 695 tests, 683 pass, 4 skipped, 8 not passing: that assertion (6/6 after the fix; the full suite was not rerun after this test-only change), six known base failures, and the two-scene rigged character job timeout seen in Phase A.
+
+Resume checkpoint: Phase B pushed; wait for authorization before Phase C. Start with ME-10 Checks (it frames ME-06 to ME-09) on `motion-inspection.ts` and `pose.ts`.
+
+### Phase C checkpoint (2026-12-01)
+
+Decisions:
+- `motion.view.keys` (time, centre x/y, zoom, easing) is the clip camera. It only changes the frame's `viewBox`, in preview, inspection and render. An attached clip with an editor camera is marked camera-baked, so composition does not apply the storyboard camera again. Absent means the full canvas.
+- `measure.ts` measures subjects from rendered frames at 12 samples a second (at most 121): the union of each shape's real bounds through every transform, in screen space including the camera. Ratings use the exported `THRESHOLDS` (shown in the Checks tab): travel as share of the picture and of the subject's size, turning, size and opacity change; Excessive only by speed.
+- `checks.ts` merges pose, shape, rig-coverage, easing and visibility inspections into 18 categories. A category is Passed only if examined. Framing and clipping are judged for layers with motion of their own; Intro/Outro and full entrances or exits count as intended.
+- `POST .../motion/checks` accepts unsaved editor operations, so a correction is re-checked before it is saved. Read-only, no provider.
+- Controls, corrections and camera fixes (`motion-controls.ts`, `motion-camera.ts`) produce ordinary editor operations shown as a preview with before/after check counts. Apply saves one draft revision; Undo reverses it. Solved walk/IK and physics tracks are never rewritten; joint limits cap results and say so.
+- Where no rule is reliable the finding says why and offers the existing, separately confirmed AI correction.
+- The Checks tab replaces the separate inspect-motion and rig-coverage blocks; their read-only routes remain.
+
+Verified in the browser (temporary demo, desktop size): running checks; opening a finding (selects layer, playhead and key); a loop correction previewed, applied and re-checked; dragging the camera frame to zoom and pan; final-output preview; Fit subject previewed and applied; adding and moving a camera key; cancelling a Push in preview; a 2x intensity preview staying unsaved until applied; trail, onion skin and start/end pose overlays. An MP4 rendered with the camera matched preview stills (SSIM 0.959 to 0.993) and attached as camera-baked.
+
+Not verified: the Center, Keep in frame, Fix tracking and Reduce zoom buttons in a browser (their math is tested); every correction other than loop in a browser; the Ask AI button (no provider selected; no AI call was made); time-range and selection scope controls; speed on large or complex artwork (a check renders up to a few hundred frames); touch, Safari/Firefox, dark theme, Chromium render backend with a camera.
+
+Known limitations: rotated shapes give slightly generous boxes; text and `<use>` are reported as unmeasured; the pose inspection can report several joints for one straight move; controls and corrections do not change Intro/Main/Outro effects; contact effects and physics compilers ignore placements, segments and camera; layer order and overlap can only be fixed in artwork or by hand.
+
+Tests: typecheck and web build pass. `motion-checks.test.ts` 8/8. Full `npm test`: 703 tests, 693 pass, 4 skipped, 6 not passing, the same six that fail on the unchanged base.
+
+Resume checkpoint: Phase C pushed; wait for authorization before Phase D (ME-11 grouping and rig tools, rest of ME-12, ME-14 touch).
+
+### Phase D checkpoint (2026-12-01)
+
+Decisions:
+- Layer order, grouping and ungrouping are artwork edits (`artwork/edit`), and joint pivot, limits, parent, add and remove are rig edits (`rig/edit`). Each is confirmed, saved as a new draft and needs artwork approval again; the editor is read-only and offers no animation approval until then. Motion is kept.
+- Grouping is limited to neighbouring siblings and ungrouping to plain groups that nothing uses, so the picture cannot change and nothing is orphaned. Solved walk/IK joints keep their pivot and cannot be removed; limits must contain the saved motion; turns that used a joint pivot follow it.
+- Versions menu and Before/after show a saved revision read-only; "Restore this motion" is an ordinary undoable draft (`restore-revision`), only for the same artwork and rig. Saving stays automatic; previews use an explicit Apply as the manual step.
+- Returning to the window reloads the scene. A window removes only its own unsaved-edit record.
+- Touch: a layer must be selected before a finger can drag it; two fingers on the selected layer resize it, elsewhere they zoom and pan. At 900 px and below, approval has its own row and Layers, Properties and Timeline open one at a time as a sheet; nudge buttons give a non-drag way to move.
+
+Verified in the browser (temporary demo): bones and the limit fan for a selected joint; changing a joint limit, the artwork approval banner and approving again; bringing a layer to the front; nudge buttons; Before/after, viewing an earlier version and restoring it; at emulated 375 px, the approval row, sheet switching and no horizontal scroll; with synthetic pointer events, pinch resize as one revision, two-finger zoom without saving, and select-before-drag.
+
+Not verified: grouping and ungrouping, adding or removing a joint and reparenting in the browser (server-tested); the save-conflict "Apply to latest" flow in two real windows; panel resizing by drag and fullscreen; any real phone or tablet, Safari, Firefox, screen readers; dark theme.
+
+Known limitations: at 375 px the page's own padding leaves the editor about 267 px wide (Fullscreen helps), and the app's bottom approval banner can cover the lower edge; contact effects and physics compilers ignore placements, segments and camera.
+
+Tests: typecheck and web build pass. `motion-structure.test.ts` 4/4. Full `npm test`: 707 tests, 697 pass, 4 skipped, 6 not passing, the same six that fail on the unchanged base.
+
+Resume checkpoint: Phase D pushed; wait for authorization before Phase E (finish ME-15: old project, approval, render and job-recovery verification; then close the open partial items).
+
+### Phase E checkpoint (2026-12-01)
+
+Fixed during verification:
+- Physics, contact effects and character interactions now refuse a layer that carries an editor placement, Intro, Main Motion or Outro, instead of computing positions from keyframes alone.
+- The opacity slider previewed but never saved; it now saves on release.
+- Where the host grants no element fullscreen, the editor fills the window instead of doing nothing.
+
+Verified by tests (`motion-compat.test.ts`, 5/5):
+- Walk, plain tracks (including path, paint and visibility), IK, ambient cycles and handheld parallax saved in the earlier form draw byte for byte as at `c60974a` at 121 moments each, and read back unchanged. Expected hashes in `test/fixtures/` were generated with that commit.
+- Browser preview mixing of path and paint matches the renderer.
+- A scene stored without the newer fields loads approved; opening, checking and viewing write nothing; an edit under a queued render is refused; a draft edit changes no artifact state, other scene, artwork or attached clip; no AI request is recorded.
+- An MP4 (resvg) with placement, Intro, Outro, curve, bent path and camera matches preview stills at four moments.
+
+Also checked by script: the Chromium backend (installed build 1228 passed as `WANDER_CHROMIUM`-style executable; Playwright's expected build is not installed here) matched preview stills within about 2/255. On a 1,500-shape, 20-track, 12-second artwork, measuring took 0.75 s and the other checks 0.35 s in Node, Run checks took 1.9 s in the app, and playback ran at 24 to 31 frames a second (first-second stall up to 0.75 s).
+
+Checked in the browser this phase: multi-select nudge, grid, frame step, speed, loop on and off, stop, restart, timeline zoom, panel resize by keyboard and collapse, opacity slider, multi-layer segments, Reverse, custom segment fields, preset save, replace confirmation and delete, keyboard and pointer segment moves, pivot drag, Center, Keep in frame, Fix tracking, Reduce zoom, Restore camera, selection and time-range scopes, arc, visibility, anticipation and loop corrections, group, ungroup, add, reparent and remove joint, conflict "Apply to latest", maximize fallback and dark theme.
+
+Acceptance summary: direct manipulation, timing, segments, visibility, corrections, saving, easing, compatibility, render consistency and zero AI use are covered by tests and the browser checks above.
+
+Still unverified: any real phone or tablet; Safari and Firefox; screen readers; native fullscreen in a normal browser; follow-through, smooth, tone-down and clamp corrections in the browser; the Ask AI path (no provider selected, no AI call made); interrupted-render recovery specifically with editor motion (existing job tests cover the runner).
+
+Open partial items across ME-01 to ME-15 are listed beside each box; none is ticked. Most notable: reveal and dissolve, pivot keyframes, presets for whole characters, controls acting on segments, rule fixes for foot sliding and overlap, IK target editing, drag reordering, camera key easing controls.
+
+Tests: typecheck and web build pass. Full `npm test`: 712 tests, 701 pass, 4 skipped, 7 not passing. Six fail the same way on the unchanged base (one is `preview-final-consistency.test.ts`, which passes an FFmpeg option this build rejects). The seventh, the two-scene rigged character test, again timed out under load and passed 3 of 3 alone.
+
+Resume checkpoint: all five phases pushed to `feature/motion-editor`; not merged anywhere. Next: the open partial items, or a pull request into `feature/enhancement-v3` when authorized. Expect conflicts in `AnimatedSvg.tsx` with `feature/creative-plan-ai-settings`.

@@ -55,8 +55,10 @@ export function bindMotionClip(input:unknown,drawing:Drawing,options:{bindings:u
     if((property==='rotate'||property==='scale')&&target.pivot===undefined)return bad('Rotation and scale need an explicit destination-local pivot.');
     if(!Array.isArray(keys)||keys.length<2||keys.length>80)return bad('Use 2–80 reusable motion keys.');
     return {target:target.target,property,pivot:target.pivot,keys:keys.map((key:unknown)=>{
-      const {time,value,ease}=asObject(key);
+      const {time,value,ease,curve,via}=asObject(key);
       return {
+        ...(curve===undefined?{}:{curve}),
+        ...(Array.isArray(via)?{via:via.map(x=>checked(x,-20000,20000,'path bend')*translationScale)}:{}),
         time:checked(time,0,original,'key time')/original*targetDuration,
         value:property==='translate'&&Array.isArray(value)?value.map(x=>checked(x,-10000,10000,'translation')*translationScale):value,
         ease,

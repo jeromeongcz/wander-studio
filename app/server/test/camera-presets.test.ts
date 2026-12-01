@@ -71,7 +71,11 @@ test('bad camera specs are refused clearly', () => {
   refuses({ parallax: { layers, travel: 0.9 } }, /parallax travel/);
   refuses({ parallax: { layers, direction: 'sideways' } }, /direction is/);
   refuses({ parallax: { layers, travel: 0 } }, /some travel, zoom, shake or a path/);
-  refuses({ parallax: { layers, easing: 'bounce' } }, /Easing/);
+  // an unknown easing is not refused: it falls back with a warning, so it never breaks preview or render
+  const warnings: string[] = [];
+  const eased = readMotion({ duration, camera: { parallax: { layers, easing: 'bounce' } } }, art, (w) => warnings.push(w));
+  assert.equal(eased.tracks[0].keys.at(-1)!.ease, 'smooth');
+  assert.match(warnings.join('\n'), /easing/i);
   assert.deepEqual(compileCamera(undefined, 5, art), []);
 });
 

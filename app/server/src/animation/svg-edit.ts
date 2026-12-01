@@ -2,6 +2,8 @@
 // the stored SVG: no AI, no provider, repeatable. Each returns the new SVG and what it changed; the caller saves it as a new draft
 // revision (the artwork must be approved again) and validates it with the normal artwork checks, which also refuse anything unsafe.
 import { EngineError } from '../engine.ts';
+import { drawingTarget } from './model.ts';
+import type { Drawing, DrawingElement } from './model.ts';
 
 const bad: (m: string) => never = (m) => { throw new EngineError('VALIDATION', m); };
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -62,4 +64,58 @@ export function transformLayer(svg: string, target: unknown, op: { dx?: unknown;
   const joined = parts.join(' ');
   const next = existing ? tag.replace(existing[0], `transform=${existing[1]}${joined} ${existing[2]}${existing[1]}`) : tag.replace(/<g\b/, `<g transform="${joined}"`);
   return { svg: svg.slice(0, index) + next + svg.slice(index + tag.length), applied };
+}
+
+// Structure edits for the layers panel (ME-11). They work on the parsed drawing, so ids and nesting are exact. Anything
+// that would change the picture unintentionally, or leave motion or the rig pointing at nothing, is refused.
+const PAINTED = new Set('g path rect circle ellipse use polygon polyline line text'.split(' '));
+const painted = (node: DrawingElement | string): node is DrawingElement => typeof node !== 'string' && PAINTED.has(node.tag);
+const layer = (drawing: Drawing, id: unknown): DrawingElement => (typeof id === 'string' && drawingTarget(drawing, id)) || bad('Choose a drawing layer.');
+
+/** Paint a layer one step, or all the way, forward or backward among its siblings. */
+export function reorderLayer(drawing: Drawing, target: unknown, to: unknown): { summary: string } {
+  const node = layer(drawing, target), parent = node.parent ?? bad('Choose a drawing layer.');
+  const siblings = parent.children.filter(painted);
+  const from = siblings.indexOf(node);
+  const next = to === 'forward' ? from + 1 : to === 'backward' ? from - 1 : to === 'front' ? siblings.length - 1 : to === 'back' ? 0 : bad('Move a layer forward, backward, to the front or to the back.');
+  if (next === from || next < 0 || next >= siblings.length) bad('The layer is already at that end of its group.');
+  const anchor = siblings[next];
+  parent.children.splice(parent.children.indexOf(node), 1);
+  parent.children.splice(parent.children.indexOf(anchor) + (next > from ? 1 : 0), 0, node);
+  return { summary: `Moved ${String(target)} ${String(to)}.` };
+}
+
+/** Wrap neighbouring layers in a new group. Only neighbours can be grouped, so nothing changes what covers what. */
+export function groupLayers(drawing: Drawing, targets: unknown, name: unknown): { summary: string } {
+  if (!Array.isArray(targets) || !targets.length || targets.length > 24 || new Set(targets).size !== targets.length) return bad('Choose 1 to 24 layers to group.');
+  if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name) || drawing.ids.has(name)) return bad('Give the group a new name of letters, numbers, - or _, not used elsewhere in the artwork.');
+  const nodes = targets.map((t) => layer(drawing, t));
+  const parent = nodes[0].parent!;
+  if (nodes.some((n) => n.parent !== parent)) return bad('Only layers in the same group can be grouped together.');
+  const siblings = parent.children.filter(painted);
+  const places = nodes.map((n) => siblings.indexOf(n)).sort((a, b) => a - b);
+  if (places.some((p, i) => i && p !== places[i - 1] + 1)) return bad('Grouping layers that are not next to each other would change what covers what. Reorder them first.');
+  const ordered = places.map((p) => siblings[p]);
+  const group: DrawingElement = { tag: 'g', attr: { id: name }, children: ordered, parent };
+  parent.children.splice(parent.children.indexOf(ordered[0]), 0, group);
+  for (const n of ordered) { parent.children.splice(parent.children.indexOf(n), 1); n.parent = group; }
+  drawing.ids.set(name, group);
+  return { summary: `Grouped ${ordered.length} layer${ordered.length === 1 ? '' : 's'} as ${name}.` };
+}
+
+/** Remove a plain group, keeping its layers in place. `used` names every id the motion or rig relies on. */
+export function ungroupLayer(drawing: Drawing, target: unknown, used: Set<string>): { summary: string } {
+  const node = layer(drawing, target), parent = node.parent!;
+  const id = target as string;
+  if (node.tag !== 'g') return bad('Choose a group to ungroup.');
+  if (used.has(id)) return bad(`${id} carries motion, an adjustment or a rig joint. Remove those first, so nothing is left without its layer.`);
+  if (Object.keys(node.attr).some((a) => a !== 'id')) return bad(`${id} changes how its layers look (for example a transform or opacity), so removing it would change the picture.`);
+  const refers = (el: DrawingElement): boolean => Object.entries(el.attr).some(([k, v]) => (k === 'href' && v === `#${id}`) || v === `url(#${id})`) || el.children.some((c) => typeof c !== 'string' && refers(c));
+  if (refers(drawing.root)) return bad(`${id} is referenced elsewhere in the artwork.`);
+  const children = node.children.filter((c): c is DrawingElement => typeof c !== 'string');
+  if (!children.length) return bad('The group is empty.');
+  parent.children.splice(parent.children.indexOf(node), 1, ...children);
+  for (const c of children) c.parent = parent;
+  drawing.ids.delete(id);
+  return { summary: `Ungrouped ${id}.` };
 }

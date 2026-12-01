@@ -9,6 +9,9 @@ import type { InteractionReport } from './interactions.ts';
 import type { PhysicsReport } from './physics.ts';
 import { bad, drawingTarget, readMotion, readRig } from './model.ts';
 import type { Drawing, DrawingElement, Motion, MotionTrack, Rig } from './model.ts';
+import { SLOTS } from '../../../shared/src/motion-segments.ts';
+import { MAX_OPS, MotionOpError, applyMotionOps, solvedTargets } from '../../../shared/src/motion-ops.ts';
+import type { EditorOp } from '../../../shared/src/motion-ops.ts';
 
 export const MOTION_STRENGTHS = [1.5, 2, 4, 5, 6] as const;
 const transforms = new Set(['translate', 'rotate', 'scale']);
@@ -25,18 +28,7 @@ function within(node: DrawingElement, ancestor: DrawingElement): boolean {
 /** Baked contact motion must be adjusted in its original solver. Older IK packages
  * lack a marker, so protect nested pivoted rotations with matching key times too. */
 export function protectedMotionTargets(drawing: Drawing, motion: Motion): Set<string> {
-  const baked = new Set(motion.tracks.filter(t => t.id?.startsWith('walk-v1-') || t.id?.startsWith('ik-v1-')).map(t => t.target));
-  const rotations = motion.tracks.filter(t => t.property === 'rotate' && t.pivot);
-  for (const child of rotations) {
-    for (const parent of rotations) {
-      if (parent === child || parent.keys.length !== child.keys.length) continue;
-      if (within(drawing.ids.get(child.target)!, drawing.ids.get(parent.target)!) &&
-          parent.keys.every((key, i) => key.time === child.keys[i].time)) {
-        baked.add(child.target);
-        baked.add(parent.target);
-      }
-    }
-  }
+  const baked = solvedTargets(motion.tracks, isWithinOf(drawing));
   const protectedTargets = new Set(baked);
   for (const id of baked) {
     for (let el = drawing.ids.get(id)?.parent; el; el = el.parent) {
@@ -44,6 +36,28 @@ export function protectedMotionTargets(drawing: Drawing, motion: Motion): Set<st
     }
   }
   return protectedTargets;
+}
+
+const isWithinOf = (drawing: Drawing) => (node: string, ancestor: string) => {
+  const a = drawing.ids.get(node), b = drawing.ids.get(ancestor);
+  return !!a && !!b && within(a, b);
+};
+
+/** The Motion Editor's manual edits: the shared edit rules, then the same model and rig validation every motion passes. */
+export function applyEditorOps(drawing: Drawing, input: Motion, rig: Rig | undefined, ops: unknown): Motion {
+  if (!Array.isArray(ops) || !ops.length || ops.length > MAX_OPS || ops.some(op => !op || typeof op !== 'object')) return bad(`Send 1 to ${MAX_OPS} motion edits.`);
+  for (const op of ops as Record<string, unknown>[]) {
+    if (op.target !== undefined && (typeof op.target !== 'string' || !drawingTarget(drawing, op.target))) return bad('Choose a drawable layer.');
+    if (op.op === 'layer' && op.set !== null && (typeof op.set !== 'object' || Array.isArray(op.set))) return bad('Choose the layer settings to change.');
+  }
+  let edited: Motion;
+  try {
+    edited = applyMotionOps(input, ops as EditorOp[], isWithinOf(drawing));
+  } catch (error) {
+    if (error instanceof MotionOpError) return bad(error.message);
+    throw error;
+  }
+  return checked(drawing, edited, rig);
 }
 
 function targetIds(drawing: Drawing, value: unknown): string[] {
@@ -62,6 +76,11 @@ function bounds(track: MotionTrack, rig?: Rig): Bounds {
   if (track.property === 'scale') return [0.001, 5];
   if (track.property === 'opacity') return [0, 1];
   return [-10000, 10000];
+}
+
+/** A curved path's bend moves with its keys: the same change about the same resting pose. */
+function bent(key: MotionTrack['keys'][number], rest: number[], scale: (v: [number, number]) => number) {
+  return key.via ? { via: [scale([rest[0], key.via[0] - rest[0]]), scale([rest[1], key.via[1] - rest[1]])] as [number, number] } : {};
 }
 
 function axes(value: MotionTrack['keys'][number]['value']): number[] {
@@ -105,7 +124,7 @@ export function amplifyMotion(drawing: Drawing, input: Motion, rig: Rig | undefi
     const keys = track.keys.map((key, k) => {
       const values = deltas[k].map((delta, axis) => Math.max(min, Math.min(max, rest[axis] + delta * factor)));
       const value = Array.isArray(key.value) ? [values[0], values[1]] as [number,number] : values[0];
-      return { ...key, value };
+      return { ...key, value, ...bent(key, rest, delta => Math.max(min, Math.min(max, delta[0] + delta[1] * factor))) };
     });
     changed.push({ target: track.target, property: track.property, factor, originalExcursion: excursion, newExcursion: excursion * factor });
     return { ...track, keys };
@@ -126,6 +145,8 @@ export function editMotionKey(drawing: Drawing, input: Motion, rig: Rig | undefi
   }
   const previous = track.keys[index];
   const key = {
+    ...previous,
+    ...(patch.ease === undefined ? {} : { curve: undefined }),
     time: patch.time ?? previous.time,
     value: patch.value ?? previous.value,
     ease: patch.ease === null ? undefined : patch.ease ?? previous.ease,
@@ -185,16 +206,48 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
   if (factor < 0.25 || factor > 4) return bad('Retiming more than four times faster or slower changes the performance. Regenerate the motion for that length instead.');
   const r = (x: number) => Number(x.toFixed(6));
   const tracks = input.tracks.map(t => ({ ...t, keys: t.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) }));
-  const animation = readMotion({ duration, tracks }, drawing);
+  const segments = input.segments && Object.fromEntries(Object.entries(input.segments).map(([id, subject]) => [id, { ...subject,
+    ...Object.fromEntries(SLOTS.filter(slot => subject[slot]).map(slot => {
+      const effect = { ...subject[slot]! };
+      for (const key of ['start', 'duration', 'delay'] as const) if (effect[key] !== undefined) effect[key] = Math.max(key === 'duration' ? 0.05 : 0, r(effect[key]! * factor));
+      // an unset length is one second on the old clock too
+      if (slot !== 'main' && effect.duration === undefined) effect.duration = Math.max(0.05, r(factor));
+      return [slot, effect];
+    })) }]));
+  const view = input.view && { keys: input.view.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) };
+  const animation = readMotion({ ...input, duration, tracks, ...(segments ? { segments } : {}), ...(view ? { view } : {}) }, drawing);
   readRig(rig, drawing, animation);
   return animation;
+}
+
+/**
+ * Physics, contact effects and character interactions are worked out from keyframes and the artwork as drawn. A layer
+ * they name that the Motion Editor has placed or given an Intro, Main Motion or Outro (itself, around it or inside it)
+ * would be somewhere else on screen, so the effect is refused instead of being computed wrongly.
+ */
+function unplaced(drawing: Drawing, motion: Motion, spec: unknown) {
+  const adjusted = [
+    ...Object.entries(motion.layers ?? {}).filter(([, l]) => l.x || l.y || l.rotate || l.scale).map(([id]) => id),
+    ...Object.keys(motion.segments ?? {}),
+  ];
+  if (!adjusted.length) return;
+  const named: string[] = [];
+  const collect = (value: unknown) => {
+    if (typeof value === 'string') { if (drawing.ids.has(value)) named.push(value); }
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  collect(spec);
+  const related = isWithinOf(drawing);
+  const clash = adjusted.find(id => named.some(n => related(n, id) || related(id, n)));
+  if (clash) bad(`${clash} has a placement or an Intro, Main Motion or Outro from the Motion Editor, which this effect cannot take into account. Reset it, add the effect, then apply it again.`);
 }
 
 /** Add simulated physics (springs, drops, attachments) to a saved clip. The clip's own tracks are kept as they are; the result is validated like any motion. */
 export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: PhysicsReport } {
   if (!input) return bad('Save an animation before adding physics to it.');
+  unplaced(drawing, input, spec);
   const { tracks, report } = simulatePhysics(drawing, input, spec);
-  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  const animation = readMotion({ ...input, tracks: [...input.tracks, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }
@@ -206,7 +259,7 @@ export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig
 export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, specs: { character?: unknown; environment?: unknown; camera?: unknown }): Motion {
   if (specs.character === undefined && specs.environment === undefined && specs.camera === undefined) return bad('Choose what to add.');
   const base = input ?? { duration, tracks: [] };
-  const animation = readMotion({ duration: base.duration, tracks: base.tracks, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}), ...(specs.camera !== undefined ? { camera: specs.camera } : {}) }, drawing);
+  const animation = readMotion({ ...base, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}), ...(specs.camera !== undefined ? { camera: specs.camera } : {}) }, drawing);
   if (animation.tracks.length === base.tracks.length) return bad('That added no motion.');
   readRig(rig, drawing, animation);
   return animation;
@@ -215,17 +268,19 @@ export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: 
 /** Add contact effects (footprints, dust, splash, shadow, vegetation response) worked out from the clip's own pose. The clip's tracks are kept. */
 export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: CharacterReport } {
   if (!input) return bad('Save an animation before adding character interactions to it.');
+  unplaced(drawing, input, spec);
   const { tracks, report, replaces } = compileCharacters(drawing, input, spec);
   const kept = input.tracks.filter((t) => !replaces.includes(`${t.target}|${t.property}`));
-  const animation = readMotion({ duration: input.duration, tracks: [...kept, ...tracks] }, drawing);
+  const animation = readMotion({ ...input, tracks: [...kept, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }
 
 export function addInteractions(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: InteractionReport } {
   if (!input) return bad('Save an animation before adding contact effects to it.');
+  unplaced(drawing, input, spec);
   const { tracks, report } = compileInteractions(drawing, input, rig, spec);
-  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  const animation = readMotion({ ...input, tracks: [...input.tracks, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }
@@ -244,7 +299,7 @@ export function correctMotion(drawing: Drawing, input: Motion | undefined, rig: 
     if (!chosen.has(track.target) || track.id?.startsWith('walk-v1-') || track.id?.startsWith('ik-')) return track;
     if (operation === 'smooth') {
       if (!['translate', 'rotate', 'scale'].includes(track.property)) return track;
-      const keys = track.keys.map((k, i) => { if (i > 0 && (k.ease === undefined || k.ease === 'linear' || k.ease === 'step')) { changed++; return { ...k, ease: 'smooth' }; } return k; });
+      const keys = track.keys.map((k, i) => { if (i > 0 && !k.curve && (k.ease === undefined || k.ease === 'linear' || k.ease === 'step')) { changed++; return { ...k, ease: 'smooth' }; } return k; });
       return { ...track, keys };
     }
     const joint = rig?.joints.find(j => j.target === track.target);
@@ -253,7 +308,7 @@ export function correctMotion(drawing: Drawing, input: Motion | undefined, rig: 
     return { ...track, keys };
   });
   if (!changed) return bad(operation === 'smooth' ? 'Nothing to soften: those parts have no hard keys, or are solved walk motion.' : 'Nothing to clamp: those keys are already within their limits.');
-  const animation = readMotion({ duration: input.duration, tracks }, drawing);
+  const animation = readMotion({ ...input, tracks }, drawing);
   readRig(rig, drawing, animation);
   return { animation, changed };
 }
@@ -284,7 +339,7 @@ export function adjustMotion(drawing:Drawing,input:Motion,rig:Rig|undefined,requ
     const start=track.keys[0].time,last=track.keys.at(-1)!.time;
     const scale=segment===undefined?1/speed:segment/(last-start);
     if(start+(last-start)*scale>input.duration+1e-8)return bad(`${track.target}: slower timing extends past the scene. Shorten the motion segment or keep speed at 1; scene/audio duration is preserved.`);
-    const keys=track.keys.map(k=>{const values=axes(k.value).map((v,i)=>rest[i]+(v-rest[i])*applied);return {...k,time:start+(k.time-start)*scale,value:Array.isArray(k.value)?values as [number,number]:values[0],...(ease?{ease:String(ease)}:{})};});
+    const keys=track.keys.map(k=>{const values=axes(k.value).map((v,i)=>rest[i]+(v-rest[i])*applied);return {...k,time:start+(k.time-start)*scale,value:Array.isArray(k.value)?values as [number,number]:values[0],...bent(k,rest,([from,delta])=>from+delta*applied),...(ease?{ease:String(ease),curve:undefined}:{})};});
     if(keys.at(-1)!.time<input.duration&&last===input.duration){
       if(keys.length>=80)return bad('There is no room for the final hold key. Reduce keys before changing speed.');
       keys.push({...keys.at(-1)!,time:input.duration});

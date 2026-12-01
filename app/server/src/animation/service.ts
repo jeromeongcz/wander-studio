@@ -1,5 +1,9 @@
 import { isLegacyEasingError, isMotionResponseStage } from '../../../shared/src/motion-easing.ts';
-import { correctionCandidate } from './motion-editor.ts';
+import { applyEditorOps, correctionCandidate } from './motion-editor.ts';
+import { RATINGS, SAMPLE_FPS, THRESHOLDS, movingTargets, rateSubject, sampleSubjects, sampleTimes } from './measure.ts';
+import { runChecks } from './checks.ts';
+import { segmentProblem } from '../../../shared/src/motion-segments.ts';
+import type { Segments } from '../../../shared/src/motion-segments.ts';
 import { inspectMotion as inspectSampledMotion } from './motion-inspection.ts';
 import { policyFor } from '../workflow.ts';
 import { sceneDirectionFingerprint, fingerprint } from '../dependencies.ts';
@@ -31,7 +35,8 @@ import { requireBudget } from '../ai-budget.ts';
 import { rigCoverage } from './rig-coverage.ts';
 import { suggestFromPlan, mapActionsToRig } from './plan-motion.ts';
 import { suggestSecondary } from './secondary.ts';
-import { replaceColour, optimizeSvg, transformLayer } from './svg-edit.ts';
+import { replaceColour, optimizeSvg, transformLayer,reorderLayer,groupLayers,ungroupLayer} from './svg-edit.ts';
+import { editRig } from './rig-edit.ts';
 import type { Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 import { correctMotion, addCharacters, addInteractions, addMotionPreset, addPhysics, addProcedural, amplifyMotion, editMotionKey, retimeMotion } from './motion-editor.ts';
@@ -62,7 +67,18 @@ function savedEasingStage(job: Job): string | undefined {
 }
 type CapturedPrompts = Partial<Record<'baseArtwork'|'motion',string>>;
 type VerifiedOutput = {token:string;sha256:string;bytes:number};
-type Stored = Draft & {dependencyInputs?:{direction:string;motion:string};motionDepths?:Record<string,import('./motion-editor.ts').DepthPlane>;motionCorrection?:unknown;verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
+/** Motion edit history of one artwork: revision ids only, the revisions themselves are never rewritten. */
+type EditHistory = {original:string;undo:string[];redo:string[]};
+/** History after an ordinary edit of `source`: it can be undone, and anything that had been undone is dropped. */
+const edited=(source:{revision:string;history?:EditHistory}):EditHistory=>({original:source.history?.original??source.revision,undo:[...(source.history?.undo??[]),source.revision].slice(-100),redo:[]});
+/** What a person set in the Motion Editor and a replacement motion keeps: placements, and segments that still fit. */
+function personal(previous:{layers?:unknown;segments?:Segments;view?:{keys:{time:number}[]}}|undefined,duration:number|undefined){
+  const view=previous?.view&&typeof duration==='number'&&previous.view.keys.every(k=>k.time<=duration)?previous.view:undefined;
+  const segments=Object.entries(previous?.segments??{}).filter(([,subject])=>typeof duration==='number'&&!segmentProblem(subject,duration));
+  return {...(previous?.layers?{layers:previous.layers}:{}),...(segments.length?{segments:Object.fromEntries(segments)}:{}),...(view?{view}:{})};
+}
+const HISTORY_OPS=new Set(['editor','undo','redo','restore-original','restore-revision']);
+type Stored = Draft & {history?:EditHistory;dependencyInputs?:{direction:string;motion:string};motionDepths?:Record<string,import('./motion-editor.ts').DepthPlane>;motionCorrection?:unknown;verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
 type LibraryItem={id:string;revision:string;name:string;kind:string;groupId:string;createdAt:string;svg:string;rig_json:string|null};
 type Key = ReturnType<AnimatedSvgStudio['locate']>;
 /** One local motion edit on in-memory motion (no storage). Shared by the motion editor and the AI correction, so both go through the same validation. */
@@ -86,6 +102,13 @@ export function applyEditOp(drawing:ReturnType<typeof parseArtwork>,current:Retu
       return {animation:addProcedural(drawing,current,rig,duration,{character:request.character,environment:request.environment,camera:request.camera})};
     case 'physics':
       return {animation:addPhysics(drawing,current,rig,request.physics).animation};
+    case 'editor':
+      if (!current) return bad('Save an animation before editing it.');
+      {
+        const animation = applyEditorOps(drawing,current,rig,request.ops);
+        if (canonical(animation) === canonical(current)) return bad('That edit changes nothing.');
+        return {animation};
+      }
     case 'retime':
       if (!current) return bad('Save an animation before retiming it.');
       return {animation:retimeMotion(drawing,current,rig,request.duration)};
@@ -246,7 +269,9 @@ export class AnimatedSvgStudio {
     const animation=internal.artworkOnly?undefined:readMotion(b.animation,d,message=>{if(easingWarnings.length<12)easingWarnings.push(message);});
     const rig=readRig(b.rig,d,animation??{duration:1,tracks:[]});
     const layers=[...d.ids].filter(([,el])=>el.tag==='g').map(([id])=>id);
-    return this.put(k,{svg,animation,rig,...(easingWarnings.length?{easingWarnings}:{}),scene:json(b.scene,64_000),passes:json(internal.passes,36_000),provider:internal.provider,prompts:internal.prompts,
+    // a replacement motion on the very same artwork and rig can still be undone; new artwork starts a new trail
+    const history=previous?.animation&&animation&&previous.svg===svg&&canonical(previous.rig)===canonical(rig)?edited(previous):undefined;
+    return this.put(k,{history,svg,animation,rig,...(easingWarnings.length?{easingWarnings}:{}),scene:json(b.scene,64_000),passes:json(internal.passes,36_000),provider:internal.provider,prompts:internal.prompts,
       sourceFingerprint:this.fingerprint(k),revision:randomUUID(),parentRevision:previous?.revision,state:'draft',duration:animation?.duration??Math.min(60,Math.max(0.1,k.scene.target_duration??5)),layers,
       artworkHash:createHash('sha256').update(svg).digest('hex'),artworkApproved:internal.artworkApproved??false,artworkSource:internal.artworkSource});
   }
@@ -271,10 +296,33 @@ export class AnimatedSvgStudio {
       case 'replace-colour':{const r=replaceColour(source.svg,b.from,b.to,b.tolerance??0);svg=r.svg;summary=`Replaced ${r.replaced} use${r.replaced===1?'':'s'} of ${String(b.from)}.`;break;}
       case 'optimize':{const r=optimizeSvg(source.svg);if(!r.changes.length)return bad('The markup is already as small as this can make it.');svg=r.svg;summary=`${r.changes.join(' ')} ${r.bytes_before} to ${r.bytes_after} bytes.`;break;}
       case 'transform-layer':{const r=transformLayer(source.svg,b.target,{dx:b.dx,dy:b.dy,scale:b.scale,about:b.about},tracked);svg=r.svg;summary=`${String(b.target)} ${r.applied}.`;break;}
-      default:return bad('Choose replace-colour, optimize or transform-layer.');
+      case 'reorder-layer':case 'group-layers':case 'ungroup-layer':{
+        const drawing=parseArtwork(source.svg);
+        const m=source.animation as {tracks:{target:string}[];layers?:object;segments?:object}|undefined;
+        const used=new Set([...tracked,...Object.keys(m?.layers??{}),...Object.keys(m?.segments??{}),...((source.rig as {joints?:{target:string}[]}|undefined)?.joints??[]).map(j=>j.target)]);
+        const r=b.operation==='reorder-layer'?reorderLayer(drawing,b.target,b.to):b.operation==='group-layers'?groupLayers(drawing,b.targets,b.name):ungroupLayer(drawing,b.target,used);
+        svg=canonicalArtwork(drawing);summary=r.summary;break;
+      }
+      default:return bad('Choose replace-colour, optimize, transform-layer, reorder-layer, group-layers or ungroup-layer.');
     }
     const result=this.savePackage(k,{svg,animation:source.animation,rig:source.rig,scene:source.scene,revision:b.revision},{artworkOnly:!source.animation,provider:source.provider});
     return {...result,summary};
+  }
+  /** A rig joint edit. The rig is part of the artwork, so the result is a new draft whose artwork needs approval again. */
+  editJoint(id:string,i:number,b:Record<string,unknown>){
+    const k=this.locate(id,i),source=this.check(k,b.revision)!;
+    this.current(k,source);
+    this.assertNoAnimationWork(k.project.id);
+    const drawing=parseArtwork(source.svg),motion=source.animation?readMotion(source.animation,drawing):undefined;
+    const rig=readRig(source.rig,drawing,motion??{duration:source.duration,tracks:[]});
+    const done=editRig(drawing,motion,rig,b.change);
+    const result=this.savePackage(k,{svg:source.svg,animation:done.animation,rig:done.rig,scene:source.scene,revision:b.revision},{artworkOnly:!done.animation,provider:source.provider});
+    return {...result,summary:done.summary};
+  }
+  /** One saved revision's motion, for viewing and comparing. Read-only. */
+  revisionMotion(id:string,i:number,revision:string){
+    const k=this.locate(id,i),current=this.get(k),found=this.revision(k,revision);
+    return {revision:found.revision,state:found.state,animation:found.animation??null,sameArtwork:!!current&&found.svg===current.svg&&canonical(found.rig)===canonical(current.rig)};
   }
   revalidateComponents(id:string,i:number,b:Record<string,unknown>){
     return this.s.engine.tx(()=>{
@@ -338,7 +386,7 @@ export class AnimatedSvgStudio {
     const drawing=parseArtwork(e.svg);
     if(b.translationScale!==undefined&&typeof b.translationScale!=='number')return bad('Translation scale must be a number.');
     const animation=bindMotionClip(typeof b.libraryClipId==='string'?this.motionLibraryClip(b.libraryClipId):b.clip,drawing,{bindings:b.bindings,duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),translationScale:b.translationScale});
-    return this.savePackage(k,{svg:e.svg,animation,rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
+    return this.savePackage(k,{svg:e.svg,animation:{...animation,...personal(e.animation,animation.duration)},rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
       artworkSource:e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash??createHash('sha256').update(e.svg).digest('hex')}});
   }
   /**
@@ -403,6 +451,40 @@ export class AnimatedSvgStudio {
     const scene=k.scene as {target_duration?:number;camera?:{movement?:string;direction?:string;intensity?:string};sfx_cues?:string[]};
     return buildMotionTimeline({motion,rig,plan:dir?.scenes?.find(s=>s.scene_id===k.sceneId),sceneSeconds:scene.target_duration,camera:scene.camera,narration,sfxCues:scene.sfx_cues});
   }
+  /**
+   * Every check and the measured visibility for the saved motion, or for it with proposed editor operations applied in
+   * memory, so a correction can be judged before it is saved. Read-only; no provider is ever called.
+   */
+  async motionChecks(id:string,index:number,b:Record<string,unknown>,signal?:AbortSignal){
+    const k=this.locate(id,index),e=this.check(k,b.revision)!;
+    if(!e.animation)return bad('This scene has no saved animation to check yet.');
+    const drawing=parseArtwork(e.svg);
+    const easingWarnings:string[]=[...((e as {easingWarnings?:string[]}).easingWarnings??[])];
+    let motion=readMotion(e.animation,drawing,w=>easingWarnings.push(w));
+    const rig=readRig(e.rig,drawing,motion);
+    if(b.ops!==undefined)motion=applyEditorOps(drawing,motion,rig,b.ops);
+    const moving=movingTargets(drawing,motion);
+    let targets=moving;
+    if(b.targets!==undefined){
+      if(!Array.isArray(b.targets)||b.targets.length>24||b.targets.some(t=>typeof t!=='string'||!drawingTarget(drawing,t)))return bad('Choose up to 24 drawable layers to measure.');
+      if(b.targets.length)targets=b.targets as string[];
+    }
+    const from=b.from===undefined?0:Number(b.from),to=b.to===undefined?motion.duration:Number(b.to);
+    if(!(from>=0&&to<=motion.duration+1e-6&&to-from>=0.05))return bad('Choose a time range inside the clip of at least 0.05 seconds.');
+    const [dirArt]=this.s.engine.list(k.project.id,{kind:'animation_direction'});
+    const dir=dirArt?this.s.engine.getContent(dirArt.id) as {scenes?:SceneDirection[]}|null:null;
+    const coverage=rigCoverage(dir?.scenes?.find(s=>s.scene_id===k.sceneId)?.joints,rig);
+    return this.s.render.scheduler.run('preview',async()=>{
+      // checks judge the whole clip; the visibility table follows the chosen layers and time range
+      const whole=sampleSubjects(drawing,motion,moving,sampleTimes(0,motion.duration),signal);
+      const checks=runChecks({drawing,motion,rig,coverage,easingWarnings:[...new Set(easingWarnings)],series:whole,visibility:whole.map(s=>rateSubject(drawing,motion,s))});
+      const scoped=sampleSubjects(drawing,motion,targets,sampleTimes(from,Math.min(to,motion.duration)),signal);
+      const visibility=scoped.map(s=>rateSubject(drawing,motion,s));
+      const overall=RATINGS[Math.max(0,...visibility.map(v=>RATINGS.indexOf(v.rating)))];
+      return {revision:e.revision,checks,visibility,overall,range:{from,to},thresholds:THRESHOLDS,sample_fps:SAMPLE_FPS,
+        subjects:scoped.map(s=>({target:s.target,samples:s.samples.flatMap(x=>x.box?[{time:x.time,box:x.box}]:[])})),providerCalls:0};
+    },signal);
+  }
   /** Measure the saved motion of a scene (foot sliding, balance, leaving the picture). Read-only; nothing is stored or generated. */
   inspectMotion(id:string,index:number,options:{fps?:number;feet?:string[];hip?:string}={}) {
     const k=this.locate(id,index),e=this.get(k);
@@ -433,7 +515,7 @@ export class AnimatedSvgStudio {
       const {video:_video,verifiedOutput:_output,assetId:_asset,cameraBaked:_camera,...previous}=source;
       const {frames:_frames,...inspection}=staged.inspection;
       const revision=randomUUID();
-      this.put(key,{...previous,animation:staged.animation,revision,parentRevision:source.revision,state:'draft',duration:source.duration,
+      this.put(key,{...previous,animation:staged.animation,revision,parentRevision:source.revision,state:'draft',duration:source.duration,history:edited(source),
         motionDepths:staged.request.operation==='preset'&&staged.request.preset==='parallax'?staged.request.depths as Stored['motionDepths']:source.motionDepths,
         motionCorrection:{mode:'engine',sourceRevision:source.revision,parameters:staged.request,inspection}});
       this.corrections.delete(b.previewToken);
@@ -464,21 +546,47 @@ export class AnimatedSvgStudio {
     this.current(key,source);
     this.assertNoAnimationWork(key.project.id);
     if (!source.artworkApproved) return bad('Approve the artwork before editing motion.');
+    // The Motion Editor never changes approved motion without the person's go-ahead. The approved revision itself is kept.
+    if (HISTORY_OPS.has(String(request.operation)) && source.state !== 'draft' && request.reopen !== true && !(request.operation === 'undo' && request.sourceRevision !== undefined)) {
+      throw new EngineError('PROTECTED','This motion is approved. Reopen it as a new draft before changing it.');
+    }
     const drawing = parseArtwork(source.svg);
     const current = source.animation ? readMotion(source.animation,drawing) : undefined;
     const rig = readRig(source.rig,drawing,current ?? {duration:source.duration,tracks:[]});
     let animation: NonNullable<Stored['animation']>;
     let report: ReturnType<typeof amplifyMotion>['report'] | undefined;
-    if (request.operation === 'undo') {
+    let history = edited(source);
+    let motionDepths = source.motionDepths;
+    const earlier = (revision: string) => {
+      const found = this.revision(key,revision);
+      if (!found.animation || found.svg !== source.svg || canonical(found.rig) !== canonical(source.rig)) {
+        return bad('The previous revision does not share the current artwork and rig.');
+      }
+      const restored = readMotion(found.animation,drawing);
+      readRig(rig,drawing,restored);
+      return {animation:restored,motionDepths:found.motionDepths};
+    };
+    if (request.operation === 'undo' && request.sourceRevision !== undefined) {
       if (typeof request.sourceRevision !== 'string' || request.sourceRevision !== source.parentRevision) {
         return bad('Choose the immediately previous motion revision.');
       }
-      const parent = this.revision(key,request.sourceRevision);
-      if (!parent.animation || parent.svg !== source.svg || canonical(parent.rig) !== canonical(source.rig)) {
-        return bad('The previous revision does not share the current artwork and rig.');
-      }
-      animation = readMotion(parent.animation,drawing);
-      readRig(rig,drawing,animation);
+      ({animation,motionDepths} = earlier(request.sourceRevision));
+    } else if (request.operation === 'undo' || request.operation === 'redo') {
+      const trail = source.history, from = request.operation === 'undo' ? trail?.undo : trail?.redo;
+      const target = from?.at(-1);
+      if (!trail || !target) return bad(`There is nothing to ${request.operation}.`);
+      ({animation,motionDepths} = earlier(target));
+      history = request.operation === 'undo'
+        ? {original:trail.original,undo:trail.undo.slice(0,-1),redo:[...trail.redo,source.revision]}
+        : {original:trail.original,undo:[...trail.undo,source.revision],redo:trail.redo.slice(0,-1)};
+    } else if (request.operation === 'restore-revision') {
+      if (typeof request.sourceRevision !== 'string') return bad('Choose a saved revision.');
+      ({animation,motionDepths} = earlier(request.sourceRevision));
+      if (canonical(animation) === canonical(current)) return bad('The motion is already the same as that revision.');
+    } else if (request.operation === 'restore-original') {
+      if (!source.history) return bad('This motion has not been edited yet.');
+      ({animation,motionDepths} = earlier(source.history.original));
+      if (canonical(animation) === canonical(current)) return bad('This is already the original motion.');
     } else {
       const done = applyEditOp(drawing,current,rig,source.duration,request);
       animation = done.animation;
@@ -487,8 +595,8 @@ export class AnimatedSvgStudio {
     // Retain source art, rig, metadata and prompts verbatim. Old renders and attached assets belong to their original revision.
     const {video:_video,verifiedOutput:_output,assetId:_asset,cameraBaked:_baked,...previous} = source;
     const revision = randomUUID();
-    this.put(key,{...previous,animation,revision,parentRevision:source.revision,state:'draft',duration:animation.duration,motionDepths:request.operation==='undo'?this.revision(key,request.sourceRevision as string).motionDepths:source.motionDepths});
-    return {revision, report};
+    this.put(key,{...previous,animation,revision,parentRevision:source.revision,state:'draft',duration:animation.duration,motionDepths,history});
+    return {revision, report, animation, history, state:'draft' as const};
   }
   /** Queue an AI correction of the saved motion (V3-MOT-COR-04). Nothing is sent until the job runs; needs a selected provider. */
   startAiCorrection(id:string,index:number,request:Record<string,unknown>){
@@ -537,7 +645,7 @@ export class AnimatedSvgStudio {
     this.check(key,p.revision); // the scene must not have changed while the AI worked
     const {video:_video,verifiedOutput:_output,assetId:_asset,cameraBaked:_baked,...previous}=source;
     const revision=randomUUID();
-    this.put(key,{...previous,animation:motion,revision,parentRevision:source.revision,state:'draft',duration:motion.duration});
+    this.put(key,{...previous,animation:motion,revision,parentRevision:source.revision,state:'draft',duration:motion.duration,history:edited(source)});
     return {revision,edits:operations.map(o=>String(o.operation)),reason};
   }
   approveArtwork(id:string,i:number,revision:unknown){
@@ -878,7 +986,10 @@ export class AnimatedSvgStudio {
       metadata.artwork=prior?.artwork??(e?.animation?undefined:prior);
       if(operation==='refine-motion')metadata.metadata=prior?.metadata??prior;
     }
-    const saved=this.savePackage(k,{...generated,rig:reusedRig??((motionOperation||p.targetLayerIds)?e?.rig:undefined)??('rig' in generated?generated.rig:undefined),revision:p.revision,scene:metadata},{passes:generated.passes,provider:provider.id,prompts,artworkOnly:artOnly,artworkApproved:motionOperation,
+    // placements a person made in the Motion Editor survive a replacement of the motion
+    const motionNow=motionOperation&&'animation' in generated?generated.animation as {duration?:number}|undefined:undefined;
+    const kept=motionNow?{animation:{...motionNow,...personal(e?.animation,motionNow.duration)}}:{};
+    const saved=this.savePackage(k,{...generated,...kept,rig:reusedRig??((motionOperation||p.targetLayerIds)?e?.rig:undefined)??('rig' in generated?generated.rig:undefined),revision:p.revision,scene:metadata},{passes:generated.passes,provider:provider.id,prompts,artworkOnly:artOnly,artworkApproved:motionOperation,
       artworkSource:motionOperation&&e?.artworkHash?(e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash}):e&&p.targetLayerIds&&e.artworkHash?{kind:'animated',revision:e.revision,sha256:e.artworkHash}:undefined});
     this.s.ai.linkOutput(`animated:${k.a.id}:${k.sceneId}:${saved.revision}`,this.s.ai.requestsForJob(ctx.job.id));
     const warnings=generated.passes.filter((pass)=>pass.status==='failed').map((pass)=>`${pass.name}: ${pass.note??'This optional generation stage could not be completed.'}`);
@@ -1005,7 +1116,8 @@ export class AnimatedSvgStudio {
     if(!art)throw new EngineError('NOT_FOUND','Scene asset artifact not found.');
     if(art.state==='approved'&&b.reopen!==true)throw new EngineError('PROTECTED','Reopen the approved scene asset in Visuals before replacing it.');
     const sceneMeta=e.scene as {cameraBaked?:unknown;metadata?:{cameraBaked?:unknown}}|undefined;
-    const cameraBaked=sceneMeta?.metadata?.cameraBaked===true||sceneMeta?.cameraBaked===true;
+    // a camera keyed in the Motion Editor is part of the clip, so composition must not move the camera a second time
+    const cameraBaked=sceneMeta?.metadata?.cameraBaked===true||sceneMeta?.cameraBaked===true||!!(e.animation as {view?:unknown}|undefined)?.view;
     const sourceFingerprint=e.sourceFingerprint??this.fingerprint(k);
     const attachment={camera_baked:cameraBaked,source_fingerprint:sourceFingerprint,duration_seconds:e.video.durationSeconds};
     const original=e.artworkSource?.kind==='still'?e.artworkSource.assetId:undefined;
