@@ -1,3 +1,4 @@
+import { normalizeEasing, type EasingWarning } from './easing.ts';
 import { compileCharacter } from './character-presets.ts';
 import { bakeChain } from './ik-chain.ts';
 import { compileEnvironment } from './environment-presets.ts';
@@ -135,10 +136,10 @@ export function drawingTarget(d:Drawing,id:string):DrawingElement|undefined {
   return target;
 }
 
-function compileIK(value:unknown,d:Drawing):unknown[] {
+function compileIK(value:unknown,d:Drawing,warn?:EasingWarning):unknown[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>12)return bad('Use at most 12 two-bone IK chains.');
-  return value.flatMap((entry:unknown)=>{
+  return value.flatMap((entry:unknown,index:number)=>{
     const spec=record(entry);
     const upper=typeof spec.upperGroup==='string'?drawingTarget(d,spec.upperGroup):undefined;
     const lower=typeof spec.lowerGroup==='string'?drawingTarget(d,spec.lowerGroup):undefined;
@@ -156,17 +157,17 @@ function compileIK(value:unknown,d:Drawing):unknown[] {
       const k=record(key);
       return {time:k.time,target:k.target,ease:k.ease};
     });
-    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake).tracks.map(track => ({
+    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake,warn,`IK ${index+1}`).tracks.map(track => ({
       ...track,
       id: 'ik-v1-' + createHash('sha256').update(track.target + ' ' + track.property).digest('hex').slice(0,22),
     }));
   });
 }
 
-function compileIKChains(value:unknown,d:Drawing):unknown[] {
+function compileIKChains(value:unknown,d:Drawing,warn?:EasingWarning):unknown[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>8)return bad('Use at most 8 IK chains.');
-  return value.flatMap((entry:unknown)=>{
+  return value.flatMap((entry:unknown,index:number)=>{
     const spec=record(entry);
     const groups=Array.isArray(spec.groups)?spec.groups:bad('Name the bones of the IK chain.') as never;
     const els=groups.map((g:unknown)=>typeof g==='string'?drawingTarget(d,g):undefined);
@@ -176,7 +177,7 @@ function compileIKChains(value:unknown,d:Drawing):unknown[] {
       while(parent&&parent!==els[i-1]){if(parent.attr.transform)return bad('IK chain bones cannot cross an intermediate SVG transform.');parent=parent.parent;}
       if(parent!==els[i-1])return bad('Each IK chain bone must be nested in the one before it.');
     }
-    return bakeChain(spec as never).tracks.map(track=>({...track,id:'ik-v1-'+createHash('sha256').update(track.target+' '+track.property).digest('hex').slice(0,22)}));
+    return bakeChain(spec as never,warn,`IK chain ${index+1}`).tracks.map(track=>({...track,id:'ik-v1-'+createHash('sha256').update(track.target+' '+track.property).digest('hex').slice(0,22)}));
   });
 }
 
@@ -213,11 +214,12 @@ function compileVisemes(value:unknown,d:Drawing,duration:number):unknown[] {
   });
 }
 
-function compileCycles(value:unknown,duration:number):unknown[] {
+function compileCycles(value:unknown,duration:number,warn?:EasingWarning):unknown[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>24)return bad('Use at most 24 ambient motion cycles.');
-  return value.map((entry:unknown)=>{
-    const {target,property,pivot,from,to,ease,start,end,period}=record(entry);
+  return value.map((entry:unknown,index:number)=>{
+    const {target,property,pivot,from,to,ease:rawEase,start,end,period}=record(entry);
+    const ease=normalizeEasing(rawEase,`ambient cycle ${index+1}`,warn);
     if(!['translate','rotate','scale','opacity','fill','stroke'].includes(property))return bad('Ambient cycles support transforms, opacity and paint only.');
     const begins=number(start??0,0,duration), ends=number(end??duration,0,duration), every=number(period,0.1,60);
     if(ends-begins+1e-6<every)return bad('An ambient cycle needs at least one complete period in its time range.');
@@ -254,10 +256,10 @@ function readLayers(value:unknown,d:Drawing):Record<string,LayerEdit>|undefined 
   return out.length?Object.fromEntries(out):undefined;
 }
 
-export function readMotion(input:unknown,d:Drawing):Motion {
+export function readMotion(input:unknown,d:Drawing,warn?:EasingWarning):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
-  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileIKChains(o.ikChains,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d)];
+  const authored=[...(o.tracks??[]),...compileIK(o.ik,d,warn),...compileIKChains(o.ikChains,d,warn),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration,warn),...compileCharacter(o.character,duration,warn),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d,warn)];
   const walk=bakeWalk(o.walk,d,duration);
   for(const entry of authored){
     const t=record(entry);
@@ -275,9 +277,9 @@ export function readMotion(input:unknown,d:Drawing):Motion {
     trackIds.add(stableId);
     if(!Array.isArray(keys)||keys.length<2||keys.length>80)return bad('Use 2–80 keyframes per track.');
     let prev=-1;let previousTopology:string|undefined;
-    const checked=keys.map((k:unknown)=>{
-      const {time,value,ease}=record(k);const stamp=number(time,0,duration);if(stamp<=prev)return bad('Keyframes must be in strictly increasing order.');prev=stamp;
-      if(ease!==undefined&&!['linear','smooth','easeIn','easeOut','step'].includes(ease))return bad('Unknown easing.');
+    const checked=keys.map((k:unknown,index:number)=>{
+      const {time,value,ease:rawEase}=record(k);const stamp=number(time,0,duration);if(stamp<=prev)return bad('Keyframes must be in strictly increasing order.');prev=stamp;
+      const ease=normalizeEasing(rawEase,`${property} track ${target}, key ${index+1}`,warn,property==='visibility'?'step':'linear');
       if(property==='path'){
         const parts=pathParts(value);const topology=parts.map((x)=>typeof x==='number'?'#':x).join('');
         if(previousTopology!==undefined&&previousTopology!==topology)return bad('All deformed path keys need identical topology.');

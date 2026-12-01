@@ -3,13 +3,12 @@
 // same inputs always give the same pose and the chain does not flip between keys. The result is baked into ordinary rotation tracks
 // (one per bone, about that bone's own rest pivot), exactly like the two-bone solver: nothing is solved while playing.
 import { EngineError } from '../engine.ts';
+import { easingProgress, normalizeEasing, type EasingWarning } from './easing.ts';
 
 const bad = (m: string): never => { throw new EngineError('VALIDATION', m); };
 type Point = [number, number];
 const rad = (d: number) => (d * Math.PI) / 180;
 const deg = (r: number) => (r * 180) / Math.PI;
-const EASES = ['linear', 'smooth', 'easeIn', 'easeOut', 'step'];
-const ease = (e: string | undefined, t: number) => (e === 'smooth' ? t * t * (3 - 2 * t) : e === 'easeIn' ? t * t : e === 'easeOut' ? 1 - (1 - t) * (1 - t) : e === 'step' ? 0 : t);
 const num = (v: unknown, lo: number, hi: number, what: string): number => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : bad(`Invalid IK chain ${what}: use a number from ${lo} to ${hi}.`));
 const pt = (v: unknown, what: string): Point => (Array.isArray(v) && v.length === 2 ? [num(v[0], -10000, 10000, what), num(v[1], -10000, 10000, what)] : bad(`IK chain ${what} must be [x,y].`));
 
@@ -45,7 +44,7 @@ export interface ChainSpec { groups: string[]; origin: Point; lengths: number[];
  * Bake target keyframes into rotation tracks. Between two keys the target travels with the first key's easing and is solved at a few
  * points, so the bones sweep a believable arc instead of cutting straight between two poses.
  */
-export function bakeChain(spec: ChainSpec) {
+export function bakeChain(spec: ChainSpec, warn?: EasingWarning, label = 'IK chain') {
   const groups = Array.isArray(spec.groups) && spec.groups.length >= 3 && spec.groups.length <= 6 && spec.groups.every((g) => typeof g === 'string' && /^[A-Za-z_][A-Za-z0-9_.:-]{0,95}$/.test(g)) && new Set(spec.groups).size === spec.groups.length ? spec.groups : bad('An IK chain is 3 to 6 distinct named groups (use the two-bone IK for two).');
   const n = groups.length;
   const lengths = Array.isArray(spec.lengths) && spec.lengths.length === n ? spec.lengths.map((l) => num(l, 0.01, 10000, 'bone length')) : bad('Give one length per bone.');
@@ -70,17 +69,16 @@ export function bakeChain(spec: ChainSpec) {
     prevAngles = angles;
     samples.push({ time, angles, reachable: s.reachable, ease: e });
   };
-  const keys = spec.keys.map((k) => {
+  const keys = spec.keys.map((k, index) => {
     const time = num(k.time, 0, 60, 'key time');
     if (time <= last) bad('IK chain target keys must be in strictly increasing order.');
     last = time;
-    if (k.ease !== undefined && !EASES.includes(k.ease)) bad('Invalid IK chain key easing.');
-    return { time, target: pt(k.target, 'target'), ease: k.ease };
+    return { time, target: pt(k.target, 'target'), ease: normalizeEasing(k.ease, `${label}, key ${index+1}`, warn) };
   });
   keys.forEach((k, i) => {
     if (i > 0) {
       const a = keys[i - 1];
-      for (let s = 1; s < sub; s++) { const f = ease(a.ease, s / sub); solveAt(a.time + ((k.time - a.time) * s) / sub, [a.target[0] + (k.target[0] - a.target[0]) * f, a.target[1] + (k.target[1] - a.target[1]) * f], 'linear'); }
+      for (let s = 1; s < sub; s++) { const f = easingProgress(a.ease, s / sub); solveAt(a.time + ((k.time - a.time) * s) / sub, [a.target[0] + (k.target[0] - a.target[0]) * f, a.target[1] + (k.target[1] - a.target[1]) * f], 'linear'); }
     }
     solveAt(k.time, k.target, k.ease);
   });

@@ -4,6 +4,7 @@
 // trusted: only those operation names and fields are kept, at most four operations, and each one runs through the editor's
 // own validation on the real artwork and rig. If any step fails, nothing is saved. A success is one new draft revision.
 // Only group names, joint names and motion numbers are sent, never prompts, paths or project names.
+import { MOTION_EASING_ENUM } from './easing.ts';
 import type { Drawing, Motion, Rig } from './model.ts';
 import type { SceneDirection } from '../studios/animation-direction.ts';
 
@@ -34,6 +35,7 @@ export function buildCorrectionPrompt(o: { instruction: string; drawing: Drawing
     '- {"operation":"preset","preset":"float|sway|parallax|breathing|blink","targets":["group"]}',
     '- {"operation":"keyframe","trackId":"<id from the list>","keyIndex":0,"time":1.2,"value":12,"ease":"smooth"}  (change one key; give only what changes)',
     '- {"operation":"procedural","character":{...},"environment":{...},"camera":{...}} and {"operation":"physics","physics":[...]} for larger additions',
+    `For any ease field, use exactly one of ${MOTION_EASING_ENUM}, or omit it to keep the existing easing.`,
     'Use only group names and track ids listed above. If the instruction cannot be done with these edits, reply {"operations":[],"reason":"why"}.',
     'Reply with ONLY one JSON object: {"operations":[...],"reason":"one short sentence"}',
   ].filter(Boolean).join('\n');

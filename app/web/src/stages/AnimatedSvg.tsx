@@ -1,4 +1,5 @@
 import './shape-motion.css';
+import { isLegacyEasingError, isMotionResponseStage } from '../../../shared/src/motion-easing';
 import type { ReactNode } from 'react';
 import { MotionEditor } from './motion-editor/MotionEditor';
 import type { DraftRecord } from './motion-editor/useMotionDraft';
@@ -158,6 +159,7 @@ interface AnimatedRecord {
   hasArtworkPrompt?: boolean;
   hasMotionPrompt?: boolean;
   artworkApproved?: boolean;
+  easingWarnings?: string[];
   parentRevision?: string;
   artworkHash?: string;
   artworkSource?: {kind:string;assetId?:string;revision?:string};
@@ -169,15 +171,17 @@ interface Job {
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   progress?: number;
   kind?: string;
-  params?: { sceneId?: string; operation?: 'artwork' | 'motion' | 'refine-motion' };
+  params?: { sceneId?: string; operation?: 'artwork' | 'motion' | 'refine-motion'; recoverEasing?: boolean };
   result?: { warnings?: string[] };
   created_at?: string;
   message?: string | null;
-  error?: { message?: string; recovery?: string };
+  error?: { code?: string; message?: string; recovery?: string };
   checkpoints?: {stage:string;state:string}[];
   waiting_for_exit?: boolean;
   superseded_by?: string | null;
 }
+const localEasingFailure = (j?: Job) => j?.kind === 'animated_svg_generate' && j.state === 'failed'
+  && j.params?.operation === 'motion' && j.error?.code === 'VALIDATION' && isLegacyEasingError(j.error.message);
 const busyJob = (j?: Job) => j?.state === 'queued' || j?.state === 'running';
 const stringify = (v?: ObjectRecord) => v ? JSON.stringify(v, null, 2) : '';
 const parse = (text: string, label: string, optional = false) => {
@@ -332,9 +336,9 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             : pending.params?.operation === 'refine-motion'
               ? 'Motion refinement succeeded. A new motion draft is ready to review; the artwork was preserved.'
               : pending.params?.operation === 'motion'
-                ? 'Motion generation succeeded. Review the new motion draft.'
+                ? (pending.params.recoverEasing ? 'Motion recovered locally. Review the new motion draft.' : 'Motion generation succeeded. Review the new motion draft.')
                 : 'Layered artwork generated. Review and approve the new draft.';
-          if (pending.result?.warnings?.length) push('warn', `${successMessage} Some optional stages were skipped.`, pending.result.warnings);
+          if (pending.result?.warnings?.length) push('warn', successMessage, pending.result.warnings);
           else push('ok', successMessage);
         } else if (pending.state === 'failed') {
           const failure = pending.error?.message ?? 'The animated SVG job failed.';
@@ -381,7 +385,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     jobs.reload();
     data.reload();
     if (action === 'generate') {
-      const label = body.operation === 'motion' ? 'Motion generation' : body.operation === 'refine-motion' ? 'Motion refinement' : 'Animated artwork';
+      const label = body.recoverMotionJobId ? 'Local motion recovery' : body.operation === 'motion' ? 'Motion generation' : body.operation === 'refine-motion' ? 'Motion refinement' : 'Animated artwork';
       push(hasAnimationWork ? 'warn' : 'ok', hasAnimationWork ? `${label} queued. It will start after the current animation job.` : `${label} started.`);
     }
   };
@@ -639,8 +643,18 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
         {jobs.error && working && <div className="notice warn">Could not check the job. <Btn small onClick={jobs.reload}>Retry status</Btn></div>}
         {pending?.state === 'cancelled' && <p role="status" className="notice warn">The last animation job was cancelled.</p>}
         {busyJob(pending) && pending && <div><Btn small onClick={async () => { await api.post(`/jobs/${pending.id}/cancel`); jobs.reload(); }}>Cancel current job</Btn></div>}
+        {!!record?.easingWarnings?.length && <details className="notice warn">
+          <summary>Some motion easing values were adjusted</summary>
+          <ul>{record.easingWarnings.map((warning,i) => <li key={i}>{warning}</li>)}</ul>
+        </details>}
         {pending?.state === 'failed' && <div role="alert" className="notice bad">{pending.error?.message ?? 'The animation job failed.'}{pending.error?.recovery && <div>{pending.error.recovery}</div>}</div>}
-        {pending?.kind === 'animated_svg_generate' && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) && !!pending.checkpoints?.length && <div className="form">
+        {pending && localEasingFailure(pending) && !pending.superseded_by && <div className="form">
+          {pending.checkpoints?.some(cp => cp.state === 'complete' && isMotionResponseStage(cp.stage)) ? <>
+            <Btn small disabled={working || pending.waiting_for_exit || !record?.artworkApproved} onClick={() => void start('generate', {recoverMotionJobId:pending.id}).catch(fail)}>Recover motion locally</Btn>
+            <p className="hint">Reuse the saved response and keep the artwork. No AI request is sent. Review the recovered motion before approving it.</p>
+          </> : <p className="hint">This job did not retain a motion response. The artwork is unchanged. You can import or edit motion locally instead.</p>}
+        </div>}
+        {pending?.kind === 'animated_svg_generate' && !localEasingFailure(pending) && !pending.superseded_by && ['failed','cancelled'].includes(pending.state) && !!pending.checkpoints?.length && <div className="form">
           <label><input type="checkbox" checked={resumeSaved} onChange={e=>setResumeSaved(e.target.checked)} disabled={working || pending.waiting_for_exit} /> Resume saved responses when I confirm generation again</label>
           {resumeSaved && <Field label="Recovery point"><select value={repairStage} onChange={e=>setRepairStage(e.target.value)}>
             <option value="">Keep all completed responses</option>

@@ -59,6 +59,22 @@ export class JobCheckpoints {
       WHERE ${this.owner} = ? AND (ordinal < ? OR (? IS NOT NULL AND stage NOT LIKE ?))`).run(to, stamp(), from, Number.isFinite(cutoff) ? cutoff : Number.MAX_SAFE_INTEGER, scenePrefix, scenePrefix ? scenePrefix+'%' : null);
   }
 
+  private decodeOutput(stage: string, row: { output_json: unknown; output_hash: unknown }): unknown {
+    if (typeof row.output_json !== 'string' || hash(row.output_json) !== row.output_hash)
+      throw new EngineError('CHECKPOINT_INVALID', `Saved output for ${stage} failed integrity verification. Explicitly repair that stage.`);
+    try { return JSON.parse(row.output_json); } catch {
+      throw new EngineError('CHECKPOINT_INVALID', `Saved output for ${stage} is invalid. Explicitly repair that stage.`);
+    }
+  }
+
+  /** For local correction of an inherited reply, never for issuing or replaying a provider call. */
+  readCompleted(jobId: string, stage: string): unknown {
+    const row = this.engine.db.prepare(`SELECT output_json,output_hash FROM ${this.table} WHERE ${this.owner}=? AND stage=? AND state='complete'`)
+      .get(jobId, stage) as { output_json: unknown; output_hash: unknown } | undefined;
+    if (!row) throw new EngineError('CHECKPOINT_INVALID', `No completed response for ${stage} was saved.`);
+    return this.decodeOutput(stage, row);
+  }
+
   async run<T>(jobId: string, stage: string, input: unknown, signal: AbortSignal, heartbeat: () => void, operation: () => Promise<T>, opts: CheckpointOptions<T> = {}): Promise<T> {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_:.-]{0,159}$/.test(stage)) throw new EngineError('VALIDATION', 'Invalid checkpoint stage name');
     signal.throwIfAborted();
@@ -68,9 +84,7 @@ export class JobCheckpoints {
     if (previous?.state === 'running') throw new EngineError('BUSY', `Stage ${stage} is already running`);
     if (previous && previous.input_hash !== fingerprint) throw new EngineError('STALE_CHECKPOINT', `Inputs changed for ${stage}. Start a new confirmed job or explicitly repair this stage.`);
     if (previous?.state === 'complete') {
-      if (typeof previous.output_json !== 'string' || hash(previous.output_json) !== previous.output_hash) throw new EngineError('CHECKPOINT_INVALID', `Saved output for ${stage} failed integrity verification. Explicitly repair this stage.`);
-      let value: unknown;
-      try { value = JSON.parse(previous.output_json); } catch { throw new EngineError('CHECKPOINT_INVALID', `Saved output for ${stage} is invalid. Explicitly repair this stage.`); }
+      const value = this.decodeOutput(stage, previous);
       heartbeat();
       return opts.validate ? opts.validate(value) : value as T;
     }

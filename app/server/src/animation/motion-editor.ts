@@ -1,3 +1,4 @@
+import { isMotionEasing } from './easing.ts';
 import { createHash } from 'node:crypto';
 import { compileCharacters } from './multi-character.ts';
 import type { CharacterReport } from './multi-character.ts';
@@ -281,7 +282,7 @@ export function adjustMotion(drawing:Drawing,input:Motion,rig:Rig|undefined,requ
   if(segment!==undefined&&speed!==1)return bad('Choose speed or motion segment duration, not both.');
   if(request.duration!==undefined&&request.duration!==input.duration)return bad('The scene clock is locked to storyboard/audio. Change scene duration there before adjusting synchronized motion.');
   const ease=request.easing;
-  if(ease!==undefined&&!['linear','smooth','easeIn','easeOut','step'].includes(String(ease)))return bad('Choose a supported easing.');
+  if(ease!==undefined&&!isMotionEasing(ease))return bad('Choose a supported easing.');
   const protectedTargets=protectedMotionTargets(drawing,input),changed:string[]=[],skipped:{target:string;reason:string}[]=[];
   const tracks=input.tracks.map(track=>{
     if(!selected.has(track.target))return track;

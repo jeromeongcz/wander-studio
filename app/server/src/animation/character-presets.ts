@@ -1,3 +1,4 @@
+import { normalizeEasing, type EasingWarning } from './easing.ts';
 // Deterministic character presets (V3-CHAR-02): breathing, blinking and eye tracking, compiled into the motion tracks
 // the renderer already plays. Nothing here calls an AI, uses a clock or random source; the same spec always gives the
 // same tracks (blink timing comes from a seeded generator). Pivots are explicit so the artwork decides where each part
@@ -50,7 +51,7 @@ type Track = { target: string; property: 'translate' | 'rotate' | 'scale' | 'opa
  *   expressions?: { groups: { name: groupId }, cues: [{ time, expression }], fade? }  // which face group shows when; `fade` seconds cross-fades instead of switching instantly
  * }
  */
-export function compileCharacter(value: unknown, duration: number): Track[] {
+export function compileCharacter(value: unknown, duration: number, warn?: EasingWarning): Track[] {
   if (value === undefined) return [];
   const spec = record(value, 'The character motion');
   const out: Track[] = [];
@@ -101,7 +102,7 @@ export function compileCharacter(value: unknown, duration: number): Track[] {
     out.push({ target: text(e.target, 'Eye target'), property: 'translate', keys });
   }
   if (spec.idle !== undefined) out.push(...compileIdle(spec.idle, duration));
-  out.push(...compileBends(spec.bends, duration));
+  out.push(...compileBends(spec.bends, duration, warn));
   out.push(...compileGestures(spec.gestures, duration));
   out.push(...compileExpressions(spec.expressions, duration));
   return out;
@@ -112,10 +113,10 @@ export function compileCharacter(value: unknown, duration: number): Track[] {
  * of folding at one joint. `curve` 1 spreads it evenly; higher values put more of the bend toward the tip. Each segment turns about
  * its own pivot, and because the segments are nested the turns add up down the chain.
  */
-function compileBends(value: unknown, duration: number): Track[] {
+function compileBends(value: unknown, duration: number, warn?: EasingWarning): Track[] {
   if (value === undefined) return [];
   const list: unknown[] = Array.isArray(value) && value.length >= 1 && value.length <= 6 ? value : bad('Use 1–6 bends.');
-  return list.flatMap((raw) => {
+  return list.flatMap((raw, index) => {
     const b = record(raw, 'A bend');
     const targets: unknown[] = Array.isArray(b.targets) && b.targets.length >= 2 && b.targets.length <= 12 ? b.targets : bad('A bend needs 2–12 nested segments, from the root to the tip.');
     const pivots: unknown[] = Array.isArray(b.pivots) && b.pivots.length === targets.length ? b.pivots : bad('Give one pivot per segment.');
@@ -124,7 +125,7 @@ function compileBends(value: unknown, duration: number): Track[] {
     const n = targets.length;
     const raw0 = Array.from({ length: n }, (_, i) => ((i + 1) / n) ** curve - (i / n) ** curve); // each segment's share; they add up to 1
     let last = -1;
-    const keys = bendKeys.map((k) => { const kk = record(k, 'A bend key'); const time = num(kk.time, 0, duration, 'bend time'); if (time <= last) bad('Bend keys must be in increasing time order.'); last = time; return { time: round(time), degrees: num(kk.degrees, -360, 360, 'bend angle'), ease: typeof kk.ease === 'string' ? kk.ease : 'smooth' }; });
+    const keys = bendKeys.map((k, keyIndex) => { const kk = record(k, 'A bend key'); const time = num(kk.time, 0, duration, 'bend time'); if (time <= last) bad('Bend keys must be in increasing time order.'); last = time; return { time: round(time), degrees: num(kk.degrees, -360, 360, 'bend angle'), ease: normalizeEasing(kk.ease, `character bend ${index+1}, key ${keyIndex+1}`, warn, 'smooth') ?? 'smooth' }; });
     return targets.map((t, i): Track => ({
       target: text(t, 'A bend segment'), property: 'rotate', pivot: pair(pivots[i], 'bend pivot'),
       keys: keys.map((k, j) => ({ time: k.time, value: round(k.degrees * raw0[i]), ...(j ? { ease: k.ease } : {}) })),
