@@ -1,3 +1,4 @@
+import { normalizeEasing, type EasingWarning } from './easing.ts';
 import { compileCharacter } from './character-presets.ts';
 import { bakeChain } from './ik-chain.ts';
 import { compileEnvironment } from './environment-presets.ts';
@@ -8,10 +9,15 @@ import { SaxesParser } from 'saxes';
 import { EngineError } from '../engine.ts';
 import { bakeWalk } from './walk.ts';
 import { bakeTwoBoneTracks, type TwoBoneBake } from './ik.ts';
+import { keySpan, layerAttributes, sampleNumber, trackPart } from '../../../shared/src/motion-eval.ts';
+import type { Curve, LayerEdit } from '../../../shared/src/motion-eval.ts';
+import { checkEffect, needsPivot, segmentProblem, segmentState, segmentTurn, SLOTS } from '../../../shared/src/motion-segments.ts';
+import type { Effect, Segments, SubjectSegments } from '../../../shared/src/motion-segments.ts';
+import { checkView, viewBoxAt } from '../../../shared/src/motion-camera.ts';
+import type { CameraView, ViewBox } from '../../../shared/src/motion-camera.ts';
 
 // Use GSAP only for trusted, seekable numeric/color interpolation. No timers, DOM, or generated JavaScript.
 const { gsap } = createRequire(import.meta.url)('gsap') as typeof import('gsap');
-const easing = { linear: gsap.parseEase('none'), easeIn: gsap.parseEase('power1.in'), easeOut: gsap.parseEase('power1.out'), smooth: (t:number) => t*t*(3-2*t) } as const;
 const textTags = new Set(['title','desc','text','tspan','textPath']);
 export const bad = (message: string): never => { throw new EngineError('VALIDATION', message); };
 const NS = 'http://www.w3.org/2000/svg';
@@ -123,8 +129,8 @@ function pathParts(s:unknown){
   if(expected!==0||parts.length>600)return bad('Unsupported path deformation topology.');
   return parts;
 }
-export type MotionTrack={id?:string;target:string;property:'translate'|'rotate'|'scale'|'opacity'|'path'|'fill'|'stroke'|'visibility';pivot?:[number,number];keys:{time:number;value:MotionValue;ease?:string}[]};
-export type Motion={duration:number;tracks:MotionTrack[]};
+export type MotionTrack={id?:string;target:string;property:'translate'|'rotate'|'scale'|'opacity'|'path'|'fill'|'stroke'|'visibility';pivot?:[number,number];keys:{time:number;value:MotionValue;ease?:string;curve?:Curve;via?:[number,number]}[]};
+export type Motion={duration:number;tracks:MotionTrack[];layers?:Record<string,LayerEdit>;segments?:Segments;view?:CameraView};
 const drawableTags = new Set('g path rect circle ellipse use polygon polyline line text tspan textPath'.split(' '));
 const definitionTags = new Set('defs symbol marker clipPath mask pattern filter linearGradient radialGradient'.split(' '));
 export function drawingTarget(d:Drawing,id:string):DrawingElement|undefined {
@@ -134,10 +140,10 @@ export function drawingTarget(d:Drawing,id:string):DrawingElement|undefined {
   return target;
 }
 
-function compileIK(value:unknown,d:Drawing):unknown[] {
+function compileIK(value:unknown,d:Drawing,warn?:EasingWarning):unknown[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>12)return bad('Use at most 12 two-bone IK chains.');
-  return value.flatMap((entry:unknown)=>{
+  return value.flatMap((entry:unknown,index:number)=>{
     const spec=record(entry);
     const upper=typeof spec.upperGroup==='string'?drawingTarget(d,spec.upperGroup):undefined;
     const lower=typeof spec.lowerGroup==='string'?drawingTarget(d,spec.lowerGroup):undefined;
@@ -155,17 +161,17 @@ function compileIK(value:unknown,d:Drawing):unknown[] {
       const k=record(key);
       return {time:k.time,target:k.target,ease:k.ease};
     });
-    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake).tracks.map(track => ({
+    return bakeTwoBoneTracks({...spec,keys} as TwoBoneBake,warn,`IK ${index+1}`).tracks.map(track => ({
       ...track,
       id: 'ik-v1-' + createHash('sha256').update(track.target + ' ' + track.property).digest('hex').slice(0,22),
     }));
   });
 }
 
-function compileIKChains(value:unknown,d:Drawing):unknown[] {
+function compileIKChains(value:unknown,d:Drawing,warn?:EasingWarning):unknown[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>8)return bad('Use at most 8 IK chains.');
-  return value.flatMap((entry:unknown)=>{
+  return value.flatMap((entry:unknown,index:number)=>{
     const spec=record(entry);
     const groups=Array.isArray(spec.groups)?spec.groups:bad('Name the bones of the IK chain.') as never;
     const els=groups.map((g:unknown)=>typeof g==='string'?drawingTarget(d,g):undefined);
@@ -175,7 +181,7 @@ function compileIKChains(value:unknown,d:Drawing):unknown[] {
       while(parent&&parent!==els[i-1]){if(parent.attr.transform)return bad('IK chain bones cannot cross an intermediate SVG transform.');parent=parent.parent;}
       if(parent!==els[i-1])return bad('Each IK chain bone must be nested in the one before it.');
     }
-    return bakeChain(spec as never).tracks.map(track=>({...track,id:'ik-v1-'+createHash('sha256').update(track.target+' '+track.property).digest('hex').slice(0,22)}));
+    return bakeChain(spec as never,warn,`IK chain ${index+1}`).tracks.map(track=>({...track,id:'ik-v1-'+createHash('sha256').update(track.target+' '+track.property).digest('hex').slice(0,22)}));
   });
 }
 
@@ -212,11 +218,12 @@ function compileVisemes(value:unknown,d:Drawing,duration:number):unknown[] {
   });
 }
 
-function compileCycles(value:unknown,duration:number):unknown[] {
+function compileCycles(value:unknown,duration:number,warn?:EasingWarning):unknown[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>24)return bad('Use at most 24 ambient motion cycles.');
-  return value.map((entry:unknown)=>{
-    const {target,property,pivot,from,to,ease,start,end,period}=record(entry);
+  return value.map((entry:unknown,index:number)=>{
+    const {target,property,pivot,from,to,ease:rawEase,start,end,period}=record(entry);
+    const ease=normalizeEasing(rawEase,`ambient cycle ${index+1}`,warn);
     if(!['translate','rotate','scale','opacity','fill','stroke'].includes(property))return bad('Ambient cycles support transforms, opacity and paint only.');
     const begins=number(start??0,0,duration), ends=number(end??duration,0,duration), every=number(period,0.1,60);
     if(ends-begins+1e-6<every)return bad('An ambient cycle needs at least one complete period in its time range.');
@@ -231,10 +238,68 @@ function compileCycles(value:unknown,duration:number):unknown[] {
   });
 }
 
-export function readMotion(input:unknown,d:Drawing):Motion {
+/** The base placements a person set in the Motion Editor. Untouched entries are dropped so old motion stays as it was. */
+function readLayers(value:unknown,d:Drawing):Record<string,LayerEdit>|undefined {
+  if(value===undefined||value===null)return undefined;
+  const entries=Object.entries(record(value));
+  if(entries.length>120)return bad('Adjust at most 120 layers.');
+  const out:[string,LayerEdit][]=[];
+  for(const [id,raw] of entries){
+    if(!drawingTarget(d,id))return bad('A layer adjustment names something that is not a drawing layer.');
+    const o=record(raw),layer:LayerEdit={};
+    if(Object.keys(o).some(k=>!['x','y','rotate','scale','pivot','opacity','hidden'].includes(k)))return bad('Unknown layer setting.');
+    if(o.x!==undefined)layer.x=number(o.x,-10000,10000);
+    if(o.y!==undefined)layer.y=number(o.y,-10000,10000);
+    if(o.rotate!==undefined)layer.rotate=number(o.rotate,-720,720);
+    if(o.scale!==undefined)layer.scale=pair(o.scale,0.001,5);
+    if(o.pivot!==undefined)layer.pivot=pair(o.pivot,-20000,20000);
+    if(o.opacity!==undefined)layer.opacity=number(o.opacity,0,1);
+    if(o.hidden!==undefined){if(typeof o.hidden!=='boolean')return bad('Hidden must be true or false.');layer.hidden=o.hidden;}
+    if(Object.keys(layer).length)out.push([id,layer]);
+  }
+  return out.length?Object.fromEntries(out):undefined;
+}
+
+/** Each subject's Intro, Main Motion and Outro. An unknown easing falls back to the preset's own curve with a warning. */
+function readSegments(value:unknown,d:Drawing,duration:number,warn?:EasingWarning):Segments|undefined {
+  if(value===undefined||value===null)return undefined;
+  const entries=Object.entries(record(value));
+  if(entries.length>40)return bad('Give at most 40 subjects an Intro, Main Motion or Outro.');
+  const out:[string,SubjectSegments][]=[];
+  for(const [id,raw] of entries){
+    if(!drawingTarget(d,id))return bad('A segment names something that is not a drawing layer.');
+    const o=record(raw),subject:SubjectSegments={};
+    if(Object.keys(o).some(k=>!['pivot','intro','main','outro'].includes(k)))return bad('Unknown segment setting.');
+    if(o.pivot!==undefined)subject.pivot=pair(o.pivot,-20000,20000);
+    for(const slot of SLOTS){
+      if(o[slot]===undefined||o[slot]===null)continue;
+      const source=record(o[slot]);
+      const easing=normalizeEasing(source.easing,`${slot} of ${id}`,warn,slot==='outro'?'easeIn':'easeOut');
+      const effect=checkEffect(slot,{...source,...(easing?{easing}:{})});
+      if(typeof effect==='string')return bad(effect);
+      if(needsPivot(slot,effect as Effect)&&!subject.pivot)return bad('This effect turns or resizes the layer, so it needs a pivot.');
+      subject[slot]=effect;
+    }
+    const problem=segmentProblem(subject,duration);
+    if(problem)return bad(problem);
+    if(subject.intro||subject.main||subject.outro)out.push([id,subject]);
+  }
+  return out.length?Object.fromEntries(out):undefined;
+}
+
+/** The clip's camera. Easing names are normalized like any other key. */
+function readView(value:unknown,duration:number,warn?:EasingWarning):CameraView|undefined {
+  if(value===undefined||value===null)return undefined;
+  const keys=record(value).keys;
+  const view=checkView({keys:Array.isArray(keys)?keys.map((raw,index)=>{const k=record(raw),ease=normalizeEasing(k.ease,`camera key ${index+1}`,warn,'linear');return {...k,...(ease?{ease}:{})};}):keys},duration);
+  return typeof view==='string'?bad(view):view;
+}
+export const viewBoxOf=(d:Drawing)=>(d.root.attr.viewBox??'').split(/[ ,]+/).map(Number) as ViewBox;
+
+export function readMotion(input:unknown,d:Drawing,warn?:EasingWarning):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
-  const authored=[...(o.tracks??[]),...compileIK(o.ik,d),...compileIKChains(o.ikChains,d),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration),...compileCharacter(o.character,duration),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d)];
+  const authored=[...(o.tracks??[]),...compileIK(o.ik,d,warn),...compileIKChains(o.ikChains,d,warn),...compileVisemes(o.visemes,d,duration),...compileCycles(o.cycles,duration,warn),...compileCharacter(o.character,duration,warn),...compileEnvironment(o.environment,duration),...compileCamera(o.camera,duration,d,warn)];
   const walk=bakeWalk(o.walk,d,duration);
   for(const entry of authored){
     const t=record(entry);
@@ -252,9 +317,9 @@ export function readMotion(input:unknown,d:Drawing):Motion {
     trackIds.add(stableId);
     if(!Array.isArray(keys)||keys.length<2||keys.length>80)return bad('Use 2–80 keyframes per track.');
     let prev=-1;let previousTopology:string|undefined;
-    const checked=keys.map((k:unknown)=>{
-      const {time,value,ease}=record(k);const stamp=number(time,0,duration);if(stamp<=prev)return bad('Keyframes must be in strictly increasing order.');prev=stamp;
-      if(ease!==undefined&&!['linear','smooth','easeIn','easeOut','step'].includes(ease))return bad('Unknown easing.');
+    const checked=keys.map((k:unknown,index:number)=>{
+      const {time,value,ease:rawEase}=record(k);const stamp=number(time,0,duration);if(stamp<=prev)return bad('Keyframes must be in strictly increasing order.');prev=stamp;
+      const ease=normalizeEasing(rawEase,`${property} track ${target}, key ${index+1}`,warn,property==='visibility'?'step':'linear');
       if(property==='path'){
         const parts=pathParts(value);const topology=parts.map((x)=>typeof x==='number'?'#':x).join('');
         if(previousTopology!==undefined&&previousTopology!==topology)return bad('All deformed path keys need identical topology.');
@@ -271,9 +336,19 @@ export function readMotion(input:unknown,d:Drawing):Motion {
       }
       return {time:stamp,value:property==='translate'?pair(value,-10000,10000):property==='scale'?pair(value,0.001,5):property==='opacity'?number(value,0,1):number(value,-720,720),ease};
     });
-    return {id:stableId,target,property,keys:checked,pivot:pivot===undefined?undefined:pair(pivot,-10000,10000)};
+    const shaped=property==='visibility'?checked:checked.map((k,index)=>{
+      const {curve,via}=record(keys[index]), extra:{curve?:Curve;via?:[number,number]}={};
+      if(curve!==undefined){
+        if(Array.isArray(curve)&&curve.length===4&&curve.every((x,i)=>typeof x==='number'&&Number.isFinite(x)&&x>=(i%2?-1:0)&&x<=(i%2?2:1)))extra.curve=curve as Curve;
+        else warn?.(`Unsupported easing curve at ${property} track ${target}, key ${index+1}; using its named easing.`);
+      }
+      if(via!==undefined&&property==='translate')extra.via=pair(via,-20000,20000);
+      return extra.curve?{...k,ease:undefined,...extra}:{...k,...extra};
+    });
+    return {id:stableId,target,property,keys:shaped,pivot:pivot===undefined?undefined:pair(pivot,-10000,10000)};
   });
-  return {duration,tracks};
+  const layers=readLayers(o.layers,d), segments=readSegments(o.segments,d,duration,warn), view=readView(o.view,duration,warn);
+  return {duration,tracks,...(layers?{layers}:{}),...(segments?{segments}:{}),...(view?{view}:{})};
 }
 export type Rig = { joints: { id:string; target:string; parent?:string; pivot:[number,number]; min?:number; max?:number }[] };
 export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
@@ -287,7 +362,14 @@ export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
     const v={id,target,parent,pivot:pair(pivot,-10000,10000),min:min===undefined?undefined:number(min,-720,720),max:max===undefined?undefined:number(max,-720,720)};
     if((v.min??-720)>(v.max??720))return bad('Invalid rig joint limits.');
     const track=m.tracks.find(t=>t.target===v.target&&t.property==='rotate');
-    if(track && (track.keys.some(k=>Number(k.value)<(v.min??-720)||Number(k.value)>(v.max??720))))return bad('Rotation exceeds joint limits.');
+    const turned=m.layers?.[v.target]?.rotate??0;
+    const [less,more]=segmentTurn(m.segments?.[v.target]);
+    // a custom curve can overshoot its keys, so the stretch into such a key is sampled as well
+    const angles=track?track.keys.flatMap((k,i)=>{
+      const a=track.keys[i-1];
+      return k.curve&&a?Array.from({length:21},(_,j)=>Number(sampleNumber(track.keys,a.time+(k.time-a.time)*j/20))):[Number(k.value)];
+    }):[0];
+    if((track||turned||less||more) && angles.some(a=>a+turned+less<(v.min??-720)-1e-6||a+turned+more>(v.max??720)+1e-6))return bad('Rotation exceeds joint limits.');
     if(track?.id?.startsWith('walk-v1-')&&track.pivot&&Math.hypot(track.pivot[0]-v.pivot[0],track.pivot[1]-v.pivot[1])>1e-4)
       return bad('A walk pivot does not match the approved rig joint.');
     if(track&&!track.pivot)track.pivot=v.pivot;
@@ -302,18 +384,13 @@ export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
   return {joints:result};
 }
 function value(t:MotionTrack,sec:number):MotionValue {
-  const i=t.keys.findIndex(k=>k.time>=sec);
-  if(i===0)return t.keys[0].value;
-  if(i<0)return t.keys.at(-1)!.value;
-  const a=t.keys[i-1],b=t.keys[i];const f=(sec-a.time)/(b.time-a.time);
-  if(b.ease==='step')return f<1?a.value:b.value;
-  const sample = (easing[b.ease as keyof typeof easing] ?? easing.linear)(f);
-  const lerp=(x:number,y:number)=>gsap.utils.interpolate(x,y,sample);
+  const {a,b,mix}=keySpan(t.keys,sec);
+  if(mix===null)return a.value;
   if(typeof a.value==='string'&&typeof b.value==='string'){
-    if(t.property==='fill'||t.property==='stroke')return gsap.utils.interpolate(a.value,b.value,sample);
-    if(t.property!=='path')return f<1?a.value:b.value;
-    const y=pathParts(b.value);return pathParts(a.value).map((x,i)=>typeof x==='string'?x:fmt(lerp(x,y[i] as number))).join(' ');}
-  return Array.isArray(a.value)&&Array.isArray(b.value)?[lerp(a.value[0],b.value[0]),lerp(a.value[1],b.value[1])]:lerp(a.value as number,b.value as number);
+    if(t.property==='fill'||t.property==='stroke')return gsap.utils.interpolate(a.value,b.value,mix);
+    if(t.property!=='path')return a.value;
+    const y=pathParts(b.value);return pathParts(a.value).map((x,i)=>typeof x==='string'?x:fmt(gsap.utils.interpolate(x,y[i] as number,mix))).join(' ');}
+  return sampleNumber(t.keys,sec);
 }
 const fmt=(x:number)=>Number(x.toFixed(4));
 /** The value of a track at a moment, exactly as the renderer interpolates it (easing included). */
@@ -323,7 +400,7 @@ type FrameOptions = {hiddenTargets?:readonly string[]};
 /** Serialize static subtrees once for an export while retaining byte-identical frame output. */
 export function prepareFrameRenderer(d:Drawing, m:Motion, w:number, h:number, options?:FrameOptions) {
   const dynamic = new Set<El>([d.root]);
-  for (const id of [...m.tracks.map(track => track.target), ...(options?.hiddenTargets ?? [])]) {
+  for (const id of [...m.tracks.map(track => track.target), ...Object.keys(m.layers ?? {}), ...Object.keys(m.segments ?? {}), ...(options?.hiddenTargets ?? [])]) {
     for (let node = d.ids.get(id); node && !dynamic.has(node); node = node.parent) dynamic.add(node);
   }
   const staticXml = new Map<El,string>();
@@ -344,20 +421,19 @@ function frame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:FrameOpt
   const changed=new Map<string,Record<string,string>>();const motions=new Map<string,Partial<Record<MotionTrack['property'],string>>>();
   const at=Math.min(m.duration,Math.max(0,Number.isFinite(sec)?sec:0));
   for(const t of m.tracks){
-    const v=value(t,at);const p=t.pivot??[0,0];const cur=motions.get(t.target)??{};
-    cur[t.property]=typeof v==='string'?v:typeof v==='number'?(t.property==='opacity'?String(fmt(v)):`rotate(${fmt(v)} ${p.join(' ')})`):t.property==='translate'?`translate(${v.map(fmt).join(' ')})`:`translate(${p.join(' ')}) scale(${v.map(fmt).join(' ')}) translate(${-p[0]} ${-p[1]})`;
+    const cur=motions.get(t.target)??{};
+    cur[t.property]=trackPart(t.property,value(t,at),t.pivot);
     motions.set(t.target,cur);
   }
-  for(const [id,a] of motions){
-    const old=d.ids.get(id)!.attr;const transforms=[old.transform,a.translate,a.rotate,a.scale].filter(Boolean).join(' ');
-    changed.set(id,{...(transforms?{transform:transforms}:{}),...(a.opacity===undefined?{}:{opacity:a.opacity}),...(a.path===undefined?{}:{d:a.path}),
-      ...(a.fill===undefined?{}:{fill:a.fill}),...(a.stroke===undefined?{}:{stroke:a.stroke}),
-      ...(a.visibility===undefined?{}:{display:a.visibility==='hidden'?'none':'inline',visibility:a.visibility})});
+  for(const id of [...Object.keys(m.layers??{}),...Object.keys(m.segments??{})])if(!motions.has(id))motions.set(id,{});
+  for(const [id,parts] of motions){
+    const subject=m.segments?.[id], effect=segmentState(subject,m.duration,at,d.size);
+    changed.set(id,layerAttributes(d.ids.get(id)!.attr,parts,m.layers?.[id],effect&&{...effect,pivot:subject!.pivot}));
   }
   for(const id of options?.hiddenTargets??[]){
     if(d.ids.has(id))changed.set(id,{...changed.get(id),display:'none',visibility:'hidden'});
   }
-  return serial(d.root,{width:String(w),height:String(h),xmlns:NS},changed,staticXml);
+  return serial(d.root,{width:String(w),height:String(h),xmlns:NS,...(m.view?{viewBox:viewBoxAt(m.view,at,viewBoxOf(d))}:{})},changed,staticXml);
 }
 function serial(el:El,extra:Record<string,string>,changed:Map<string,Record<string,string>>,staticXml?:Map<El,string>):string{
   const cached = staticXml?.get(el);

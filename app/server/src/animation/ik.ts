@@ -1,10 +1,10 @@
 import { EngineError } from '../engine.ts';
+import { normalizeEasing, type EasingWarning, type MotionEasing } from './easing.ts';
 
 const bad = (message:string):never => { throw new EngineError('VALIDATION',message); };
 
 type Point = [number, number];
 type Bend = 'clockwise' | 'counterclockwise';
-type Ease = 'linear' | 'smooth' | 'easeIn' | 'easeOut' | 'step';
 
 interface TwoBonePose {
   origin: Point;
@@ -68,7 +68,7 @@ export function solveTwoBoneIK(pose: TwoBonePose): TwoBoneSolution {
 export interface TwoBoneBake extends Omit<TwoBonePose, 'target'> {
   upperGroup: string;
   lowerGroup: string;
-  keys: {time: number; target: Point; ease?: Ease}[];
+  keys: {time: number; target: Point; ease?: MotionEasing}[];
 }
 
 function continuousAngle(angle:number,previous:number|undefined):number {
@@ -81,7 +81,7 @@ function continuousAngle(angle:number,previous:number|undefined):number {
  * inside the upper group; its rest pivot is calculated in the upper group's unposed coordinate system.
  * No runtime IK metadata or provider-authored code is needed to replay the resulting animation.
  */
-export function bakeTwoBoneTracks(spec: TwoBoneBake) {
+export function bakeTwoBoneTracks(spec: TwoBoneBake, warn?: EasingWarning, label = 'IK') {
   const id = /^[A-Za-z_][A-Za-z0-9_.:-]{0,95}$/;
   if (typeof spec.upperGroup!=='string'||typeof spec.lowerGroup!=='string'||!id.test(spec.upperGroup) || !id.test(spec.lowerGroup) || spec.upperGroup===spec.lowerGroup) return bad('IK bones need two distinct SVG group IDs.');
   if (!Array.isArray(spec.keys) || spec.keys.length<2 || spec.keys.length>80) return bad('Use 2–80 IK target keys.');
@@ -90,12 +90,11 @@ export function bakeTwoBoneTracks(spec: TwoBoneBake) {
   const upperLength = scalar(spec.upperLength,0.01,10000,'upper length');
   const pivot = point(addPolar(origin,upperLength,rad(rest)),'lower pivot');
   let since = -1; let previous: number|undefined;
-  const sampled = spec.keys.map((key)=>{
+  const sampled = spec.keys.map((key, index)=>{
     const time = scalar(key.time,0,60,'key time');
     if (time<=since) return bad('IK target keys must be in strictly increasing order.');
     since=time;
-    const ease=key.ease;
-    if(ease!==undefined&&!['linear','smooth','easeIn','easeOut','step'].includes(ease))return bad('Invalid IK key easing.');
+    const ease=normalizeEasing(key.ease,`${label}, key ${index+1}`,warn);
     const solution=solveTwoBoneIK({...spec,target:key.target});
     const upper=continuousAngle(solution.upperDegrees,previous);
     previous=scalar(upper,-720,720,'upper rotation');
