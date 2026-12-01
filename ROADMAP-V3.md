@@ -410,7 +410,7 @@ Audit existing implementations before changes; consolidate overlapping requireme
 
 Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on `feature/motion-editor` (base `feature/enhancement-v3`). Zero AI tokens for manual editing, playback, inspection, presets, corrections, rig edits, undo and autosave; AI only for explicit generation or correction. A box is ticked only when the whole item is done.
 
-- [ ] ME-01 Layout (Phase A, partial): toolbar, layers panel, preview, contextual tabs, timeline, resizable and collapsible panels.
+- [ ] ME-01 Layout (Phase A and D, partial): toolbar, layers panel, preview, contextual tabs, timeline, resizable and collapsible panels, layer order (camera lane in the timeline still read-only for storyboard moves).
 - [ ] ME-02 Direct manipulation (Phase A, partial): select, move, resize, rotate, opacity, pivot, joints, motion path points, preset drop, camera framing, guides, snapping.
 - [ ] ME-03 Timeline (Phase A and B, partial): playback, scrub, keys, track move and trim, appear and disappear, duration, Intro/Main/Outro segments (camera lane still read-only).
 - [ ] ME-04 Per-subject Intro, Main Motion and Outro (Phase B, partial: reveal and dissolve missing).
@@ -420,10 +420,10 @@ Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on 
 - [ ] ME-08 Camera editing and deterministic framing fixes (Phase C, partial: no per-key easing controls or full-bounds support for text).
 - [ ] ME-09 Explained, previewed, confirmed, undoable corrections (Phase C, partial: foot sliding, ground contact, balance and overlap have no rule and say so).
 - [ ] ME-10 Unified Checks with Passed/Information/Warning/Error/Not applicable (Phase C, partial: sampled, not continuous).
-- [ ] ME-11 Grouping, hierarchy, ordering, rig inspection, IK/FK preservation (Phase D).
-- [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (basic part in Phase A; rest in Phase D).
+- [ ] ME-11 Grouping, hierarchy, ordering, rig inspection, IK/FK preservation (Phase D, partial: no drag-and-drop reordering; no IK target editing).
+- [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (Phase A and D, partial: undo does not cross artwork or rig changes; versions list shows the latest 50).
 - [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B, partial: single layers only; camera moves use the earlier procedural presets).
-- [ ] ME-14 Desktop and touch interaction (Phase D).
+- [ ] ME-14 Desktop and touch interaction (Phase D, partial: not verified on a real touch device).
 - [ ] ME-15 Compatibility and one canonical motion model (foundation in Phase A; verification in Phase E).
 
 ### Phase A checkpoint (2026-12-01)
@@ -501,3 +501,22 @@ Known limitations: rotated shapes give slightly generous boxes; text and `<use>`
 Tests: typecheck and web build pass. `motion-checks.test.ts` 8/8. Full `npm test`: 703 tests, 693 pass, 4 skipped, 6 not passing, the same six that fail on the unchanged base.
 
 Resume checkpoint: Phase C pushed; wait for authorization before Phase D (ME-11 grouping and rig tools, rest of ME-12, ME-14 touch).
+
+### Phase D checkpoint (2026-12-01)
+
+Decisions:
+- Layer order, grouping and ungrouping are artwork edits (`artwork/edit`), and joint pivot, limits, parent, add and remove are rig edits (`rig/edit`). Each is confirmed, saved as a new draft and needs artwork approval again; the editor is read-only and offers no animation approval until then. Motion is kept.
+- Grouping is limited to neighbouring siblings and ungrouping to plain groups that nothing uses, so the picture cannot change and nothing is orphaned. Solved walk/IK joints keep their pivot and cannot be removed; limits must contain the saved motion; turns that used a joint pivot follow it.
+- Versions menu and Before/after show a saved revision read-only; "Restore this motion" is an ordinary undoable draft (`restore-revision`), only for the same artwork and rig. Saving stays automatic; previews use an explicit Apply as the manual step.
+- Returning to the window reloads the scene. A window removes only its own unsaved-edit record.
+- Touch: a layer must be selected before a finger can drag it; two fingers on the selected layer resize it, elsewhere they zoom and pan. At 900 px and below, approval has its own row and Layers, Properties and Timeline open one at a time as a sheet; nudge buttons give a non-drag way to move.
+
+Verified in the browser (temporary demo): bones and the limit fan for a selected joint; changing a joint limit, the artwork approval banner and approving again; bringing a layer to the front; nudge buttons; Before/after, viewing an earlier version and restoring it; at emulated 375 px, the approval row, sheet switching and no horizontal scroll; with synthetic pointer events, pinch resize as one revision, two-finger zoom without saving, and select-before-drag.
+
+Not verified: grouping and ungrouping, adding or removing a joint and reparenting in the browser (server-tested); the save-conflict "Apply to latest" flow in two real windows; panel resizing by drag and fullscreen; any real phone or tablet, Safari, Firefox, screen readers; dark theme.
+
+Known limitations: at 375 px the page's own padding leaves the editor about 267 px wide (Fullscreen helps), and the app's bottom approval banner can cover the lower edge; contact effects and physics compilers ignore placements, segments and camera.
+
+Tests: typecheck and web build pass. `motion-structure.test.ts` 4/4. Full `npm test`: 707 tests, 697 pass, 4 skipped, 6 not passing, the same six that fail on the unchanged base.
+
+Resume checkpoint: Phase D pushed; wait for authorization before Phase E (finish ME-15: old project, approval, render and job-recovery verification; then close the open partial items).
