@@ -220,9 +220,32 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
   return animation;
 }
 
+/**
+ * Physics, contact effects and character interactions are worked out from keyframes and the artwork as drawn. A layer
+ * they name that the Motion Editor has placed or given an Intro, Main Motion or Outro (itself, around it or inside it)
+ * would be somewhere else on screen, so the effect is refused instead of being computed wrongly.
+ */
+function unplaced(drawing: Drawing, motion: Motion, spec: unknown) {
+  const adjusted = [
+    ...Object.entries(motion.layers ?? {}).filter(([, l]) => l.x || l.y || l.rotate || l.scale).map(([id]) => id),
+    ...Object.keys(motion.segments ?? {}),
+  ];
+  if (!adjusted.length) return;
+  const named: string[] = [];
+  const collect = (value: unknown) => {
+    if (typeof value === 'string') { if (drawing.ids.has(value)) named.push(value); }
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  collect(spec);
+  const related = isWithinOf(drawing);
+  const clash = adjusted.find(id => named.some(n => related(n, id) || related(id, n)));
+  if (clash) bad(`${clash} has a placement or an Intro, Main Motion or Outro from the Motion Editor, which this effect cannot take into account. Reset it, add the effect, then apply it again.`);
+}
+
 /** Add simulated physics (springs, drops, attachments) to a saved clip. The clip's own tracks are kept as they are; the result is validated like any motion. */
 export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: PhysicsReport } {
   if (!input) return bad('Save an animation before adding physics to it.');
+  unplaced(drawing, input, spec);
   const { tracks, report } = simulatePhysics(drawing, input, spec);
   const animation = readMotion({ ...input, tracks: [...input.tracks, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
@@ -245,6 +268,7 @@ export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: 
 /** Add contact effects (footprints, dust, splash, shadow, vegetation response) worked out from the clip's own pose. The clip's tracks are kept. */
 export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: CharacterReport } {
   if (!input) return bad('Save an animation before adding character interactions to it.');
+  unplaced(drawing, input, spec);
   const { tracks, report, replaces } = compileCharacters(drawing, input, spec);
   const kept = input.tracks.filter((t) => !replaces.includes(`${t.target}|${t.property}`));
   const animation = readMotion({ ...input, tracks: [...kept, ...tracks] }, drawing);
@@ -254,6 +278,7 @@ export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: 
 
 export function addInteractions(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: InteractionReport } {
   if (!input) return bad('Save an animation before adding contact effects to it.');
+  unplaced(drawing, input, spec);
   const { tracks, report } = compileInteractions(drawing, input, rig, spec);
   const animation = readMotion({ ...input, tracks: [...input.tracks, ...tracks] }, drawing);
   readRig(rig, drawing, animation);

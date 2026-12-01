@@ -1,8 +1,8 @@
 // What the editor knows about the saved artwork: its drawable layers as a readable tree, and how a motion looks on it.
-import { formatNumber, keySpan, layerAttributes, sampleNumber, trackPart } from '../../../../shared/src/motion-eval';
+import { layerAttributes, sampleNumber, sampleText, trackPart } from '../../../../shared/src/motion-eval';
 import { segmentState } from '../../../../shared/src/motion-segments';
 import { viewBoxAt } from '../../../../shared/src/motion-camera';
-import type { OpMotion, OpTrack } from '../../../../shared/src/motion-ops';
+import type { OpMotion } from '../../../../shared/src/motion-ops';
 
 export interface RigJoint { id: string; target: string; parent?: string; pivot: [number, number]; min?: number; max?: number }
 export type LayerKind = 'character' | 'part' | 'background' | 'foreground' | 'environment' | 'layer' | 'shape';
@@ -61,22 +61,6 @@ export function readArtwork(markup: string, joints: RigJoint[]): Artwork | null 
   return { root, size: [box[2], box[3]], box: box as [number, number, number, number], tree, nodes, parents, isWithin };
 }
 
-const NUMBERS = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)/g;
-/** Preview interpolation of the two non-numeric kinds. The server renders these with its own, equally linear, mix. */
-function textValue(track: OpTrack, time: number): string {
-  const { a, b, mix } = keySpan(track.keys, time);
-  const from = String(a.value), to = String(b.value);
-  if (mix === null) return from;
-  if (track.property === 'fill' || track.property === 'stroke') {
-    const channel = (hex: string, i: number) => Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
-    return `rgb(${[0, 1, 2].map((i) => Math.round(channel(from, i) + (channel(to, i) - channel(from, i)) * mix)).join(',')})`;
-  }
-  if (track.property !== 'path') return from;
-  const targets = to.match(NUMBERS)?.map(Number) ?? [];
-  let i = 0;
-  return from.replace(NUMBERS, (n) => { const end = targets[i++] ?? Number(n); return String(formatNumber(Number(n) + (end - Number(n)) * mix)); });
-}
-
 const MANAGED = ['transform', 'opacity', 'd', 'fill', 'stroke', 'display', 'visibility'] as const;
 
 /** Poses a copy of the artwork. Only layers that move or were adjusted are touched, so playback stays cheap. */
@@ -103,7 +87,7 @@ export function createPoser(svg: SVGSVGElement, size: [number, number]) {
       for (const track of motion.tracks) {
         const own = parts.get(track.target) ?? {};
         const numeric = ['translate', 'rotate', 'scale', 'opacity'].includes(track.property);
-        own[track.property] = trackPart(track.property, numeric ? sampleNumber(track.keys, time) : textValue(track, time), track.pivot);
+        own[track.property] = trackPart(track.property, numeric ? sampleNumber(track.keys, time) : sampleText(track.property, track.keys, time), track.pivot);
         parts.set(track.target, own);
       }
       for (const id of [...Object.keys(motion.layers ?? {}), ...Object.keys(motion.segments ?? {})]) if (!parts.has(id)) parts.set(id, {});

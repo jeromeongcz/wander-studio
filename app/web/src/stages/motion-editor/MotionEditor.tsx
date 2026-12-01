@@ -103,6 +103,17 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const [speed, setSpeed] = useState(1);
   const [timelineZoom, setTimelineZoom] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
+  /** Fills the window where the browser offers no element fullscreen (embedded views, some phones). */
+  const [maximized, setMaximized] = useState(false);
+  const toggleFullscreen = async () => {
+    if (maximized) { setMaximized(false); return; }
+    if (document.fullscreenElement) { await document.exitFullscreen().catch(fail); return; }
+    const element = root.current;
+    if (!element?.requestFullscreen || !document.fullscreenEnabled) { setMaximized(true); return; }
+    // some hosts neither grant nor refuse the request, so a short wait decides
+    await Promise.race([element.requestFullscreen().catch(() => {}), new Promise((done) => setTimeout(done, 600))]);
+    if (document.fullscreenElement !== element) setMaximized(true);
+  };
   const pivotRef = useRef<((id: string) => [number, number] | null) | null>(null);
   const centreRef = useRef<((id: string) => [number, number] | null) | null>(null);
   const clock = useRef(0);
@@ -301,7 +312,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const toggleView = (name: keyof Layout, label: string) => <button type="button" className={`me-tool${layout[name] ? ' on' : ''}`} aria-pressed={!!layout[name]} onClick={() => setLayout((l) => ({ ...l, [name]: !l[name] }))}>{label}</button>;
 
   return (
-    <section ref={root} className={`me${layout.advanced ? ' me-advanced' : ''}`} aria-label="Motion Editor" onKeyDown={keys}>
+    <section ref={root} className={`me${layout.advanced ? ' me-advanced' : ''}${maximized ? ' me-max' : ''}`} aria-label="Motion Editor" onKeyDown={keys}>
       <div className="me-toolbar" role="toolbar" aria-label="Editor tools">
         <Btn small disabled={!idle || !draft.history?.undo.length} title="Undo (⌘Z / Ctrl+Z)" onClick={() => draft.step('undo')}>Undo</Btn>
         <Btn small disabled={!idle || !draft.history?.redo.length} title="Redo (⇧⌘Z / Ctrl+Shift+Z)" onClick={() => draft.step('redo')}>Redo</Btn>
@@ -321,7 +332,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <div className="me-segment" role="radiogroup" aria-label="Editor detail">
           {(['Basic', 'Advanced'] as const).map((label) => { const on = layout.advanced === (label === 'Advanced'); return <button key={label} type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => setLayout((l) => ({ ...l, advanced: label === 'Advanced' }))}>{label}</button>; })}
         </div>
-        <button type="button" className="me-tool" aria-pressed={fullscreen} onClick={() => { void (fullscreen ? document.exitFullscreen() : root.current?.requestFullscreen?.()); }}><Icon name="expand" small /> {fullscreen ? 'Exit' : 'Fullscreen'}</button>
+        <button type="button" className="me-tool" aria-pressed={fullscreen || maximized} onClick={toggleFullscreen}><Icon name="expand" small /> {fullscreen || maximized ? 'Exit' : 'Fullscreen'}</button>
         {!narrow && <span className="me-approval">{approval}</span>}
       </div>
       {/* on a narrow screen approval keeps its own row, and the panel switcher sits above, clear of the app's bottom bar */}

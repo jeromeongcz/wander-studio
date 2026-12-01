@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motionProtection, trackLock, valueAt, KEYABLE } from '../../../../shared/src/motion-ops';
 import type { EditorOp, OpMotion } from '../../../../shared/src/motion-ops';
 import { Btn } from '../../ui';
@@ -32,10 +32,12 @@ export function NumberField({ label, value, step = 1, min, max, disabled, onComm
 
 function Slider({ label, value, disabled, onLive, onCommit }: { label: string; value: number; disabled?: boolean; onLive: (v: number | null) => void; onCommit: (v: number) => void }) {
   const [draft, setDraft] = useState<number | null>(null);
-  const done = () => { if (draft === null) return; setDraft(null); onLive(null); if (draft !== value) onCommit(draft); };
+  // `value` follows the live preview while dragging, so the change is judged against where the drag began
+  const before = useRef(value);
+  const done = () => { if (draft === null) return; setDraft(null); onLive(null); if (draft !== before.current) onCommit(draft); };
   return <label className="me-field me-wide"><span>{label} · {Math.round((draft ?? value) * 100)}%</span>
     <input type="range" min={0} max={1} step={0.01} disabled={disabled} value={draft ?? value}
-      onChange={(e) => { const v = Number(e.target.value); setDraft(v); onLive(v); }} onPointerUp={done} onKeyUp={done} onBlur={done} />
+      onChange={(e) => { const v = Number(e.target.value); if (draft === null) before.current = value; setDraft(v); onLive(v); }} onPointerUp={done} onKeyUp={done} onBlur={done} />
   </label>;
 }
 

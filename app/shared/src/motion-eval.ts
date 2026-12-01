@@ -95,6 +95,25 @@ export function sampleNumber(keys: EvalKey[], sec: number): NumericValue {
 
 export const formatNumber = (x: number) => Number(x.toFixed(4));
 
+const NUMBERS = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)/g;
+/**
+ * The browser preview's mix of the non-numeric kinds (paint, path shape, switches). The renderer uses its animation
+ * library for paint and its path reader for shapes; both are linear in the same eased progress, which tests compare.
+ */
+export function sampleText(property: string, keys: EvalKey[], sec: number): string {
+  const { a, b, mix } = keySpan(keys, sec);
+  const from = String(a.value), to = String(b.value);
+  if (mix === null) return from;
+  if (property === 'fill' || property === 'stroke') {
+    const channel = (hex: string, i: number) => Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+    return `rgb(${[0, 1, 2].map((i) => Math.round(channel(from, i) + (channel(to, i) - channel(from, i)) * mix)).join(',')})`;
+  }
+  if (property !== 'path') return from;
+  const targets = to.match(NUMBERS)?.map(Number) ?? [];
+  let i = 0;
+  return from.replace(NUMBERS, (n) => { const end = targets[i++] ?? Number(n); return String(formatNumber(Number(n) + (end - Number(n)) * mix)); });
+}
+
 /** The attribute text one track contributes at a sampled value. */
 export function trackPart(property: string, value: number | [number, number] | string, pivot?: [number, number]): string {
   if (typeof value === 'string') return value;

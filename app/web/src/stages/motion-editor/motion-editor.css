@@ -1,6 +1,7 @@
 /* Motion Editor: toolbar, three resizable columns, transport and timeline. One bordered surface, no nested cards. */
 .me { display: flex; flex-direction: column; min-width: 0; height: clamp(620px, calc(100vh - 120px), 1100px); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
 .me:fullscreen { height: 100vh; border: 0; border-radius: 0; }
+.me.me-max { position: fixed; inset: 0; z-index: 45; height: 100dvh; border: 0; border-radius: 0; }
 .me-toolbar, .me-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .me-transport { border-top: 1px solid var(--line); border-bottom: 0; }
 .me-gap { flex: 1; }
