@@ -6,6 +6,7 @@ import { useAsync } from '../hooks';
 import { Btn, Card, Empty, Field, FilePick, Icon, Loading, Pill, Tabs, fmtSec, useToast } from '../ui';
 import { langName } from '../types';
 import { runJob, startTask } from '../progress';
+import { ask } from '../ask';
 
 export function AudioStage() {
   const { project } = useProject();
@@ -112,11 +113,11 @@ function LangAudio({ lang }: { lang: string }) {
 
   const synth = async (ids?: string[]) => {
     if (provInfo?.terms.online && !sessionStorage.getItem('wander-online-tts-ok')) {
-      if (!confirm(`${provInfo.name} is an online service.\n\nThe text of your script is sent to the provider's servers to make the audio. Continue?`)) return;
+      if (!await ask({ title: 'Use an online voice service?', confirm: 'Continue', message: `${provInfo.name} is an online service.\n\nThe text of your script is sent to the provider's servers to make the audio.` })) return;
       sessionStorage.setItem('wander-online-tts-ok', '1');
     }
     const reopen = art.state === 'approved';
-    if (reopen && !confirm('Narration is approved. Regenerate it anyway?\n\nCaptions and renders for this language will need revision.')) return;
+    if (reopen && !await ask({ title: 'Regenerate approved narration?', confirm: 'Regenerate', message: 'Narration is approved. Regenerate it anyway?\n\nCaptions and renders for this language will need revision.' })) return;
     await runJob(project.id, 'synthesize_narration', art.id, { audioId: art.id, voice: { provider: prov, voice, rate }, sectionIds: ids, reopen });
     push('ok', 'Narration generated');
     done();
@@ -124,7 +125,7 @@ function LangAudio({ lang }: { lang: string }) {
   const saveMix = async (m: any) => {
     setMix(m);
     const call = (reopen: boolean) => api.put(`/artifacts/${art.id}/mix`, { mix: m, reopen, base_version_id: doc.data?.current_version_id ?? '' });
-    try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('Narration is approved. Change the mix anyway?')) await call(true); else throw e; }
+    try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && await ask({ title: 'Change approved mix?', confirm: 'Change mix', message: 'Narration is approved. Change the mix anyway?' })) await call(true); else throw e; }
     done();
   };
 
@@ -187,7 +188,7 @@ function LangAudio({ lang }: { lang: string }) {
             const u = await api.upload(f);
             const call = (reopen: boolean) => api.post(`/artifacts/${art.id}/narration/import`, { path: u.path, name: f.name, section_ids: picked.length ? picked : undefined, reopen });
             const finished = startTask(art.id, 'Importing your voiceover…', f.name);
-            try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('Narration is approved. Replace it?')) await call(true); else throw e; } finally { finished(); }
+            try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && await ask({ title: 'Replace approved narration?', confirm: 'Replace', message: 'Narration is approved. Replace it?' })) await call(true); else throw e; } finally { finished(); }
             push('ok', 'Voiceover imported'); done();
           }} />
         </div>

@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,ApiError} from '../api';
 import { Btn, Field, useToast, AiIcon } from '../ui';
+import { ask } from '../ask';
 
 type Props={path:string;revision:string;duration:number;layers:string[];topLayers:string[];targets:string[];setTargets:(ids:string[])=>void;mode:'engine'|'ai';setMode:(mode:'engine'|'ai')=>void;brief:string;setBrief:(v:string)=>void;working:boolean;aiAvailable:boolean;onAI:()=>Promise<void>;onApplied:()=>void;onUndo?:()=>Promise<void>};
 export function MotionCorrectionPanel(p:Props){
@@ -65,7 +66,7 @@ export function MotionCorrectionPanel(p:Props){
         <p className="hint">Inspected {preview.after.coverage.inspected}/{preview.after.coverage.requested} targets at {preview.after.times.length} times. Paths, filters, masks and references may require closer review; this is not continuous collision validation.</p>
         <details><summary>Applied limits and skipped tracks</summary><pre>{JSON.stringify(preview.report,null,2)}</pre></details>
         {pendingWarnings&&<label><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/> I reviewed the sampled framing/overlap warnings and accept intentional intersections.</label>}
-        <Btn kind="primary" disabled={p.working||busy||(pendingWarnings&&!ack)} onClick={async()=>{if(!confirm('Apply this exact preview as a new motion draft? The original revision and approved assets stay in history.'))return;try{await api.post(`${p.path}/motion/correction`,{action:'apply',mode:'engine',previewToken:preview.previewToken,confirm:true,acknowledgeWarnings:ack});reset();p.onApplied();push('ok','Motion correction saved as a draft. Review and approve it before rendering.');}catch(e){if(e instanceof ApiError&&e.code==='STALE')reset();throw e;}}}>Apply preview as new draft</Btn>
+        <Btn kind="primary" disabled={p.working||busy||(pendingWarnings&&!ack)} onClick={async()=>{if(!await ask({ title: 'Apply this preview?', confirm: 'Apply', message: 'Apply this exact preview as a new motion draft? The original revision and approved assets stay in history.' }))return;try{await api.post(`${p.path}/motion/correction`,{action:'apply',mode:'engine',previewToken:preview.previewToken,confirm:true,acknowledgeWarnings:ack});reset();p.onApplied();push('ok','Motion correction saved as a draft. Review and approve it before rendering.');}catch(e){if(e instanceof ApiError&&e.code==='STALE')reset();throw e;}}}>Apply preview as new draft</Btn>
       </>}
     </>}
   </div>;

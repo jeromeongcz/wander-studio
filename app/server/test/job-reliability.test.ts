@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { openDb } from '../src/db.ts';
 import { Engine, EngineError } from '../src/engine.ts';
 import { JobRunner, type JobHandler } from '../src/jobs.ts';
-import { assertJobResources } from '../src/job-resources.ts';
+import { assertJobResources, parseVmStat } from '../src/job-resources.ts';
 import { classifyJobError } from '../src/job-checkpoints.ts';
 import { Studio } from '../src/services.ts';
 import { LLMProviderRegistry } from '../src/providers/llm/registry.ts';
@@ -240,3 +240,10 @@ test('project research sends its explicitly configured stage model', async () =>
     assert.deepEqual(calls, ['research-model']);
   } finally { await studio.jobs.idle(); db.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('macOS available memory includes the cached pages the system gives up on demand', () => {
+  const sample = 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:   4236.\nPages active:   332796.\nPages inactive:   331616.\nPages speculative:   432.\nPages purgeable:   2295.\n';
+  assert.equal(parseVmStat(sample), (4236 + 331616 + 432 + 2295) * 16384);
+  assert.equal(parseVmStat('unexpected output'), null);
+});
+

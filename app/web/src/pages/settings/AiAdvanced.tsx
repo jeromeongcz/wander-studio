@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Btn, Field, AiIcon } from '../../ui';
+import { ask } from '../../ask';
 
 interface Assignment { model?: string; reasoning?: string }
 interface Policy { profile: string; global: Assignment; stages: Record<string, Assignment>; cache: boolean; maxRequests: number | null; maxReportedTokens: number | null; maxCostUsd: number | null; adaptive: boolean; allowAIRepair: boolean }
@@ -87,14 +88,14 @@ export function AiAdvanced({ provider, onRecommend }: {
       if (n !== null && !(n > 0 && (key === 'maxCostUsd' || Number.isInteger(n)))) { setMsg({ kind: 'error', text: `${label}: use a number above zero${key === 'maxCostUsd' ? '' : ' without decimals'}, or leave it blank.` }); return; }
       limits[key] = n;
     }
-    if (!confirm(`Apply these options to new ${provider} requests?`)) return;
+    if (!await ask({ title: 'Apply these options?', confirm: 'Apply', message: `Apply these options to new ${provider} requests?` })) return;
     const entry = data.settings.providers[provider];
     const next: Policy = { ...policy, cache: draft.cache, adaptive: draft.adaptive, allowAIRepair: draft.allowAIRepair, ...limits };
     await put({ active: next.profile, profiles: { ...entry?.profiles, [next.profile]: next } }, 'Advanced options saved.');
   };
 
   const removeOld = async () => {
-    if (!confirm(`Remove the earlier ${provider} model and effort choices? The step table above will then decide. Limits and options are kept.`)) return;
+    if (!await ask({ title: 'Remove earlier choices?', confirm: 'Remove', danger: true, message: `Remove the earlier ${provider} model and effort choices? The step table above will then decide. Limits and options are kept.` })) return;
     const entry = data.settings.providers[provider];
     const profiles = Object.fromEntries(Object.entries(entry.profiles).map(([name, p]) => [name, { ...p, global: {}, stages: {} }]));
     await put({ ...entry, profiles }, 'Removed. The step table now decides the model and effort.');
@@ -116,7 +117,7 @@ export function AiAdvanced({ provider, onRecommend }: {
   };
 
   const compare = async () => {
-    if (!confirm(`Send ${choices.length} real requests with the same prompt to ${provider}? Saved settings and assets are kept.`)) return;
+    if (!await ask({ title: 'Compare models?', confirm: 'Run comparison', ai: true, message: `Send ${choices.length} real requests with the same prompt to ${provider}? Saved settings and assets are kept.` })) return;
     setMsg(null);
     try { setResult(await api.post('/llm/benchmarks', { consent: true, prompt, kind, rubric, candidates: choices.map((model) => ({ provider, model, reasoning: 'default' })) })); } catch (e) { fail(e); }
   };

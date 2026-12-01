@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { mkdir, statfs } from 'node:fs/promises';
 import { freemem, loadavg, cpus } from 'node:os';
 import { EngineError } from './engine.ts';
@@ -13,8 +14,20 @@ export function assertJobResources(snapshot: { freeDiskBytes: number; freeMemory
     throw new EngineError('RESOURCE_LIMIT', 'Not enough free disk space or memory to start this job. Free resources and explicitly retry.', { ...snapshot, minimumDiskBytes: disk, minimumMemoryBytes: memory });
   }
 }
+/** Memory macOS can hand to a new process, from `vm_stat`: free pages plus the cached ones it gives up on demand. Null if unreadable. */
+export function parseVmStat(text: string): number | null {
+  const page = Number(text.match(/page size of (\d+) bytes/)?.[1]);
+  const counts = ['free', 'inactive', 'speculative', 'purgeable'].map((name) => Number(text.match(new RegExp(`Pages ${name}:\\s+(\\d+)`))?.[1]));
+  return page > 0 && counts.every(Number.isFinite) ? counts.reduce((sum, n) => sum + n, 0) * page : null;
+}
+// `os.freemem()` on macOS counts only untouched pages, which is normally near zero on a healthy machine, so it cannot gate jobs there.
+async function availableMemory(): Promise<number> {
+  if (process.platform !== 'darwin') return freemem();
+  const text = await new Promise<string>((done) => execFile('/usr/bin/vm_stat', { timeout: 5000 }, (error, stdout) => done(error ? '' : stdout)));
+  return parseVmStat(text) ?? freemem();
+}
 export async function requireJobResources(root: string, limits?: JobResourceLimits) {
   await mkdir(root, { recursive: true });
   const disk = await statfs(root);
-  assertJobResources({ freeDiskBytes: Number(disk.bavail) * Number(disk.bsize), freeMemoryBytes: freemem(), cpuLoad: loadavg()[0]/Math.max(1,cpus().length), processRssBytes: process.memoryUsage().rss }, limits);
+  assertJobResources({ freeDiskBytes: Number(disk.bavail) * Number(disk.bsize), freeMemoryBytes: await availableMemory(), cpuLoad: loadavg()[0]/Math.max(1,cpus().length), processRssBytes: process.memoryUsage().rss }, limits);
 }

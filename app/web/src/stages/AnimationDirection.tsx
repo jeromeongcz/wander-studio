@@ -5,6 +5,7 @@ import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
 import { Btn, Card, Empty, Loading, Modal, Pill, useToast, AiIcon } from '../ui';
 import { useCinematic } from './Direction';
+import { ask } from '../ask';
 
 type Mode = 'static' | 'animated';
 type Intensity = 'subtle' | 'medium' | 'strong';
@@ -93,11 +94,11 @@ export function AnimationDirectionStage() {
     const planned = new Set(d.scenes.filter((x) => x.characters?.length || x.environment || x.beats?.length || x.objects?.length).map((x) => x.scene_id));
     const todo = storyScenes.filter((x) => !planned.has(x.scene_id));
     if (!todo.length) { push('warn', 'Every scene already has a plan. Edit one, or clear it to draft it again.'); return; }
-    if (!confirm(`Ask the selected AI provider to draft plans for ${todo.length} scene${todo.length === 1 ? '' : 's'}?\n\nOnly each scene’s picture description and narration line are sent. Scenes you have already planned are not touched, and nothing is approved. If the provider is Claude Code, this uses your Claude plan.`)) return;
+    if (!await ask({ title: 'Draft plans with AI?', confirm: 'Draft plans', ai: true, message: `Ask the selected AI provider to draft plans for ${todo.length} scene${todo.length === 1 ? '' : 's'}?\n\nOnly each scene’s picture description and narration line are sent. Scenes you have already planned are not touched, and nothing is approved. If the provider is Claude Code, this uses your Claude plan.` })) return;
     const call = (reopen: boolean) => api.post<{ job: { id: string }; scenes: number }>(`/artifacts/${art!.id}/direction/draft`, { reopen });
     try {
       let r;
-      try { r = await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('This direction is approved. Drafting adds a new version and marks the scenes it changes for revision. Continue?')) r = await call(true); else throw e; }
+      try { r = await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && await ask({ title: 'Reopen approved direction?', confirm: 'Reopen and draft', ai: true, message: 'This direction is approved. Drafting adds a new version and marks the scenes it changes for revision.' })) r = await call(true); else throw e; }
       setDrafting({ id: r.job.id, scenes: r.scenes });
     } catch (e) { fail(e); }
   };

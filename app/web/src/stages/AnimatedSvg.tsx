@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { MotionLanes } from './MotionLanes';
 import { ProceduralMotion } from './ProceduralMotion';
 import { MotionCorrectionPanel } from './MotionCorrection';
@@ -11,6 +12,8 @@ import { MAX_REFERENCE_IMAGES, prepareSceneReference, topLevelSvgGroups } from '
 import type { SceneReferenceImage } from './animatedReferences';
 import { listAnimatedVectors, VECTOR_KINDS } from '../animatedLibrary';
 import type { VectorKind } from '../animatedLibrary';
+import { ask, askText } from '../ask';
+import { CustomSvgModal } from './CustomSvgModal';
 
 const MAX_REFINEMENT_LAYERS = 6;
 const GROUP_ID = /^[A-Za-z_][A-Za-z0-9_.:-]{0,79}$/;
@@ -199,7 +202,7 @@ function PackageField({ label, value, change, accept, max, required }: { label: 
   );
 }
 
-export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, title, brief, targetDuration, approvedStoryboard, hasApprovedStill, projectStrategy, refreshToken, onAttached }: {
+export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, title, brief, targetDuration, approvedStoryboard, progress, hasApprovedStill, projectStrategy, refreshToken, onAttached }: { progress?: ReactNode;
   artifactId: string; projectId: string; sceneId?: string; index: number; title: string; brief: string; targetDuration: number; approvedStoryboard: boolean; hasApprovedStill?: boolean; projectStrategy?: AnimatedSvgSettings['strategy']; refreshToken?: number; onAttached: () => void;
 }) {
   const path = `/artifacts/${artifactId}/animated-svg/${index}`;
@@ -241,7 +244,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   const presets = useAsync(() => api.get<{ id: string; name: string; kind: string; edit: Record<string, unknown> }[]>('/motion-presets'), []);
   const [presetId, setPresetId] = useState('');
   const savePreset = async (edit: Record<string, unknown>) => {
-    const name = window.prompt('Name this preset (for example “Windy tree sway”). It is kept on this computer and can be applied to any scene whose artwork has the same group names.');
+    const name = await askText({ title: 'Name this preset', message: 'For example “Windy tree sway”. It is kept on this computer and can be applied to any scene whose artwork has the same group names.', confirm: 'Save preset' });
     if (!name?.trim()) return;
     try { await api.post('/motion-presets', { name: name.trim(), edit }); presets.reload(); push('ok', `Saved the preset “${name.trim()}”.`); } catch (e) { fail(e); }
   };
@@ -382,6 +385,15 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     data.reload();
     if (action === 'attach') onAttached();
   };
+  // The revision the popup was opened on, so artwork saved meanwhile is never silently replaced. null: the popup is closed.
+  const [customSvg, setCustomSvg] = useState<{ revision: string | undefined } | null>(null);
+  const saveCustomSvg = async (markup: string) => {
+    if (record && !await ask({ title: 'Replace this artwork?', confirm: 'Save draft', message: `Your SVG becomes a new artwork draft that needs your approval.${record.animation ? ' The current motion is not carried over.' : ''} Earlier revisions stay in history.` })) return;
+    await mutate('import', { revision: customSvg?.revision, svg: markup, artworkOnly: true });
+    setCustomSvg(null);
+    setTab('artwork');
+    push('ok', 'Saved as an artwork draft. Review it, then approve the artwork.');
+  };
   const beginEdit = () => {
     editRevision.current = record?.revision;
     setSvg(record?.svg ?? '');
@@ -393,7 +405,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
   };
   const savePackage = async () => {
     if (!svg.trim()) throw new Error('Supply the layered SVG.');
-    if (record && record.state !== 'draft' && !confirm('Save this as a new draft? It must be approved again before rendering.')) return;
+    if (record && record.state !== 'draft' && !await ask({ title: 'Save as a new draft?', confirm: 'Save draft', message: 'Save this as a new draft? It must be approved again before rendering.' })) return;
     await mutate('import', {
       revision: editRevision.current, svg, artworkOnly: !animation.trim(), animation: parse(animation, 'Animation', true), rig: parse(rig, 'Rig', true), scene: parse(scene, 'Scene metadata', true),
     });
@@ -425,12 +437,12 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     provider.setData(active);
     const providerName = active.active;
     const intent = isMotionRefinement ? 'Refine motion on the selected targets?' : !isArt ? 'Generate motion for this approved artwork?' : targeted ? 'Refine the selected artwork layers only?' : 'Generate layered artwork?';
-    if (!confirm(`${intent} The scene brief and reference notes will be sent to ${providerName}. The result will need fresh human approval.`)) return;
+    if (!await ask({ title: 'Send this scene to AI?', confirm: 'Generate', ai: true, message: `${intent} The scene brief and reference notes will be sent to ${providerName}. The result will need fresh human approval.` })) return;
     const images = isArt ? referenceImages : [];
-    if (images.length && !confirm(`Send ${images.length} resized reference image(s) to ${providerName} for analysis? Only include images you have permission to share.`)) return;
+    if (images.length && !await ask({ title: 'Send reference images?', confirm: 'Send images', ai: true, message: `Send ${images.length} resized reference image(s) to ${providerName} for analysis? Only include images you have permission to share.` })) return;
     const strategy = isArt && !targeted && artworkStrategy !== 'inherit' ? artworkStrategy : undefined;
     const allowReview = isArt && reviewPreview && strategy !== 'single-pass';
-    if (allowReview && !confirm(`Send rendered artwork previews to ${providerName} for visual review?`)) return;
+    if (allowReview && !await ask({ title: 'Send previews for review?', confirm: 'Send previews', ai: true, message: `Send rendered artwork previews to ${providerName} for visual review?` })) return;
     const libraryReuse = isArt && !targeted && libraryId ? { id: libraryId, targetId: libraryTarget.trim() } : undefined;
     const reuseLayer = isArt && !targeted && reuseSource ? { fromIndex: Number(reuseSource), sourceGroupId: reuseGroup, targetId: reuseTarget.trim() } : undefined;
     let cues:unknown;
@@ -453,7 +465,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
     });
   };
   const correctWithAI = async () => {
-    if (!confirm('Ask the selected AI provider to correct this motion?\n\nSent: your instruction, this scene\'s artwork group names, rig joint names, the planned beats and the motion track numbers. No picture data, project name or paths.\nIf the provider is Claude Code, it uses your Claude plan. The result is a new draft revision you can review or undo.')) return;
+    if (!await ask({ title: 'Correct this motion with AI?', confirm: 'Correct motion', ai: true, message: 'Ask the selected AI provider to correct this motion?\n\nSent: your instruction, this scene\'s artwork group names, rig joint names, the planned beats and the motion track numbers. No picture data, project name or paths.\nIf the provider is Claude Code, it uses your Claude plan. The result is a new draft revision you can review or undo.' })) return;
     setAiFixBusy(true);
     try {
       const started = await api.post<{ job: { id: string } }>(`${path}/motion/ai-correct`, { revision, instruction: aiFix });
@@ -596,11 +608,11 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           { id: 'layers', label: <><span className="animated-step-number">3</span> Layers</> },
           { id: 'render', label: <><span className="animated-step-number">4</span> Render</> },
         ]} />
+        {progress}
         <div className="animated-studio-main">
         {data.loading && !data.data && <Loading />}
         {data.error && <div className="notice bad" role="alert">{data.error.message}</div>}
         {!data.error && <div className="animated-studio-status">
-          <span className="animated-studio-label">Animated SVG studio</span>
           <div className="row gap wrap">
           {record && <Pill tone={record.state === 'draft' ? 'warn' : 'good'}>{record.state}</Pill>}
           <Pill>{duration.toFixed(2)} s</Pill>
@@ -710,7 +722,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             {libraryEntries.some(entry=>entry.id===libraryId&&entry.hasRig) && record && <>
               <p className="hint">Enter an existing group ID to replace it with this character and its rig. Other layers stay in place. Review the new artwork before generating motion.</p>
               <Btn disabled={working || !layerIds.includes(libraryTarget.trim())} onClick={async()=>{
-                if(!confirm('Place this rigged character in a new artwork draft? The current revision stays in history.'))return;
+                if(!await ask({ title: 'Place this character?', confirm: 'Place', message: 'Place this rigged character in a new artwork draft? The current revision stays in history.' }))return;
                 await mutate('library/place-character',{libraryId,targetId:libraryTarget.trim()});
                 push('ok','Character and rig placed in a new artwork draft.');
               }}>Place rigged character without AI</Btn>
@@ -721,9 +733,10 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               onClick={() => generateScene('artwork')}><AiIcon /> Generate layered artwork</Btn>
             <label className="small row gap" title="Broken drawing markup is first repaired locally without asking the AI. Only if that fails, tick this to let the AI try once more (one extra request)."><input type="checkbox" checked={allowAiRepair} onChange={e => setAllowAiRepair(e.target.checked)} /> Allow one AI repair if the drawing can't be fixed locally</label>
             {hasApprovedStill && <Btn disabled={working} onClick={async () => {
-              if (record && !confirm('Start a new layered draft from the approved still? The existing revision stays in history.')) return;
+              if (record && !await ask({ title: 'Start a new draft?', confirm: 'Start draft', message: 'Start a new layered draft from the approved still? The existing revision stays in history.' })) return;
               await mutate('from-still');
             }}>Copy approved still SVG</Btn>}
+            <Btn disabled={working || !!data.error || (data.loading && !data.data)} onClick={() => setCustomSvg({ revision: record?.revision })}>Custom SVG…</Btn>
             <Btn disabled={working} onClick={beginEdit}>{record ? 'Edit or replace package…' : 'Import layered SVG + JSON…'}</Btn>
           </div>
           {provider.data && !provider.data.active && <p className="hint">Select Codex, Claude, Ollama, or another available provider in <a href="#/settings">Settings</a> to generate. Import is always available.</p>}
@@ -733,7 +746,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <option value="">Choose a previous scene</option>{reusable.map((i) => <option key={i} value={i}>Scene {i + 1}</option>)}
             </select></Field>
             <Btn disabled={!reuseIndex || working} onClick={async () => {
-              if (record && !confirm('Replace this scene’s package with a draft copy of the selected scene?')) return;
+              if (record && !await ask({ title: 'Replace this scene?', confirm: 'Replace', message: 'Replace this scene’s package with a draft copy of the selected scene?' })) return;
               await mutate('reuse', { fromIndex: Number(reuseIndex) });
               setReuseIndex('');
               setTab('animation');
@@ -810,7 +823,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               {!!clipData && <CopyBtn label="Copy motion clip JSON" text={clipData}/>}
               <Field label="Destination bindings (JSON object)" wide><textarea value={clipBindings} maxLength={8000} rows={2} onChange={e=>setClipBindings(e.target.value)} placeholder='{"lantern":{"target":"new_lantern","pivot":[100,150]}}'/></Field>
               <Btn disabled={working || !clipData.trim() || !clipBindings.trim()} onClick={async () => {
-                if(!confirm('Bind this reusable motion as a new draft? The current artwork remains unchanged.'))return;
+                if(!await ask({ title: 'Use this motion?', confirm: 'Use motion', message: 'Bind this reusable motion as a new draft? The current artwork remains unchanged.' }))return;
                 await api.post(`${path}/motion-clip/bind`,{revision,clip:parse(clipData,'Reusable motion'),bindings:parse(clipBindings,'Destination bindings')});
                 data.reload();push('ok','Motion bound without changing the artwork. Review the new draft.');
               }}>Bind motion to this artwork</Btn>
@@ -890,7 +903,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 </select>
               </label>
               <Btn small kind="primary" disabled={!presetId || working || motionEditBusy} onClick={() => { const p = presets.data!.find(x => x.id === presetId); if (p) localMotion(p.edit); }}>Apply preset</Btn>
-              <Btn small kind="danger" disabled={!presetId} onClick={async () => { if (!confirm('Delete this preset from the library? Scenes it was applied to keep their motion.')) return; try { await api.del(`/motion-presets/${presetId}`); setPresetId(''); presets.reload(); } catch (e) { fail(e); } }}>Delete</Btn>
+              <Btn small kind="danger" disabled={!presetId} onClick={async () => { if (!await ask({ title: 'Delete preset?', confirm: 'Delete', danger: true, message: 'Delete this preset from the library? Scenes it was applied to keep their motion.' })) return; try { await api.del(`/motion-presets/${presetId}`); setPresetId(''); presets.reload(); } catch (e) { fail(e); } }}>Delete</Btn>
               <span className="muted small">Applying runs the normal motion editor on this artwork, so a preset that names groups this scene does not have is refused with a reason.</span>
             </div>}
             {record.artworkApproved && <div className="stack" aria-label="Motion from the plan">
@@ -977,7 +990,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}><AiIcon /> Refine with AI</Btn>
                 <Btn kind="primary" disabled={working || motionEditBusy || !motionTargets.length} onClick={() => localMotion({ operation:'amplify', targets:motionTargets, multiplier:motionVisibility })}>Make motion more visible</Btn>
                 {canUndoMotionRefinement && <Btn disabled={working || motionEditBusy} title="Restore the previous motion as a draft" onClick={async () => {
-                  if (!previousMotion || !confirm('Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.')) return;
+                  if (!previousMotion || !await ask({ title: 'Undo motion change?', confirm: 'Undo', message: 'Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.' })) return;
                   await localMotion({ operation:'undo', sourceRevision:previousMotion.revision });
                 }}>Undo latest</Btn>}
                 {previousMotion?.hasAnimation && <Btn kind="ghost" onClick={() => setCompareMode(!compareMode)} aria-pressed={compareMode}>{compareMode ? 'Hide before / after' : 'Compare with previous'}</Btn>}
@@ -996,7 +1009,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
               <MotionCorrectionPanel key={revision} path={path} revision={String(revision)} duration={duration} layers={layerIds} topLayers={topLayers}
                 targets={motionTargets} setTargets={setMotionTargets} mode={correctionMode} setMode={setCorrectionMode} brief={motionBrief} setBrief={setMotionBrief}
                 working={working||motionEditBusy} aiAvailable={!!provider.data?.active} onAI={()=>generateScene('refine-motion')} onApplied={()=>{data.reload();history.reload();}}
-                onUndo={canUndoMotionRefinement?async()=>{if(previousMotion&&confirm('Restore the previous motion as a new draft?'))await localMotion({operation:'undo',sourceRevision:previousMotion.revision});}:undefined}/>
+                onUndo={canUndoMotionRefinement?async()=>{if(previousMotion&&await ask({ title: 'Restore previous motion?', confirm: 'Restore', message: 'Restore the previous motion as a new draft?' }))await localMotion({operation:'undo',sourceRevision:previousMotion.revision});}:undefined}/>
             </fieldset>}
           </> : <p className="hint">Review and approve the layered artwork before asking for motion.</p>}
           </div>
@@ -1054,7 +1067,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <a className="btn btn-sm" href={url(`${path}/package/scene.svg?revision=${encodeURIComponent(item.revision)}`)} download={`scene-${item.revision.slice(0,8)}.svg`}>Download SVG</a>
                 {!!item.hasVideo && <a className="btn btn-sm" href={url(`${path}/package/scene.mp4?revision=${encodeURIComponent(item.revision)}`)} download={`scene-${item.revision.slice(0,8)}.mp4`}>Download MP4</a>}
                 <Btn small disabled={working} onClick={async () => {
-                  if(confirm('Restore this revision as a new draft for review?')) await mutate('restore', {sourceRevision:item.revision});
+                  if(await ask({ title: 'Restore this revision?', confirm: 'Restore', message: 'Restore this revision as a new draft for review?' })) await mutate('restore', {sourceRevision:item.revision});
                 }}>Restore as draft</Btn>
               </>}
             </li>)}</ul>
@@ -1114,6 +1127,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
         </section>}
         </div>
       </div>
+      {customSvg && <CustomSvgModal scene={index + 1} disabled={working} onSave={saveCustomSvg} onClose={() => setCustomSvg(null)} />}
       {artworkLightbox && record && revision && <Modal title={`Layered artwork · Scene ${index + 1}`} wide onClose={() => setArtworkLightbox(false)}>
         <img className="animated-artwork-full" src={visibleArtworkPreviewUrl} alt={`Full size layered artwork for scene ${index + 1}`} onError={handleArtworkPreviewError} />
       </Modal>}

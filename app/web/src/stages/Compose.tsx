@@ -9,6 +9,7 @@ import type { Artifact } from '../types';
 import { TimelinePlayer } from './TimelinePlayer';
 import { TrackEditor } from './TrackEditor';
 import { CaptionSlider, DirectionCard, useCinematic } from './Direction';
+import { ask } from '../ask';
 
 export function ComposeStage() {
   const { project } = useProject();
@@ -109,12 +110,12 @@ function Composition({ lang, format }: { lang: string; format: string }) {
 
   const build = async (effects?: string, look?: object | null) => {
     const call = (reopen: boolean) => api.post(`/artifacts/${comp.id}/build-timeline`, { reopen, effects, look });
-    try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && confirm('This composition is approved. Rebuild it?\n\nIts final render will need revision.')) await call(true); else throw e; }
+    try { await call(false); } catch (e: any) { if (e.code === 'PROTECTED' && await ask({ title: 'Rebuild approved composition?', confirm: 'Rebuild', message: 'This composition is approved. Rebuild it?\n\nIts final render will need revision.' })) await call(true); else throw e; }
     push('ok', 'Timeline built from the current script, narration, captions and visuals');
     done();
   };
   const startRender = async (variants: string[]) => {
-    const j = await api.post('/jobs', { kind: 'render_composition', project_id: project.id, artifact_id: comp.id, params: { compositionId: comp.id, variants, reopen: fin.state === 'approved' && confirm('The final render is approved. Render again?\n\nThe approved version stays in history.') } });
+    const j = await api.post('/jobs', { kind: 'render_composition', project_id: project.id, artifact_id: comp.id, params: { compositionId: comp.id, variants, reopen: fin.state === 'approved' && await ask({ title: 'Render again?', confirm: 'Render again', message: 'The final render is approved. Render again?\n\nThe approved version stays in history.' }) } });
     setJob(j);
   };
   const running = job && (job.state === 'queued' || job.state === 'running');

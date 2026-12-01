@@ -6,6 +6,7 @@ import { CategoryPicker } from '../stages/shared';
 import { useTopicFilter } from './TopicFilters';
 import { ProgressFooter } from '../progress';
 import { LANG_LABEL, formatName } from '../types';
+import { ask } from '../ask';
 
 const CONF: Record<string, { tone: 'good' | 'warn' | 'info'; label: string; help: string }> = {
   'well-documented': { tone: 'good', label: 'Well documented', help: 'Several reliable sources agree' },
@@ -54,7 +55,7 @@ export function ResearchWorkspace() {
 
   const start = async () => {
     if (!sessionStorage.getItem('wander-cc-research-ok')) {
-      if (!confirm('This runs Claude Code on this computer, using your Claude plan.\n\nIt can search the web and open pages, but it cannot read your files or run commands. Only the category, your search, your notes and the number of topics are sent.\n\nIt can take several minutes. Continue?')) return;
+      if (!await ask({ title: 'Start researching?', confirm: 'Start research', ai: true, message: 'This runs Claude Code on this computer, using your Claude plan.\n\nIt can search the web and open pages, but it cannot read your files or run commands. Only the category, your search, your notes and the number of topics are sent.\n\nIt can take several minutes.' })) return;
       sessionStorage.setItem('wander-cc-research-ok', '1');
     }
     await api.post('/studio/research/batches', { count, focus, notes, category });

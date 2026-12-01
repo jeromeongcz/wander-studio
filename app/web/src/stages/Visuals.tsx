@@ -6,6 +6,7 @@ import { useProject } from '../pages/Project';
 import { useAsync } from '../hooks';
 import { Btn, Card, CopyBtn, Empty, ErrorBox, Field, FilePick, Loading, Modal, Pill, Tabs, fmtBytes, useToast } from '../ui';
 import { ASSET_TYPES } from '../types';
+import { ask } from '../ask';
 
 const LICENSES = [['own', 'My own work'], ['cc0', 'CC0 / public domain dedication'], ['public-domain', 'Public domain'], ['cc-by', 'CC BY'], ['cc-by-sa', 'CC BY-SA'], ['cc-by-nc', 'CC BY-NC'], ['cc-by-nd', 'CC BY-ND'], ['stock-licensed', 'Licensed stock'], ['ai-generated', 'AI generated'], ['other', 'Other'], ['unknown', 'Unknown (cannot be approved)']];
 const tone = (s: string) => (s === 'approved' ? 'good' : s === 'rejected' ? 'bad' : 'warn');
@@ -63,7 +64,7 @@ function SceneRow({ index, scene, art, assets, onChanged, onPrompt, push }: any)
   const link = async (assetId: string) => {
     const call = (reopen: boolean) => api.put(`/scenes/${scene.scene_id}/assets`, { assets: [{ asset_id: assetId }], primary_asset_id: assetId, reopen, base_version_id: doc.data?.current_version_id ?? '' });
     try { await call(false); } catch (e: any) {
-      if (e.code === 'PROTECTED' && confirm('This scene visual is approved. Change it anyway?\n\nCompositions and renders using it will need revision.')) await call(true); else throw e;
+      if (e.code === 'PROTECTED' && await ask({ title: 'Change approved visual?', confirm: 'Change anyway', message: 'This scene visual is approved. Change it anyway?\n\nCompositions and renders using it will need revision.' })) await call(true); else throw e;
     }
     push('ok', 'Visual linked');
     onChanged(); doc.reload();
@@ -173,7 +174,7 @@ function AssetDetail({ id, onClose, onChanged }: { id: string; onClose: () => vo
   };
   const patch = (body: any, reopenMsg = true) => async () => {
     try { return await api.patch(`/assets/${id}`, body); } catch (e: any) {
-      if (e.code === 'PROTECTED' && reopenMsg && confirm(`${e.message}\n\nContinue? Scenes using this asset will need revision.`)) return api.patch(`/assets/${id}`, { ...body, reopen: true });
+      if (e.code === 'PROTECTED' && reopenMsg && await ask({ title: 'Change this asset?', confirm: 'Change asset', message: `${e.message} Scenes using this asset will need revision.` })) return api.patch(`/assets/${id}`, { ...body, reopen: true });
       throw e;
     }
   };
@@ -202,7 +203,7 @@ function AssetDetail({ id, onClose, onChanged }: { id: string; onClose: () => vo
           {license && <Btn onClick={act(patch({ license }), 'License saved')}>Save license</Btn>}
           <div className="row gap wrap">
             <Btn small disabled={a.approval_status !== 'approved' || a.scope !== 'project'} title="Make a copy available to your other projects" onClick={act(() => api.post(`/assets/${id}/promote`), 'Added to the shared library')}>Add to shared library</Btn>
-            <Btn small kind="danger" disabled={a.used_by.length > 0} title={a.used_by.length ? 'Unlink it from scenes first' : ''} onClick={async () => { if (!confirm('Delete this asset and its file?')) return; await api.del(`/assets/${id}`); push('ok', 'Deleted'); onClose(); onChanged(); }}>Delete</Btn>
+            <Btn small kind="danger" disabled={a.used_by.length > 0} title={a.used_by.length ? 'Unlink it from scenes first' : ''} onClick={async () => { if (!await ask({ title: 'Delete asset?', confirm: 'Delete', danger: true, message: 'Delete this asset and its file?' })) return; await api.del(`/assets/${id}`); push('ok', 'Deleted'); onClose(); onChanged(); }}>Delete</Btn>
           </div>
         </div>
       </div>

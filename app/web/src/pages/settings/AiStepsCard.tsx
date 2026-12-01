@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { Btn, Card, AiIcon } from '../../ui';
 import { AiAdvanced } from './AiAdvanced';
+import { ask } from '../../ask';
 
 const STEPS: { id: string; label: string; what: string }[] = [
   { id: 'research', label: 'Research', what: 'Finding and fact-checking topics' },
@@ -116,7 +117,7 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
   };
 
   const runCompare = async () => {
-    if (!confirm('Send the same small planning request (two short scenes) to the selected provider twice, once at low and once at high reasoning effort?\n\nIf the provider is Claude Code this uses your Claude plan. Nothing else is sent.')) return;
+    if (!await ask({ title: 'Compare effort levels?', confirm: 'Run comparison', ai: true, message: 'Send the same small planning request (two short scenes) to the selected provider twice, once at low and once at high reasoning effort?\n\nIf the provider is Claude Code this uses your Claude plan. Nothing else is sent.' })) return;
     setComparing(true); setCompare(null);
     try { setCompare(await api.post('/ai/compare', { confirm: true, candidates: [{ reasoning: 'low' }, { reasoning: 'high' }] })); } catch (e) { setMsg({ kind: 'error', text: e instanceof Error ? e.message : 'The comparison failed' }); } finally { setComparing(false); }
   };

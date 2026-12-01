@@ -126,7 +126,7 @@ export function CreativeConfigPanel({ defaultOpen = false }: { defaultOpen?: boo
     <div className="stack">
       {errors.map((e) => <div key={e} className="notice bad" role="alert">{e}</div>)}
 
-      <Section title="1. Video Configuration" open={defaultOpen} summary={`${lengthLabel(draft.seconds)} · ${scenes} scenes · ${formats.map((f) => FORMAT_LABEL[f] ?? f).join(', ')} · ${requiredLangs.map((l) => langName(l.code)).join(', ')}`}>
+      <Section title="1. Video Configuration" open summary={`${lengthLabel(draft.seconds)} · ${scenes} scenes · ${formats.map((f) => FORMAT_LABEL[f] ?? f).join(', ')} · ${requiredLangs.map((l) => langName(l.code)).join(', ')}`}>
         <fieldset className="choices">
           <legend>How long is the video?</legend>
           <div className="row gap wrap">
