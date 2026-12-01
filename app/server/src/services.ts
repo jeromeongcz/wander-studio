@@ -515,17 +515,21 @@ export class Studio {
     if (a.current_version_id) throw new EngineError('VALIDATION', 'This language already has a draft; edit it instead of reseeding');
     const { artifact: base, content: b } = this.baseOf(a);
     if (base.state !== 'approved' || !b) throw new EngineError('UNMET_DEPENDENCY', 'Approve the base script before adapting it');
-    const draft: ScriptContent = {
+    const r = this.engine.saveVersion(scriptLangId, this.copyOfBase(a.lang_code!, base, b), { actor: 'system' });
+    return { versionId: r.versionId };
+  }
+
+  /** A language draft that repeats the base script word for word, tied to the base version it was copied from. */
+  copyOfBase(lang: string, base: Artifact, b: ScriptContent): ScriptContent {
+    return {
       title: b.title,
-      lang: a.lang_code!,
+      lang,
       preset: b.preset,
       target_seconds: b.target_seconds,
       sections: b.sections.map((s) => ({ id: s.id, kind: s.kind, text: s.text })),
       source_version_id: base.current_version_id!,
       adaptation_notes: '',
     };
-    const r = this.engine.saveVersion(scriptLangId, draft, { actor: 'system' });
-    return { versionId: r.versionId };
   }
 
   adaptationPrompt(scriptLangId: string, notes?: string): string {

@@ -5,6 +5,7 @@ import { ulid } from '../../../shared/src/index.ts';
 import { mergeDrafts } from './direction-writer.ts';
 import { endingMotion } from '../studios/ending.ts';
 import { readSettings } from '../animation/service.ts';
+import { adaptLanguage } from './adapter.ts';
 import { artifactImpact } from '../scene-status.ts';
 import type { JobCtx } from '../jobs.ts';
 import type { Studio } from '../services.ts';
@@ -13,14 +14,16 @@ import type { AnimationDirectionContent } from '../studios/animation-direction.t
 import type { ScriptContent } from '../studios/script.ts';
 
 /**
- * Creative Studio: Script, Storyboard and Animation Direction as one connected plan (V3-UI-07).
+ * Creative Studio: Script, Languages, Storyboard and Animation Direction as one connected plan (V3-UI-07).
  * Nothing here is a new source of truth: it coordinates the existing writers and artifacts, which keep their own schemas, versions,
  * approvals and dependency edges. Scene ids come from the storyboard and are the same ids the direction plan uses. Planning only: no
  * artwork, rigging or animation is generated. AI output is never approved here.
  */
-export const CREATIVE_STAGES = ['script', 'storyboard', 'direction'] as const;
+// The languages stage drafts the version in the script's own language as an exact copy (no AI request) and asks the selected AI to adapt
+// the script into each other required language. Optional languages are left alone, so nothing is spent on them.
+export const CREATIVE_STAGES = ['script', 'languages', 'storyboard', 'direction'] as const;
 export type CreativeStage = (typeof CREATIVE_STAGES)[number];
-const LABEL: Record<CreativeStage, string> = { script: 'Script', storyboard: 'Storyboard', direction: 'Animation Direction' };
+const LABEL: Record<CreativeStage, string> = { script: 'Script', languages: 'Languages', storyboard: 'Storyboard', direction: 'Animation Direction' };
 
 export interface Snapshot {
   id: string; at: string;
@@ -67,8 +70,20 @@ export class CreativePlan {
     return CREATIVE_STAGES.filter((x) => (raw as string[]).includes(x));
   }
 
-  private artifactOf(stage: CreativeStage, p: ReturnType<CreativePlan['parts']>): Artifact {
-    return stage === 'script' ? p.base : stage === 'storyboard' ? p.sb : p.dir;
+  /** The language the base script is, or is about to be, written in. */
+  private baseLang(projectId: string, p: ReturnType<CreativePlan['parts']>, stages: CreativeStage[]): string {
+    const written = stages.includes('script') ? undefined : (this.s.engine.getContent(p.base.id) as ScriptContent | null)?.lang;
+    return written ?? this.s.engine.getProject(projectId).languages[0]!;
+  }
+
+  /** The artifacts a stage writes. */
+  private artifactsOf(projectId: string, stage: CreativeStage, p: ReturnType<CreativePlan['parts']>, stages: CreativeStage[]): Artifact[] {
+    if (stage === 'languages') {
+      const lang = this.baseLang(projectId, p, stages);
+      const optional = this.s.creativeConfig.config(projectId).optionalLanguages;
+      return p.langs.filter((l) => l.lang_code === lang || !optional.includes(l.lang_code ?? ''));
+    }
+    return [stage === 'script' ? p.base : stage === 'storyboard' ? p.sb : p.dir];
   }
 
   /** What running these stages would replace and what it would send back for revision. Reads only: no AI request, nothing changes. */
@@ -77,16 +92,17 @@ export class CreativePlan {
     const stages = this.stagesOf(o.stages);
     const sceneIds = Array.isArray(o.sceneIds) ? (o.sceneIds as string[]) : undefined;
     const seen = new Set<string>();
-    const downstream = stages.flatMap((st) => artifactImpact(this.s.engine, this.artifactOf(st, p).id)).filter((i) => !seen.has(i.id) && seen.add(i.id));
-    const items = stages.map((st) => {
-      const a = this.artifactOf(st, p);
-      return { stage: st, label: LABEL[st], artifact_id: a.id, state: a.state, has_content: !!a.current_version_id, approved: a.state === 'approved', scoped_to_scenes: st !== 'script' && sceneIds ? sceneIds.length : null };
+    const targets = stages.map((st) => ({ st, arts: this.artifactsOf(projectId, st, p, stages) })).filter((t) => t.arts.length);
+    const downstream = targets.flatMap((t) => t.arts.flatMap((a) => artifactImpact(this.s.engine, a.id))).filter((i) => !seen.has(i.id) && seen.add(i.id));
+    const items = targets.map(({ st, arts }) => {
+      const approved = arts.some((a) => a.state === 'approved');
+      return { stage: st, label: LABEL[st], artifact_id: arts[0]!.id, state: approved ? 'approved' : arts[0]!.state, has_content: arts.some((a) => !!a.current_version_id), approved, scoped_to_scenes: st !== 'script' && sceneIds ? sceneIds.length : null };
     });
     return {
       stages: items,
       replaces: items.filter((i) => i.has_content).map((i) => i.stage),
       needs_reopen: items.filter((i) => i.approved).map((i) => i.stage),
-      downstream: downstream.filter((d) => !stages.some((st) => this.artifactOf(st, p).id === d.id)),
+      downstream: downstream.filter((d) => !targets.some((t) => t.arts.some((a) => a.id === d.id))),
       note: 'Only artifacts that depend on a replaced stage are sent back for revision; a provider change alone invalidates nothing.',
     };
   }
@@ -116,13 +132,15 @@ export class CreativePlan {
       if (!sceneIds.every((id) => known.has(id))) bad('Unknown scene');
     }
     // existing work is replaced only on explicit confirmation, approved work only after reopening it
-    const existing = stages.filter((st) => this.artifactOf(st, p).current_version_id);
+    const existing = stages.filter((st) => this.artifactsOf(projectId, st, p, stages).some((a) => a.current_version_id));
     if (existing.length && o.replace !== true) bad(`${existing.map((x) => LABEL[x]).join(' and ')} already ${existing.length === 1 ? 'has' : 'have'} content. Confirm replacing it to continue.`, { replaces: existing });
-    const approved = stages.filter((st) => this.artifactOf(st, p).state === 'approved');
+    const approved = stages.filter((st) => this.artifactsOf(projectId, st, p, stages).some((a) => a.state === 'approved'));
     if (approved.length && o.reopen !== true) throw new EngineError('PROTECTED', `${approved.map((x) => LABEL[x]).join(' and ')} ${approved.length === 1 ? 'is' : 'are'} approved. Confirm reopening to replace ${approved.length === 1 ? 'it' : 'them'} (the approved version stays in history).`, { approved });
     const ais: Record<string, unknown> = {};
     if (stages.includes('script')) ais.script = this.s.pinAI('script', (o.ai?.script ?? undefined) as never);
     if (stages.includes('direction') && cfg.animatedSvg.mode !== 'static') ais.direction = this.s.pinAI('direction', (o.ai?.direction ?? undefined) as never);
+    const toAdapt = stages.includes('languages') && this.artifactsOf(projectId, 'languages', p, stages).some((l) => l.lang_code !== this.baseLang(projectId, p, stages));
+    if (toAdapt) ais.languages = this.s.pinAI('script', (o.ai?.script ?? undefined) as never);
     const snapshot = {
       id: ulid(), at: new Date().toISOString(),
       config: { seconds: cfg.seconds, scenes: cfg.picked, notes: cfg.notes, formats: cfg.formats, cinematic: cfg.cinematic, animatedSvg: cfg.animatedSvg, direction: { preset: cfg.direction.preset, intensity: cfg.direction.intensity }, languages: cfg.languages, ending: cfg.ending },
@@ -159,6 +177,33 @@ export class CreativePlan {
         });
         this.s.creativeConfig.markGenerated(projectId, 'script', snap.fingerprints.script);
         done.push({ stage, summary: r });
+      } else if (stage === 'languages') {
+        const base = this.s.engine.getContent(p.base.id) as ScriptContent | null;
+        if (!base) throw new EngineError('NO_VERSION', 'There is no script to draft language versions from');
+        const same = p.langs.filter((l) => l.lang_code === base.lang);
+        // which languages are required is part of the run's snapshot
+        const optional = new Set((cfg.languages ?? []).filter((l) => !l.required).map((l) => l.code));
+        const others = p.langs.filter((l) => l.lang_code !== base.lang);
+        const adapt = others.filter((l) => !optional.has(l.lang_code ?? ''));
+        // a missing or changed AI choice is refused before anything is written or sent
+        if (adapt.length && !prm.ais.languages) throw new EngineError('PROVIDER_ERROR', 'A language was added after this plan was queued. Start the languages step again.');
+        await ctx.checkpoint('creative:languages', { base: p.base.current_version_id }, async () => {
+          at(0.1, 'Copying the script into its own language version (no AI request).');
+          if (same.some((l) => l.state === 'approved') && !prm.reopen) throw new EngineError('PROTECTED', 'The language version is approved');
+          for (const l of same) this.s.engine.saveVersion(l.id, this.s.copyOfBase(base.lang, p.base, base), { actor: 'system', reopen: prm.reopen });
+          return { drafted: same.length };
+        });
+        for (const [n, l] of adapt.entries()) {
+          guard();
+          // one checkpoint per language, so a retry never pays again for a finished one
+          await ctx.checkpoint(`creative:languages:${l.lang_code}`, { base: p.base.current_version_id, pin: prm.ais.languages }, async () => {
+            const ai = this.s.resolvePinnedAI(prm.ais.languages, 'script');
+            at(0.2 + (0.8 * n) / adapt.length, `Adapting the script into ${this.s.getLocale(l.lang_code!)?.name ?? l.lang_code} with the selected AI provider.`);
+            await adaptLanguage(this.s, l.id, { ...ai, notes: cfg.notes || undefined, reopen: prm.reopen, signal: ctx.signal, jobId: ctx.job.id });
+            return { lang: l.lang_code };
+          });
+        }
+        done.push({ stage, summary: { drafted: same.length, adapted: adapt.map((l) => l.lang_code), requests: adapt.length, skipped_optional: others.filter((l) => !adapt.includes(l)).map((l) => l.lang_code) } });
       } else if (stage === 'storyboard') {
         const r = await ctx.checkpoint('creative:storyboard', { sceneIds: prm.sceneIds ?? null, snapshot: snap.fingerprints.storyboard }, async () => {
           const base = this.s.engine.getContent(p.base.id) as ScriptContent | null;

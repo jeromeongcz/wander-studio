@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Btn, Card, Field, Pill, useToast } from '../ui';
+import { ask } from '../ask';
 
 const TRAITS = ['face', 'hair', 'clothing', 'proportions', 'accessories'] as const;
 interface Sheet { id: string; name: string; traits: Record<string, any>; locks: Record<string, boolean>; views: Record<string, string>; rig_ref: string | null }
@@ -35,7 +36,7 @@ export function CharacterSheetsCard({ projectId, storyboardId }: { projectId: st
       <p className="muted small" style={{ marginTop: 0 }}>Describe each recurring character once. Their traits are added to the drawing request for every scene whose animation plan names them; locked traits are marked as not to change. Existing and approved scenes are not changed.</p>
       {sheets.length === 0 && !edit && <p className="muted small">No characters yet.</p>}
       <ul className="te-findings">
-        {sheets.map((s) => <li key={s.id}><span className="grow"><b>{s.name}</b> <span className="muted small">{Object.keys(s.locks).length ? `${Object.keys(s.locks).length} locked` : 'nothing locked'}{s.traits.palette?.length ? ` · ${s.traits.palette.length} colours` : ''}</span></span><Btn small kind="ghost" onClick={() => open(s)}>Edit</Btn><Btn small kind="danger" onClick={async () => { if (!confirm(`Delete the sheet for ${s.name}? Scenes already drawn are not changed.`)) return; try { await api.del(`/characters/${s.id}`); load(); } catch (e) { fail(e); } }}>Delete</Btn></li>)}
+        {sheets.map((s) => <li key={s.id}><span className="grow"><b>{s.name}</b> <span className="muted small">{Object.keys(s.locks).length ? `${Object.keys(s.locks).length} locked` : 'nothing locked'}{s.traits.palette?.length ? ` · ${s.traits.palette.length} colours` : ''}</span></span><Btn small kind="ghost" onClick={() => open(s)}>Edit</Btn><Btn small kind="danger" onClick={async () => { if (!await ask({ title: 'Delete character sheet?', confirm: 'Delete', danger: true, message: `Delete the sheet for ${s.name}? Scenes already drawn are not changed.` })) return; try { await api.del(`/characters/${s.id}`); load(); } catch (e) { fail(e); } }}>Delete</Btn></li>)}
       </ul>
       {edit && (
         <div className="form" aria-label="Character sheet" style={{ marginTop: 8 }}>

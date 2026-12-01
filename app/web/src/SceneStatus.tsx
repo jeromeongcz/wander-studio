@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAsync, useInterval } from './hooks';
-import { Btn, Icon, Modal, Pill, StateBadge, useToast } from './ui';
+import { Btn, Icon, Modal, Pill, StateBadge, useToast, AiIcon } from './ui';
 import type { Project } from './types';
 
 interface SceneRow { scene_id: string; index: number; title: string; asset_artifact_id: string | null; state: string; direction: 'animated' | 'static' | 'unplanned'; basis_recorded: boolean; stale: string[]; artwork_kept: boolean }
@@ -76,7 +76,24 @@ export function SceneStatus({ projectId }: { projectId: string }) {
       refresh();
     } catch (e) { fail(e); }
   };
-  const mark = (ok: boolean | null | undefined) => <span className={ok ? 'ss-ok' : 'ss-no'} aria-label={ok ? 'done' : 'not yet'}>{ok ? '✓' : '–'}</span>;
+  // each scene's own progress, from saved work only; a still scene has no rigging, motion or preview
+  const progressOf = (index: number, still: boolean, approved: boolean, sk: any, rec: any) => {
+    const steps: [string, boolean][] = [
+      ['Artwork', !!sk?.asset_id || !!rec?.svg],
+      ['Review', approved || sk?.state === 'approved' || !!rec?.artworkApproved],
+      ...(still ? [] : [['Rigging', !!rec?.rig], ['Motion', !!rec?.animation], ['Preview', rec?.state === 'rendered' || rec?.state === 'attached' || !!rec?.video]] as [string, boolean][]),
+      ['Approved', approved],
+    ];
+    const now = steps.findIndex(([, ok]) => !ok);
+    return (
+      <div className="ss-progress">
+        <span className="muted small">{steps.filter(([, ok]) => ok).length} of {steps.length} steps done{now >= 0 ? ` · next: ${steps[now]![0]}` : ''}</span>
+        <ol className="rv-track" aria-label={`Scene ${index + 1} progress`}>
+          {steps.map(([name, ok], k) => <li key={name} className={ok ? 'done' : k === now ? 'now' : ''} aria-current={k === now ? 'step' : undefined}>{name}</li>)}
+        </ol>
+      </div>
+    );
+  };
 
   const hits = regen?.impact?.filter((d) => d.would_revoke) ?? [];
   return (
@@ -87,17 +104,21 @@ export function SceneStatus({ projectId }: { projectId: string }) {
       </button>
       {open && (
         <div className="notif-panel ss-panel" role="dialog" aria-label="Scene status">
-          <div className="row gap notif-h"><strong className="grow">Scene status</strong><span className="muted small">{ready} of {scenes.length} ready</span></div>
+          <div className="ss-head">
+            <div className="row gap"><strong className="grow">Scene status</strong><Pill tone={ready === scenes.length ? 'good' : attention ? 'warn' : 'neutral'}>{ready} of {scenes.length} ready</Pill></div>
+            <div className="bar-prog" aria-hidden="true"><i style={{ width: `${(ready / scenes.length) * 100}%` }} /></div>
+          </div>
+          <div className="ss-scroll">
           {progress.data?.progress && tracked && (
             <div className="ss-batch small" role="status">
               <div className="row gap wrap"><b className="grow">Pictures: {progress.data.progress.done} of {progress.data.progress.total} saved</b>
-                {stopped && progress.data.progress.remaining.length > 0 && <button className="btn btn-sm btn-primary" onClick={() => retry(stopped)}>Retry the {progress.data.progress.remaining.length} unfinished</button>}</div>
+                {stopped && progress.data.progress.remaining.length > 0 && <button className="btn btn-sm btn-primary" onClick={() => retry(stopped)}><AiIcon /> Retry the {progress.data.progress.remaining.length} unfinished</button>}</div>
               <div className="bar-prog"><i style={{ width: `${(progress.data.progress.done / progress.data.progress.total) * 100}%` }} /></div>
               {stopped && <span className="muted">{stopped.state === 'cancelled' ? 'Cancelled.' : 'Stopped.'} Finished pictures are kept and are not redrawn.{stopped.error?.message ? ` ${stopped.error.message}` : ''}</span>}
             </div>
           )}
           {usageTotals.data && usageTotals.data.summary.calls > 0 && (
-            <p className="small muted" data-testid="ss-usage">
+            <p className="small muted ss-usage" data-testid="ss-usage">
               AI used on this project: {usageTotals.data.summary.by_stage.map((g) => `${g.stage} ${g.calls}× via ${g.provider}${g.model ? ` (${g.model})` : ''}`).join(', ')}
               {usage.data?.stages.some((x) => x.calls_left !== null || x.seconds_left !== null) ? '. Left in budget: ' + usage.data.stages.filter((x) => x.calls_left !== null || x.seconds_left !== null).map((x) => `${x.stage} ${[x.calls_left !== null ? `${x.calls_left} request(s)` : '', x.seconds_left !== null ? `${x.seconds_left}s` : ''].filter(Boolean).join(', ')}`).join('; ') : ''}
               {usageTotals.data.summary.calls_without_tokens ? '. Token counts are unavailable from this provider.' : ''}
@@ -110,36 +131,35 @@ export function SceneStatus({ projectId }: { projectId: string }) {
               const job = jobFor(s.scene_id);
               return (
                 <li key={s.scene_id}>
-                  <div className="row gap wrap"><b className="grow">{s.index + 1}. {s.title}</b>
-                    <Pill tone={s.direction === 'animated' ? 'info' : 'neutral'}>{s.direction === 'unplanned' ? 'no direction' : s.direction}</Pill>
+                  <div className="ss-title"><span className="ss-num" aria-hidden="true">{s.index + 1}</span><b title={s.title}>{s.title}</b></div>
+                  <div className="row gap wrap">
+                    <Pill tone={s.direction === 'animated' ? 'info' : 'neutral'}>{s.direction === 'animated' ? 'Animated per direction' : s.direction === 'static' ? 'Still per direction' : 'No direction yet'}</Pill>
                     <StateBadge state={s.state as never} /></div>
-                  <div className="ss-steps small" role="group" aria-label={`Scene ${s.index + 1} stages`}>
-                    <span>Artwork {mark(!!sk?.asset_id || !!rec?.svg)}</span>
-                    {s.direction !== 'static' && <><span>Rigging {mark(!!rec?.rig)}</span><span>Motion {mark(!!rec?.animation)}</span></>}
-                    <span>Approved {mark(s.state === 'approved')}</span>
-                  </div>
+                  {progressOf(s.index, s.direction === 'static', s.state === 'approved', sk, rec)}
                   {s.stale.length > 0 && <p className="small ss-warn">Out of step with its plan: {s.stale.join('. ')}.{s.artwork_kept ? ' Artwork can be kept.' : ''}</p>}
                   {job && (
                     <div className="row gap wrap small">
                       <span className="grow">{job.state === 'queued' ? (job.paused ? 'Paused' : 'Waiting') : 'Working'} · {elapsed(job.created_at)}{job.message ? ` · ${job.message}` : ''}</span>
                       <button className="btn btn-sm btn-danger" onClick={() => cancel(job)}>Cancel</button>
+                      {typeof job.progress === 'number' && job.state === 'running' && <progress className="ss-job" aria-label={`Scene ${s.index + 1} current job`} max={1} value={Math.max(0, Math.min(1, job.progress))} />}
                     </div>
                   )}
-                  <div className="row gap wrap small">
-                    <a href={`#/p/${projectId}/visuals#scene${s.index + 1}`} onClick={() => setOpen(false)}>Open scene</a>
-                    <button className="btn btn-sm" disabled={!!job || !sbId} title={job ? 'Work is already running on this scene' : 'Draw this scene’s picture again, after showing what it would change'} onClick={() => askRegenerate(s)}>Regenerate picture…</button>
-                    {job?.state === 'queued' && job.paused
+                  <div className="ss-actions">
+                    <a className="btn btn-sm" href={`#/p/${projectId}/visuals#scene${s.index + 1}`} onClick={() => setOpen(false)}>Open scene</a>
+                    <button className="btn btn-sm" disabled={!!job || !sbId} title={job ? 'Work is already running on this scene' : 'Draw this scene’s picture again, after showing what it would change'} onClick={() => askRegenerate(s)}><AiIcon /> Regenerate picture…</button>
+                    {job && (job.state === 'queued' && job.paused
                       ? <button className="btn btn-sm" onClick={() => control(job, 'resume')} title="Let this waiting work start again">Resume</button>
-                      : <button className="btn btn-sm" disabled={job?.state !== 'queued'} title={!job ? 'Nothing is waiting on this scene' : job.state === 'running' ? 'Running work cannot be paused: cancel it and finished pictures are kept' : 'Hold this waiting work until you resume it'} onClick={() => job && control(job, 'pause')}>Pause</button>}
-                    <button className="btn btn-sm" disabled={job?.state !== 'queued'} title={!job ? 'Nothing is waiting on this scene' : job.state === 'running' ? 'This work is already running' : 'Run this waiting work before the other waiting work (it does not interrupt what is running)'} onClick={() => job && control(job, 'prioritize')}>Prioritize</button>
+                      : <button className="btn btn-sm" disabled={job.state !== 'queued'} title={job.state === 'running' ? 'Running work cannot be paused: cancel it and finished pictures are kept' : 'Hold this waiting work until you resume it'} onClick={() => control(job, 'pause')}>Pause</button>)}
+                    {job?.state === 'queued' && <button className="btn btn-sm" title="Run this waiting work before the other waiting work (it does not interrupt what is running)" onClick={() => control(job, 'prioritize')}>Prioritize</button>}
                   </div>
                 </li>
               );
             })}
           </ul>
-          <div className="row gap wrap">
+          </div>
+          <div className="ss-foot">
             <button className="btn btn-sm" onClick={() => { setOpen(false); setFull(true); }}>Full status</button>
-            <a className="btn btn-sm" href={`#/p/${projectId}/visuals`} onClick={() => setOpen(false)}>Open Visuals &amp; Animation</a>
+            <a className="btn btn-sm btn-primary" href={`#/p/${projectId}/visuals`} onClick={() => setOpen(false)}>Open Visuals &amp; Animation</a>
           </div>
         </div>
       )}
@@ -152,7 +172,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
               {regen.scene.state === 'approved' && <div className="notice warn">This scene’s visual is approved. Drawing a new one revokes that approval; you approve it again afterwards.</div>}
               {hits.length > 0 ? <div className="notice warn"><strong>{hits.length} approved or in-review item{hits.length === 1 ? '' : 's'} would be marked “needs revision”:</strong> {hits.slice(0, 6).map((d) => d.label).join(', ')}{hits.length > 6 ? `, and ${hits.length - 6} more` : ''}.</div> : <p className="muted small" style={{ margin: 0 }}>Nothing that depends on this scene is approved yet.</p>}
               <p className="muted small" style={{ margin: 0 }}>Only the picture is redrawn. Rigging and motion are changed from the scene’s own panel (Open scene), which shows its own impact.</p>
-              <div className="row gap"><span className="grow" /><Btn onClick={() => setRegen(null)}>Cancel</Btn><Btn kind="primary" onClick={regenerate}>Regenerate picture</Btn></div>
+              <div className="row gap"><span className="grow" /><Btn onClick={() => setRegen(null)}>Cancel</Btn><Btn kind="primary" onClick={regenerate}><AiIcon /> Regenerate picture</Btn></div>
             </div>
           )}
         </Modal>

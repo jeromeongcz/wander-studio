@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { mkdtemp, readFile, rm, stat, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -240,4 +241,13 @@ test('citation redirects reapply address policy with a synthetic transport', asy
   });
   assert.deepEqual(calls, [source]);
   assert.equal(results.get(source)?.status, 'dead');
+});
+
+test('a test run without a temporary root is refused before it can write the real AI settings', () => {
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_TEST_CONTEXT: 'child-v8' };
+  delete env.WANDER_ROOT;
+  const module = new URL('../src/llm-settings.ts', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(module)}); await m.writeLLMSettings({});`], { env, encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /Refusing to write the real AI settings file/);
 });

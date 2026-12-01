@@ -4,6 +4,7 @@ import { useProject } from '../pages/Project';
 import { useAsync } from '../hooks';
 import { Btn, Card, CopyBtn, Empty, Field, Loading, Pill, Tabs, fmtBytes, useToast } from '../ui';
 import { langName } from '../types';
+import { ask } from '../ask';
 
 export function PublishStage() {
   const { project } = useProject();
@@ -69,7 +70,7 @@ function Kit({ lang }: { lang: string }) {
   return (
     <Card title="Publishing kit" actions={<>
       <Btn small onClick={async () => setPrompt((await api.get(`/projects/${project.id}/kit/${lang}/prompt`)).prompt)}>Prompt for my own AI</Btn>
-      <Btn small kind="primary" onClick={async () => { if (k && !confirm('Replace the current kit with a fresh draft?')) return; await api.post(`/projects/${project.id}/kit/${lang}/generate`); push('ok', 'Draft generated from your script'); kit.reload(); }}>{k ? 'Regenerate draft' : 'Generate draft'}</Btn>
+      <Btn small kind="primary" onClick={async () => { if (k && !await ask({ title: 'Regenerate the draft?', confirm: 'Regenerate', message: 'Replace the current kit with a fresh draft?' })) return; await api.post(`/projects/${project.id}/kit/${lang}/generate`); push('ok', 'Draft generated from your script'); kit.reload(); }}>{k ? 'Regenerate draft' : 'Generate draft'}</Btn>
     </>}>
       {kit.loading && !kit.data && !k && <Loading />}
       {!k && !kit.loading && <Empty>Generate a draft of titles, description, tags, hashtags and comment ideas from your {langName(lang)} script. It uses only what the script says. Edit everything before you publish.</Empty>}

@@ -1,4 +1,4 @@
-import { WORKFLOW_STAGES, PROFILES, validateWorkflow, validateAssignment, resolveAssignment, type WorkflowStage } from '../workflow.ts';
+import { WORKFLOW_STAGES, PROFILES, validateWorkflow, validateAssignment, resolveAssignment, sameWorkflow, type WorkflowStage } from '../workflow.ts';
 import { publicProviderConfig } from '../redact.ts';
 import { join } from 'node:path';
 import { EngineError } from '../engine.ts';
@@ -97,6 +97,7 @@ export function registerLlmRoutes(app: FastifyInstance, { studio, registry, llm,
     const settings=validateWorkflow(b.settings);
     for(const [provider,value] of Object.entries(settings.providers)){
       registry.get(provider);
+      if(sameWorkflow(value,studio.ai.settings?.providers[provider]))continue; // unchanged entries were checked when saved
       const catalog=studio.ai.catalogs.get(provider)??[];
       for(const p of Object.values(value.profiles))if(p)for(const assignment of [p.global,...Object.keys(p.stages).map(stage=>resolveAssignment(p,stage as WorkflowStage))])if(assignment){
         if(assignment.model&&!catalog.some(m=>m.id===assignment.model))throw new EngineError('MODEL_UNAVAILABLE','Refresh available models before saving exact workflow assignments');
