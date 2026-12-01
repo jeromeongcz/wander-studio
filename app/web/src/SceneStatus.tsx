@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAsync, useInterval } from './hooks';
-import { Btn, Icon, Modal, Pill, StateBadge, useToast } from './ui';
+import { Btn, Icon, Modal, Pill, StateBadge, useToast, AiIcon } from './ui';
 import type { Project } from './types';
 
 interface SceneRow { scene_id: string; index: number; title: string; asset_artifact_id: string | null; state: string; direction: 'animated' | 'static' | 'unplanned'; basis_recorded: boolean; stale: string[]; artwork_kept: boolean }
@@ -91,7 +91,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
           {progress.data?.progress && tracked && (
             <div className="ss-batch small" role="status">
               <div className="row gap wrap"><b className="grow">Pictures: {progress.data.progress.done} of {progress.data.progress.total} saved</b>
-                {stopped && progress.data.progress.remaining.length > 0 && <button className="btn btn-sm btn-primary" onClick={() => retry(stopped)}>Retry the {progress.data.progress.remaining.length} unfinished</button>}</div>
+                {stopped && progress.data.progress.remaining.length > 0 && <button className="btn btn-sm btn-primary" onClick={() => retry(stopped)}><AiIcon /> Retry the {progress.data.progress.remaining.length} unfinished</button>}</div>
               <div className="bar-prog"><i style={{ width: `${(progress.data.progress.done / progress.data.progress.total) * 100}%` }} /></div>
               {stopped && <span className="muted">{stopped.state === 'cancelled' ? 'Cancelled.' : 'Stopped.'} Finished pictures are kept and are not redrawn.{stopped.error?.message ? ` ${stopped.error.message}` : ''}</span>}
             </div>
@@ -127,7 +127,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
                   )}
                   <div className="row gap wrap small">
                     <a href={`#/p/${projectId}/visuals#scene${s.index + 1}`} onClick={() => setOpen(false)}>Open scene</a>
-                    <button className="btn btn-sm" disabled={!!job || !sbId} title={job ? 'Work is already running on this scene' : 'Draw this scene’s picture again, after showing what it would change'} onClick={() => askRegenerate(s)}>Regenerate picture…</button>
+                    <button className="btn btn-sm" disabled={!!job || !sbId} title={job ? 'Work is already running on this scene' : 'Draw this scene’s picture again, after showing what it would change'} onClick={() => askRegenerate(s)}><AiIcon /> Regenerate picture…</button>
                     {job?.state === 'queued' && job.paused
                       ? <button className="btn btn-sm" onClick={() => control(job, 'resume')} title="Let this waiting work start again">Resume</button>
                       : <button className="btn btn-sm" disabled={job?.state !== 'queued'} title={!job ? 'Nothing is waiting on this scene' : job.state === 'running' ? 'Running work cannot be paused: cancel it and finished pictures are kept' : 'Hold this waiting work until you resume it'} onClick={() => job && control(job, 'pause')}>Pause</button>}
@@ -152,7 +152,7 @@ export function SceneStatus({ projectId }: { projectId: string }) {
               {regen.scene.state === 'approved' && <div className="notice warn">This scene’s visual is approved. Drawing a new one revokes that approval; you approve it again afterwards.</div>}
               {hits.length > 0 ? <div className="notice warn"><strong>{hits.length} approved or in-review item{hits.length === 1 ? '' : 's'} would be marked “needs revision”:</strong> {hits.slice(0, 6).map((d) => d.label).join(', ')}{hits.length > 6 ? `, and ${hits.length - 6} more` : ''}.</div> : <p className="muted small" style={{ margin: 0 }}>Nothing that depends on this scene is approved yet.</p>}
               <p className="muted small" style={{ margin: 0 }}>Only the picture is redrawn. Rigging and motion are changed from the scene’s own panel (Open scene), which shows its own impact.</p>
-              <div className="row gap"><span className="grow" /><Btn onClick={() => setRegen(null)}>Cancel</Btn><Btn kind="primary" onClick={regenerate}>Regenerate picture</Btn></div>
+              <div className="row gap"><span className="grow" /><Btn onClick={() => setRegen(null)}>Cancel</Btn><Btn kind="primary" onClick={regenerate}><AiIcon /> Regenerate picture</Btn></div>
             </div>
           )}
         </Modal>

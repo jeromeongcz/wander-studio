@@ -12,7 +12,7 @@ import type { AnimatedSvgSettings } from './AnimatedSvg';
 import { PROFILE_LABEL } from './AnimationDirection';
 
 /**
- * The one project configuration for Creative Studio, shared by the Plan tab and the Script tab (and anything else that mounts inside the
+ * The one project configuration for Creative Studio, used by the Plan tab (and anything else that mounts inside the
  * provider). Everything is read from, and saved to, the server's `/creative/config`, which stores each value in exactly one place. Nothing
  * here regenerates content; settings only take effect when a generation starts.
  */
@@ -176,7 +176,7 @@ export function CreativeConfigPanel({ defaultOpen = false }: { defaultOpen?: boo
         </fieldset>
       </Section>
 
-      <Section title="Ending Style" open={defaultOpen} summary={server.ending_styles.find((e) => e.id === draft.ending)?.label ?? 'Automatic'}>
+      <Section title="2. Ending Style" open={defaultOpen} summary={server.ending_styles.find((e) => e.id === draft.ending)?.label ?? 'Automatic'}>
         <div className="stack" role="radiogroup" aria-label="Ending style">
           <p className="hint" style={{ margin: 0 }}>How the final scene ends. A call to action is never added unless you choose it. Changing this does not regenerate anything; re-run the script, storyboard or the closing scene to apply it.</p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 8 }}>
@@ -190,20 +190,20 @@ export function CreativeConfigPanel({ defaultOpen = false }: { defaultOpen?: boo
         </div>
       </Section>
 
-      <Section title="2. Cinematic Direction" open={defaultOpen} summary={[draft.cinematic.camera, draft.cinematic.style, draft.cinematic.transition].join(' / ')}>
+      <Section title="3. Cinematic Direction" open={defaultOpen} summary={[draft.cinematic.camera, draft.cinematic.style, draft.cinematic.transition].join(' / ')}>
         {options.data ? <CinematicDirectionFields opts={options.data} value={draft.cinematic} onChange={(v) => set({ cinematic: v })} onDone={(v) => set({ cinematic: v })} /> : options.error ? <div className="notice bad">{options.error.message}</div> : <Loading />}
       </Section>
 
-      <Section title="3. Illustration & Animation Quality" open={defaultOpen} summary={`${MODE_LABEL[a.mode]} · ${a.quality} · ${a.style} · ${a.complexity} · ${a.fps} FPS`}>
+      <Section title="4. Illustration & Animation Quality" open={defaultOpen} summary={`${MODE_LABEL[a.mode]} · ${a.quality} · ${a.style} · ${a.complexity} · ${a.fps} FPS`}>
         <AnimatedSvgSettingsFields value={a} change={(v) => set({ animatedSvg: v })} parts={['quality']} legend={null} />
         <p className="hint" style={{ margin: 0 }}>Static SVG is the default. Quality, frame rate, strategy and detail are saved now and used in Visuals &amp; Animation; nothing is drawn or animated in Creative Studio.</p>
       </Section>
 
-      <Section title="4. Animation Capabilities" summary={[a.character && 'characters', a.environment && 'environment', a.dialogue && 'dialogue and lip-sync', a.camera && 'camera', a.advancedShading && 'advanced shading', a.visualReview && 'rendered review', a.reuseApproved && 'reuse approved'].filter(Boolean).join(', ') || 'none'}>
+      <Section title="5. Animation Capabilities" summary={[a.character && 'characters', a.environment && 'environment', a.dialogue && 'dialogue and lip-sync', a.camera && 'camera', a.advancedShading && 'advanced shading', a.visualReview && 'rendered review', a.reuseApproved && 'reuse approved'].filter(Boolean).join(', ') || 'none'}>
         <AnimatedSvgSettingsFields value={a} change={(v) => set({ animatedSvg: v })} parts={['capabilities']} legend={null} />
       </Section>
 
-      <Section title="5. Animation Direction Preferences" summary={`${PROFILE_LABEL[server.direction.preset as keyof typeof PROFILE_LABEL] ?? server.direction.preset} · ${draft.direction.intensity} intensity`}>
+      <Section title="6. Animation Direction Preferences" summary={`${PROFILE_LABEL[server.direction.preset as keyof typeof PROFILE_LABEL] ?? server.direction.preset} · ${draft.direction.intensity} intensity`}>
         {server.direction.source === 'direction' ? (
           <p className="small" style={{ margin: 0 }}>This project's animation direction already has its own profile ({PROFILE_LABEL[server.direction.preset as keyof typeof PROFILE_LABEL] ?? server.direction.preset}, {server.direction.intensity} intensity). Change it in the <a href={`#/p/${project.id}/direction`}>Animation Direction</a> tab so a plan you edited is never changed from here.</p>
         ) : (
@@ -215,7 +215,7 @@ export function CreativeConfigPanel({ defaultOpen = false }: { defaultOpen?: boo
         <p className="hint" style={{ margin: 0 }}>Character, environment and camera motion and dialogue are set under Animation Capabilities. Secondary motion, physics, timing and choreography, joints, layers and masks, and the rigging and artwork requirements are planned per scene in the {dirDoc ? <a href={`#/p/${project.id}/direction`}>Animation Direction</a> : 'Animation Direction'} tab.</p>
       </Section>
 
-      <Section title="6. Advanced Generation Settings" summary={`${a.maxRevisions ?? 1} correction${(a.maxRevisions ?? 1) === 1 ? '' : 's'}${a.textOutputTokenLimit ? ` · ${a.textOutputTokenLimit} tokens` : ''}`}>
+      <Section title="7. Advanced Generation Settings" summary={`${a.maxRevisions ?? 1} correction${(a.maxRevisions ?? 1) === 1 ? '' : 's'}${a.textOutputTokenLimit ? ` · ${a.textOutputTokenLimit} tokens` : ''}`}>
         <AnimatedSvgSettingsFields value={a} change={(v) => set({ animatedSvg: v })} parts={['advanced']} legend={null} />
         {server.provider_notes.map((n) => <div key={n} className="notice warn" role="status">{n}</div>)}
         <details className="stack">
@@ -225,28 +225,12 @@ export function CreativeConfigPanel({ defaultOpen = false }: { defaultOpen?: boo
         </details>
       </Section>
 
-      <Section title="7. Additional Writer Instructions" open={defaultOpen} summary={draft.notes ? `${draft.notes.length}/600 characters` : 'none'}>
+      <Section title="8. Additional Writer Instructions" open={defaultOpen} summary={draft.notes ? `${draft.notes.length}/600 characters` : 'none'}>
         <Field label="Tone, audience, narration, storytelling, visual presentation or other requirements (optional)" wide>
           <textarea rows={3} maxLength={600} aria-label="Additional writer instructions" value={draft.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="e.g. mysterious tone, aimed at teenagers, narrator speaks to the viewer, painterly illustration style" />
         </Field>
         <p className="hint" style={{ margin: 0 }}>Sent to the writer with the topic, length, language and cinematic direction. {draft.notes.length}/600.</p>
       </Section>
-    </div>
-  );
-}
-
-/** Save/discard bar for the shared draft. Generation saves first, so this is only needed to keep settings without generating. */
-export function ConfigSaveBar() {
-  const { dirty, errors, save, discard, saving, server } = useCreativeConfig();
-  const { push } = useToast();
-  return (
-    <div className="row gap wrap" style={{ alignItems: 'center' }}>
-      <Btn disabled={!dirty || !!errors.length || saving} onClick={async () => { if (await save()) push('ok', 'Configuration saved. Nothing was regenerated.'); }}>{saving ? 'Saving…' : 'Save configuration'}</Btn>
-      {dirty && <Btn kind="ghost" onClick={discard}>Discard changes</Btn>}
-      <span className="muted small">{dirty ? 'Unsaved changes' : server?.saved ? 'Saved' : 'Using defaults (not saved yet)'}</span>
-      {server && (server.stale.script || server.stale.storyboard || server.stale.direction) && (
-        <Pill tone="warn">{[server.stale.script && 'script', server.stale.storyboard && 'storyboard', server.stale.direction && 'motion plan'].filter(Boolean).join(', ')} made with other settings</Pill>
-      )}
     </div>
   );
 }

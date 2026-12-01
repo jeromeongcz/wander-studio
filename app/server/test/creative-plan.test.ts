@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Engine } from '../src/engine.ts';
 import { openDb } from '../src/db.ts';
-import { createProject } from '../src/pipeline.ts';
+import { addLanguage, createProject } from '../src/pipeline.ts';
+import { parseAdaptation } from '../src/research/adapter.ts';
 import { Studio } from '../src/services.ts';
 import { LLMProviderRegistry } from '../src/providers/llm/registry.ts';
 import { newResearchContent } from '../src/studios/research.ts';
@@ -10,10 +11,16 @@ import type { TextLLMProvider } from '../src/providers/llm/types.ts';
 
 const sections = (n: number) => ({ title: 'Story', visual_style: 'dark_folklore', characters: [], sections: Array.from({ length: n }, (_, i) => ({ kind: i === 0 ? 'hook' : i === n - 1 ? 'cta' : 'main', text: `Scene ${i} of the old lantern story.`, visual: { setting: `place ${i}`, action: 'a lantern sways' }, animation_plan: { mode: 'animated', duration: 3, beats: [{ start: 0, end: 2, actor: 'keeper', action: 'lifts the lantern' }] } })) });
 
-function rig(opts: { scenes?: number; failDirectionOnce?: boolean; gate?: Promise<void> } = {}) {
-  const calls = { script: 0, direction: 0, failed: false };
+function rig(opts: { scenes?: number; failDirectionOnce?: boolean; gate?: Promise<void>; badAdaptOnce?: boolean } = {}) {
+  const calls = { script: 0, direction: 0, adapt: 0, failed: false };
   const mk = (id: string): TextLLMProvider => ({ id, name: id, kind: 'text', terms: {}, async healthCheck() { return { ok: true, detail: 'ok', checkedAt: '' }; },
     async generateText(a: { prompt: string }) {
+      if (a.prompt.startsWith('You are adapting')) {
+        calls.adapt++;
+        if (opts.badAdaptOnce && calls.adapt === 1) return JSON.stringify({ sections: [] });
+        const source = JSON.parse(a.prompt.slice(a.prompt.indexOf('Source sections:') + 'Source sections:'.length));
+        return JSON.stringify({ sections: source.map((s: any) => ({ id: s.id, kind: s.kind, text: `Adapted: ${s.text}` })) });
+      }
       if (/scene_id "/.test(a.prompt)) {
         calls.direction++;
         if (opts.failDirectionOnce && !calls.failed) { calls.failed = true; throw Object.assign(new Error('slow down'), { code: 'RATE_LIMITED' }); }
@@ -34,11 +41,11 @@ function rig(opts: { scenes?: number; failDirectionOnce?: boolean; gate?: Promis
   return { engine, studio, p, art, calls, run, registry };
 }
 
-test('Generate All writes the script, storyboard and direction on shared scene ids, and approves nothing', async () => {
+test('Generate All writes the script, its language version, storyboard and direction on shared scene ids, and approves nothing', async () => {
   const t = rig();
   const r = await t.run();
   assert.equal(r.job.state, 'succeeded', JSON.stringify(r.job.error));
-  for (const k of ['script_base', 'storyboard', 'animation_direction']) assert.notEqual(t.art(k).state, 'approved', `${k} must wait for the person`);
+  for (const k of ['script_base', 'script_lang', 'storyboard', 'animation_direction']) assert.notEqual(t.art(k).state, 'approved', `${k} must wait for the person`);
   const sb = t.engine.getContent(t.art('storyboard').id) as any;
   const dir = t.engine.getContent(t.art('animation_direction').id) as any;
   assert.equal(sb.scenes.length, 4);
@@ -46,7 +53,9 @@ test('Generate All writes the script, storyboard and direction on shared scene i
   assert.equal(t.calls.script, 1);
   assert.ok(t.calls.direction >= 1);
   assert.equal((t.engine.db.prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE stage = 'script'").get() as any).n, 1);
-  assert.deepEqual((r.job.result as any).stages.map((x: any) => x.stage), ['script', 'storyboard', 'direction']);
+  assert.deepEqual((r.job.result as any).stages.map((x: any) => x.stage), ['script', 'languages', 'storyboard', 'direction']);
+  const words = (k: string) => (t.engine.getContent(t.art(k).id) as any).sections.map((s: any) => [s.id, s.text]);
+  assert.deepEqual(words('script_lang'), words('script_base'), 'the same-language version repeats the script');
   // no artwork was made
   assert.equal(t.engine.list(t.p, { kind: 'scene_asset' }).filter((a) => a.current_version_id).length, 0);
 });
@@ -122,23 +131,16 @@ test('Approve Creative Plan approves in dependency order and stops at the first 
   const t = rig();
   await t.run({ seconds: 20, scenes: 4 });
   const states = () => ['script_base', 'script_lang', 'storyboard', 'animation_direction'].map((k) => t.art(k).state);
-  assert.deepEqual(states(), ['in_progress', 'not_started', 'in_progress', 'in_progress'], 'generation approved nothing');
-  const first = await t.studio.creative.approve(t.p);
-  assert.deepEqual(first.approved, ['Base script']);
-  assert.match(first.stopped!.label, /Script \(en\)/, 'stopped at the language version, which has no content yet');
-  assert.deepEqual(states(), ['approved', 'not_started', 'in_progress', 'in_progress'], 'nothing after the blocker was approved');
-  t.studio.seedFromBase(t.art('script_lang').id);
-  const second = await t.studio.creative.approve(t.p);
-  assert.equal(second.stopped, null);
-  assert.deepEqual(second.approved, ['Script (en)', 'Storyboard', 'Animation direction']);
+  assert.deepEqual(states(), ['in_progress', 'in_progress', 'in_progress', 'in_progress'], 'generation approved nothing');
+  const done = await t.studio.creative.approve(t.p);
+  assert.equal(done.stopped, null);
+  assert.deepEqual(done.approved, ['Base script', 'Script (en)', 'Storyboard', 'Animation direction']);
   assert.deepEqual(states(), ['approved', 'approved', 'approved', 'approved']);
 });
 
 test('edits invalidate only what depends on them: a storyboard camera edit leaves the script approved, a script edit sends the plan back, a provider change alone changes nothing', async () => {
   const t = rig();
   await t.run({ seconds: 20, scenes: 4 });
-  await t.studio.creative.approve(t.p);
-  t.studio.seedFromBase(t.art('script_lang').id);
   const done = await t.studio.creative.approve(t.p);
   assert.equal(done.stopped, null);
   const states = () => Object.fromEntries(['script_base', 'script_lang', 'storyboard', 'animation_direction'].map((k) => [k, t.art(k).state]));
@@ -196,4 +198,44 @@ test('changing one scene\'s timing keeps every other scene, the script and the o
   assert.equal(JSON.stringify(t.engine.getContent(t.art('script_base').id)), script);
   assert.equal(JSON.stringify(t.engine.getContent(t.art('animation_direction').id)), dir, 'the motion plans were not regenerated');
   assert.equal(t.calls.script + t.calls.direction, 2);
+});
+
+test('each other required language is adapted by the AI, checked against the script, and left unapproved; optional ones are not sent', async () => {
+  const t = rig();
+  addLanguage(t.engine, t.p, 'taglish');
+  addLanguage(t.engine, t.p, 'tl');
+  t.studio.creativeConfig.save(t.p, { optionalLanguages: ['tl'] });
+  const r = await t.run({ seconds: 20, scenes: 4 });
+  assert.equal(r.job.state, 'succeeded', JSON.stringify(r.job.error));
+  assert.equal(t.calls.adapt, 1);
+  const byLang = Object.fromEntries(t.engine.list(t.p, { kind: 'script_lang' }).map((a) => [a.lang_code, a]));
+  const text = (id: string) => (t.engine.getContent(id) as any).sections.map((s: any) => s.text);
+  assert.ok(text(byLang.taglish!.id).every((x: string) => x.startsWith('Adapted: ')));
+  assert.equal(byLang.taglish!.state, 'in_progress');
+  assert.equal(byLang.tl!.current_version_id, null);
+  assert.equal((await t.studio.creative.approve(t.p)).stopped, null);
+});
+
+test('a failed adaptation saves nothing for that language, and a retry asks only for what is missing', async () => {
+  const t = rig({ badAdaptOnce: true });
+  addLanguage(t.engine, t.p, 'taglish');
+  const first = await t.run({ seconds: 20, scenes: 4 });
+  assert.equal(first.job.state, 'failed');
+  const lang = () => t.engine.list(t.p, { kind: 'script_lang' }).find((a) => a.lang_code === 'taglish')!;
+  assert.equal(lang().current_version_id, null);
+  const again = t.studio.jobs.retry(first.job.id);
+  await t.studio.jobs.idle();
+  assert.equal(t.studio.jobs.get(again.id).state, 'succeeded', JSON.stringify(t.studio.jobs.get(again.id).error));
+  assert.ok(lang().current_version_id);
+  assert.deepEqual([t.calls.script, t.calls.adapt], [1, 2]);
+});
+
+test('an adaptation must keep the sections and figures and cannot just repeat the script', () => {
+  const base = { title: 'T', lang: 'en', preset: 'short_lt30', sections: [{ id: 's1', kind: 'hook', text: 'It has 1,000 arms.' }, { id: 's2', kind: 'closing', text: 'The end.' }] } as never;
+  const answer = (a: string, b: string, ids = ['s1', 's2']) => JSON.stringify({ sections: [{ id: ids[0], text: a }, { id: ids[1], text: b }] });
+  assert.equal(parseAdaptation(answer('May 1000 itong braso.', 'Wakas.'), base).length, 2);
+  assert.throws(() => parseAdaptation(answer('Marami itong braso.', 'Wakas.'), base), /does not match/);
+  assert.throws(() => parseAdaptation(answer('May 1000 braso.', ''), base), /does not match/);
+  assert.throws(() => parseAdaptation(answer('May 1000 braso.', 'Wakas.', ['s2', 's1']), base), /same sections/);
+  assert.throws(() => parseAdaptation(answer('It has 1,000 arms.', 'The end.'), base), /untranslated/);
 });

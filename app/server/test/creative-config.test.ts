@@ -126,11 +126,7 @@ test('Visuals & Animation stays blocked until the whole creative plan is approve
   assert.equal(t.cfg.gate(t.p).complete, false);
   assert.throws(() => t.studio.approve(sceneAsset.id), (e: any) => e.code === 'UNMET_DEPENDENCY' && /Creative Studio/.test(e.message), 'a direct approval of scene artwork is refused');
   assert.throws(() => t.studio.sketches.start(t.art('storyboard').id), (e: any) => e.code === 'UNMET_DEPENDENCY', 'drawing is refused too');
-  const first = await t.studio.creative.approve(t.p); // approves the base script, then stops at the language version with no content
-  assert.equal(first.stopped?.label, 'Script (en)');
-  assert.equal(t.cfg.gate(t.p).complete, false, 'still blocked while a required language is missing');
-  t.studio.seedFromBase(t.art('script_lang').id);
-  assert.equal((await t.studio.creative.approve(t.p)).stopped, null);
+  assert.equal((await t.studio.creative.approve(t.p)).stopped, null); // the same-language version was drafted by the plan
   assert.equal(t.cfg.gate(t.p).complete, true);
   const st = t.cfg.status(t.p);
   assert.equal(`${st.completed}/${st.total}`, '5/5');
@@ -144,7 +140,6 @@ test('Visuals & Animation stays blocked until the whole creative plan is approve
   assert.throws(() => t.studio.approve(sceneAsset.id), (e: any) => e.code === 'UNMET_DEPENDENCY');
   assert.equal(t.engine.list(t.p, { kind: 'scene_asset' }).every((a) => !a.current_version_id), true, 'no artwork existed or was removed');
   // approving the plan again restores it
-  t.studio.seedFromBase; // language version is kept; resume the stale ones
   const again = await t.studio.creative.approve(t.p);
   assert.equal(again.stopped, null, JSON.stringify(again));
   assert.equal(t.cfg.gate(t.p).complete, true);
@@ -152,7 +147,7 @@ test('Visuals & Animation stays blocked until the whole creative plan is approve
 
 test('an optional language is a valid bypass, and the base language can never be optional', async () => {
   const t = rig({ languages: ['en', 'tl'] });
-  await t.run({ config: { seconds: 20, scenes: 4, animatedSvg: { mode: 'static' } } });
+  await t.run({ stages: ['script', 'storyboard', 'direction'], config: { seconds: 20, scenes: 4, animatedSvg: { mode: 'static' } } }); // no language drafts
   await t.studio.creative.approve(t.p); // approves the base script, then stops at the first language version with no content
   t.studio.seedFromBase(t.art('script_lang', 'en').id);
   await t.studio.creative.approve(t.p); // approves English, storyboard and direction as far as it can

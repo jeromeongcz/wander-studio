@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,ApiError} from '../api';
-import {Btn,Field,useToast} from '../ui';
+import { Btn, Field, useToast, AiIcon } from '../ui';
 
 type Props={path:string;revision:string;duration:number;layers:string[];topLayers:string[];targets:string[];setTargets:(ids:string[])=>void;mode:'engine'|'ai';setMode:(mode:'engine'|'ai')=>void;brief:string;setBrief:(v:string)=>void;working:boolean;aiAvailable:boolean;onAI:()=>Promise<void>;onApplied:()=>void;onUndo?:()=>Promise<void>};
 export function MotionCorrectionPanel(p:Props){
@@ -40,7 +40,7 @@ export function MotionCorrectionPanel(p:Props){
       <p>Semantic instructions, gesture redesign and AI intensity enhancement all use the saved Motion Correction &amp; Enhancement process assignment, including temporary overrides and budget/free-only rules.</p>
       <Field label="Correction instructions"><textarea rows={3} maxLength={3000} value={p.brief} onChange={e=>p.setBrief(e.target.value)}/></Field>
       {scope==='scene'&&<p className="notice warn">AI correction is limited to six explicitly selected targets. Choose selected-layer scope; scene-wide correction is available locally.</p>}
-      <Btn disabled={p.working||!p.aiAvailable||scope!=='selected'||!p.targets.length} onClick={p.onAI}>Confirm AI-assisted correction</Btn>
+      <Btn disabled={p.working||!p.aiAvailable||scope!=='selected'||!p.targets.length} onClick={p.onAI}><AiIcon /> Confirm AI-assisted correction</Btn>
     </>:<>
       <Field label="Local operation"><select value={operation} disabled={busy||p.working} onChange={e=>{setOperation(e.target.value);if(e.target.value!=='adjust'){setScope('selected');p.setTargets([]);}invalidate();}}><option value="adjust">Adjust existing motion</option><option value="float">Add secondary float</option><option value="sway">Add rigged sway</option><option value="parallax">Add depth-assigned parallax</option></select></Field>
       <div className="form">

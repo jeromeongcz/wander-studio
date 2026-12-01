@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
-import { Btn, Card, CopyBtn, Empty, Field, Icon, Loading, Modal, Pill, Tabs, useToast } from '../ui';
+import { Btn, Card, CopyBtn, Empty, Field, Icon, Loading, Modal, Pill, Tabs, useToast, AiIcon } from '../ui';
 import { CategoryPicker } from '../stages/shared';
 import { useTopicFilter } from './TopicFilters';
 import { ProgressFooter } from '../progress';
@@ -142,7 +142,7 @@ export function ResearchWorkspace() {
                 </div>
               )}
               <div className="row gap wrap">
-                <Btn kind="primary" disabled={!ready || !!running} onClick={start}><Icon name="spark" small /> {running ? 'Researching…' : `Research ${count} topic${count === 1 ? '' : 's'}`}</Btn>
+                <Btn kind="primary" disabled={!ready || !!running} onClick={start}><AiIcon /> {running ? 'Researching…' : `Research ${count} topic${count === 1 ? '' : 's'}`}</Btn>
                 <Btn onClick={() => setManual(true)}>Use a prompt instead…</Btn>
               </div>
               <span className="muted small">A run takes a few minutes: it reads real web pages.</span>
@@ -150,7 +150,7 @@ export function ResearchWorkspace() {
                 <Btn key={batch.id} disabled={!ready} onClick={async () => {
                   try { await api.post(`/studio/research/batches/${batch.id}/resume`); data.reload(); }
                   catch (error) { fail(error); }
-                }}>Resume {batch.focus || batch.category || 'research'} from saved responses</Btn>
+                }}><AiIcon /> Resume {batch.focus || batch.category || 'research'} from saved responses</Btn>
               ))}
               {last && !running && last.state !== 'done' && (
                 <div className={`notice ${last.state === 'failed' ? 'bad' : 'warn'}`}>

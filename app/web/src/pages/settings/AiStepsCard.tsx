@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
-import { Btn, Card } from '../../ui';
+import { Btn, Card, AiIcon } from '../../ui';
+import { AiAdvanced } from './AiAdvanced';
 
 const STEPS: { id: string; label: string; what: string }[] = [
   { id: 'research', label: 'Research', what: 'Finding and fact-checking topics' },
@@ -71,6 +72,12 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
     api.get<{ stages: { warning: string | null }[] }>('/ai/assignments/check').then((c) => setWarn(c.stages.flatMap((x) => (x.warning ? [x.warning] : [])))).catch(() => {});
   };
   useEffect(() => { if (active) { loadConfig().catch(() => {}); loadAssign(); api.get<Usage>('/ai/usage').then(setUsage).catch(() => {}); } }, [active]);
+  // The header can switch the profile too. Only what is in effect is reloaded, so unsaved edits in the table are kept.
+  useEffect(() => {
+    if (!active) return;
+    window.addEventListener('wander-llm-changed', loadAssign);
+    return () => window.removeEventListener('wander-llm-changed', loadAssign);
+  }, [active]);
   useEffect(() => { if (active) api.get<Bench>('/ai/benchmark').then(setBench).catch(() => {}); }, [active, comparing]);
 
   const dirty = useMemo(() => !!saved && STEPS.some((s) => (['model', 'reasoning', 'calls', 'seconds'] as const).some((k) => (draft[s.id]?.[k] ?? '').trim() !== saved[s.id][k])), [draft, saved]);
@@ -216,7 +223,7 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
           </div>
         )}
         <div className="row gap wrap" style={{ marginTop: 8, alignItems: 'center' }}>
-          <Btn small disabled={comparing} onClick={runCompare}>{comparing ? 'Comparing…' : 'Compare low and high effort…'}</Btn>
+          <Btn small disabled={comparing} onClick={runCompare}><AiIcon /> {comparing ? 'Comparing…' : 'Compare low and high effort…'}</Btn>
           <span className="muted small">Optional. Runs the same small request at each setting and reports what happened; one run each is a sample, not a verdict.</span>
         </div>
         {compare && (
@@ -233,6 +240,8 @@ export function AiStepsCard({ active }: { active: string | undefined }) {
           </p>
         )}
       </details>
+
+      <AiAdvanced provider={active} onRecommend={(rows) => setDraft((d) => Object.fromEntries(Object.entries(d).map(([id, row]) => [id, { ...row, ...rows[id] }])))} />
     </Card>
   );
 }

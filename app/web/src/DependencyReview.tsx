@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
-import { Btn, ErrorBox, Modal, Pill, useToast } from './ui';
+import { Btn, ErrorBox, Modal, Pill, useToast, AiIcon } from './ui';
 import { useAsync } from './hooks';
 
 export function DependencyReview({projectId,onChanged,onClose}:{projectId:string;onChanged:()=>void;onClose:()=>void}) {
@@ -35,7 +35,7 @@ export function DependencyReview({projectId,onChanged,onClose}:{projectId:string
       <details><summary>Resource fingerprints</summary>{graph.data.resources.map((r:any)=><p key={r.id}><code>{r.id}</code> · {r.kind} · {r.stale?'stale':'current'} · {r.fingerprint.slice(0,12)} {['artwork','rig','motion'].includes(r.component)&&<Btn small onClick={()=>revalidateResource(r)}>Retain and revalidate {r.component}</Btn>}</p>)}</details>
       {!!selected.length && <p>{selected.length} selected; {affected.size-selected.length} dependent artifact(s) may need revision: {graph.data.nodes.filter((a:any)=>affected.has(a.id)&&!selected.includes(a.id)).map((a:any)=>a.label).join(', ') || 'none'}. Unaffected assets retain their content and approval.</p>}
       <div className="row gap"><Btn disabled={!selected.length} onClick={()=>act(false)}>Retain and revalidate selected</Btn>
-      <Btn disabled={!selected.length||selected.some(id=>graph.data.nodes.find((a:any)=>a.id===id)?.kind!=='scene_asset')} onClick={()=>act(true)}>Regenerate selected still artwork</Btn></div>
+      <Btn disabled={!selected.length||selected.some(id=>graph.data.nodes.find((a:any)=>a.id===id)?.kind!=='scene_asset')} onClick={()=>act(true)}><AiIcon /> Regenerate selected still artwork</Btn></div>
     </>}
   </Modal>;
 }

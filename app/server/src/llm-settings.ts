@@ -1,7 +1,7 @@
 import { validateWorkflow } from './workflow.ts';
 import { mkdir, readFile, open, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { defaultRoot } from './config.ts';
 import type { LLMSettings } from './providers/llm/types.ts';
 
@@ -107,6 +107,10 @@ export function writeLLMSettings(
 }
 
 async function persist(settings: Partial<LLMSettings>): Promise<void> {
+  // `node --test` sets NODE_TEST_CONTEXT. A test must never change the settings of the person's own installation.
+  if (process.env.NODE_TEST_CONTEXT && resolve(SETTINGS_FILE) === resolve(defaultRoot(), 'data', 'llm-settings.json')) {
+    throw new Error('Refusing to write the real AI settings file during a test; set WANDER_ROOT to a temporary folder first (see test/isolate-root.ts)');
+  }
   await mkdir(dirname(SETTINGS_FILE), { recursive: true, mode: 0o700 });
   const existing = await readLLMSettings();
   const clean = Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined)) as Partial<LLMSettings>;

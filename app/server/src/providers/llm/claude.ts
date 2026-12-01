@@ -76,6 +76,7 @@ export function claudeProvider(binOverride?: string): TextLLMProvider {
         return { ok: false, detail: `Sign-in failed: ${msg}`, latencyMs: Date.now() - start, lastError: msg, checkedAt: new Date().toISOString() };
       }
     },
+    catalogOnly: true, // listModels is a documented fallback, not what this account offers; aliases such as "sonnet" are not in it
     async listModels(){
       return [{id:'claude-sonnet-4-5-20250929',name:'Claude Sonnet 4.5 (documented pinned ID; account availability unverified)',reasoning:[],source:'https://code.claude.com/docs/en/model-config — documented catalog fallback, not account discovery'}];
     },

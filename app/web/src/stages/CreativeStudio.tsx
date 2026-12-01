@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
 import { useProject } from '../pages/Project';
-import { Btn, Card, Icon, Loading, Modal, Pill, StateBadge, useToast } from '../ui';
+import { Btn, Card, Icon, Loading, Modal, Pill, StateBadge, useToast, AiIcon } from '../ui';
 import { aggregate } from '../pipeline';
 import { creativeStatus } from '../../../shared/src/creative';
 import { CreativeConfigPanel, SnapshotSummary, useCreativeConfig } from './CreativeConfig';
 import { ManualScript } from './ScriptWriter';
 
-type Stage = 'script' | 'storyboard' | 'direction';
-const LABEL: Record<Stage, string> = { script: 'Script', storyboard: 'Storyboard', direction: 'Animation Direction' };
+type Stage = 'script' | 'languages' | 'storyboard' | 'direction';
+const names = (s: Stage[]) => s.map((x) => LABEL[x]).join(', ').replace(/, ([^,]*)$/, ' and $1');
+const LABEL: Record<Stage, string> = { script: 'Script', languages: 'Languages', storyboard: 'Storyboard', direction: 'Animation Direction' };
 
 interface Review {
   script: { id: string; state: string; has_content: boolean };
@@ -87,9 +88,12 @@ export function CreativeStudio() {
     } catch (e) { push('error', e instanceof Error ? e.message : 'Could not approve'); } finally { setBusy(false); }
   };
 
+  // the languages step asks the AI only for required languages other than the script's own (the first one)
+  const adapts = project.languages.slice(1).some((l) => !(cfg.server?.optionalLanguages ?? []).includes(l));
+  const usesAI = (s: Stage) => s === 'script' || s === 'direction' || (s === 'languages' && adapts);
   const ai = (stage: string) => { const a = assign.data?.stages.find((x) => x.stage === stage); return a ? `${a.model ?? 'provider default'}, ${a.reasoning ?? 'default'} effort` : '…'; };
   const r = review.data;
-  const parts: { stage: Stage; part: string; a?: { id: string; state: string; has_content: boolean } }[] = [{ stage: 'script', part: 'script', a: r?.script }, { stage: 'storyboard', part: 'storyboard', a: r?.storyboard }, { stage: 'direction', part: 'direction', a: r?.direction }];
+  const parts: { stage: Stage; part: string; a?: { id: string; state: string; has_content: boolean } }[] = [{ stage: 'script', part: 'script', a: r?.script }, { stage: 'languages', part: 'localize', a: r?.languages.find((l) => l.lang === project.languages[0]) }, { stage: 'storyboard', part: 'storyboard', a: r?.storyboard }, { stage: 'direction', part: 'direction', a: r?.direction }];
   const plan = r && r.script.has_content && r.storyboard.has_content;
   const everyoneApproved = r && [r.script, r.storyboard, r.direction, ...r.languages].every((a) => a.state === 'approved');
   const elapsed = job ? Math.max(0, Math.round((Date.now() - new Date(job.created_at).getTime()) / 1000)) : 0;
@@ -124,13 +128,13 @@ export function CreativeStudio() {
       })()}
       <Card title="Plan & Configuration">
         <p className="muted small" style={{ marginTop: 0 }}>
-          Choose everything once. The same settings are used by Script, Storyboard and Animation Direction, and by the Script tab. This only plans: pictures, rigging and animation are made in Visuals &amp; Animation, and generated work is never approved for you.
+          Choose everything once. The same settings are used by Script, Storyboard and Animation Direction. This only plans: pictures, rigging and animation are made in Visuals &amp; Animation, and generated work is never approved for you.
         </p>
         {!researchOk && <div className="notice warn">Approve the topic in Research Studio first: the script is written from it.</div>}
         <CreativeConfigPanel />
         {cfg.server && (cfg.server.stale.script || cfg.server.stale.storyboard || cfg.server.stale.direction) && <p className="small" style={{ margin: '8px 0 0' }}><Pill tone="warn">{[cfg.server.stale.script && 'script', cfg.server.stale.storyboard && 'storyboard', cfg.server.stale.direction && 'motion plan'].filter(Boolean).join(', ')} made with other settings</Pill> Regenerate to apply them; nothing changes until you do.</p>}
         {cfg.dirty && <p className="muted small" style={{ margin: '8px 0 0' }}>Unsaved changes. Save them with the button above, or generate (which saves first).</p>}
-        {cfg.server && <p className="muted small" style={{ margin: '8px 0 0' }}>Uses the AI settings you already chose: Script {ai('script')}; Animation Direction {ai('direction')}. <a href="#/settings">Change in Settings</a>.</p>}
+        {cfg.server && <p className="muted small" style={{ margin: '8px 0 0' }}>Uses the AI settings you already chose: Script{adapts ? ' and language adaptation' : ''} {ai('script')}; Animation Direction {ai('direction')}. <a href="#/settings">Change in Settings</a>.</p>}
       </Card>
 
       <Card title="Generate">
@@ -140,16 +144,16 @@ export function CreativeStudio() {
           ))}
         </div>
         {mode === 'all' && (
-          <div className="row gap" style={{ marginTop: 12 }}>
-            <Btn kind="primary" disabled={!researchOk || live || !!cfg.errors.length} onClick={() => ask({ stages: ['script', 'storyboard', 'direction'], title: 'Generate Creative Plan' })}>Generate Creative Plan <Icon name="arrow" small /></Btn>
-            <span className="muted small">Script, then storyboard, then animation direction, from the settings above. Each finished step is saved, so a retry carries on from where it stopped. No approval is needed in between.</span>
+          <div className="row gap wrap" style={{ marginTop: 12 }}>
+            <Btn kind="primary" disabled={!researchOk || live || !!cfg.errors.length} onClick={() => ask({ stages: ['script', 'languages', 'storyboard', 'direction'], title: 'Generate Creative Plan' })}><AiIcon /> Generate Creative Plan <Icon name="arrow" small /></Btn>
+            <span className="muted small">Script, languages, storyboard, then animation direction, from the settings above. The version in the script’s own language is copied from it. Each other required language is adapted by the AI, which uses extra tokens; have someone who speaks it check the result. Optional languages are left alone. Each finished step is saved, so a retry carries on from where it stopped. No approval is needed in between.</span>
           </div>
         )}
         {mode === 'steps' && (
           <div className="row gap wrap" style={{ marginTop: 12 }}>
             {parts.map(({ stage, a }) => (
-              <Btn key={stage} disabled={live || !!cfg.errors.length || (stage === 'script' ? !researchOk : stage === 'storyboard' ? !r?.script.has_content : !r?.storyboard.has_content)} onClick={() => ask({ stages: [stage], title: `Generate ${LABEL[stage]}` })}>
-                {a?.has_content ? 'Regenerate' : 'Generate'} {LABEL[stage]}
+              <Btn key={stage} disabled={live || !!cfg.errors.length || (stage === 'script' ? !researchOk : stage === 'direction' ? !r?.storyboard.has_content : !r?.script.has_content)} onClick={() => ask({ stages: [stage], title: `Generate ${LABEL[stage]}` })}>
+                {usesAI(stage) && <AiIcon />} {a?.has_content ? 'Regenerate' : 'Generate'} {LABEL[stage]}
               </Btn>
             ))}
           </div>
@@ -184,7 +188,7 @@ export function CreativeStudio() {
             {job.error && <div className="notice bad" role="alert">{job.error.message}{job.error.recovery ? ` ${job.error.recovery}` : ''}</div>}
             <div className="row gap">
               {live && <Btn small kind="danger" onClick={() => act('cancel')}>Cancel</Btn>}
-              {(job.state === 'failed' || job.state === 'cancelled') && <Btn small kind="primary" onClick={() => act('retry')}>Retry from the last finished step</Btn>}
+              {(job.state === 'failed' || job.state === 'cancelled') && <Btn small kind="primary" onClick={() => act('retry')}><AiIcon /> Retry from the last finished step</Btn>}
             </div>
           </div>
         </Card>
@@ -211,7 +215,7 @@ export function CreativeStudio() {
                     </div>
                     <div className="row gap wrap" style={{ marginTop: 8 }}>
                       <Btn small kind="ghost" disabled={live || !researchOk} onClick={() => ask({ stages: ['storyboard'], sceneIds: [s.scene_id], title: `Redraft scene ${s.n} in the storyboard` })}>Redraft scene</Btn>
-                      <Btn small kind="ghost" disabled={live || !researchOk} onClick={() => ask({ stages: ['direction'], sceneIds: [s.scene_id], title: `Re-plan the motion for scene ${s.n}` })}>{s.direction.has_plan ? 'Re-plan motion' : 'Plan motion'}</Btn>
+                      <Btn small kind="ghost" disabled={live || !researchOk} onClick={() => ask({ stages: ['direction'], sceneIds: [s.scene_id], title: `Re-plan the motion for scene ${s.n}` })}><AiIcon /> {s.direction.has_plan ? 'Re-plan motion' : 'Plan motion'}</Btn>
                       <a className="btn btn-ghost btn-sm" href={href(project.id, 'storyboard')}>Edit by hand</a>
                     </div>
                   </article>
@@ -240,14 +244,14 @@ export function CreativeStudio() {
         <Modal title={req.title} onClose={() => setReq(null)}>
           {!impact ? <Loading what="Checking what this would change" /> : (
             <div className="stack">
-              {impact.replaces.length > 0 ? <div className="notice warn">This replaces what {impact.replaces.map((x) => LABEL[x]).join(' and ')} {impact.replaces.length === 1 ? 'has' : 'have'} now{req.sceneIds ? ` for ${req.sceneIds.length} scene(s)` : ''}. The earlier version stays in history.</div> : <div className="notice">Nothing exists yet, so nothing is replaced.</div>}
-              {impact.needs_reopen.length > 0 && <div className="notice bad"><strong>{impact.needs_reopen.map((x) => LABEL[x]).join(' and ')} {impact.needs_reopen.length === 1 ? 'is' : 'are'} approved.</strong> Continuing reopens {impact.needs_reopen.length === 1 ? 'it' : 'them'}; you will need to approve again.</div>}
+              {impact.replaces.length > 0 ? <div className="notice warn">This replaces what {names(impact.replaces)} {impact.replaces.length === 1 ? 'has' : 'have'} now{req.sceneIds ? ` for ${req.sceneIds.length} scene(s)` : ''}. The earlier version stays in history.</div> : <div className="notice">Nothing exists yet, so nothing is replaced.</div>}
+              {impact.needs_reopen.length > 0 && <div className="notice bad"><strong>{names(impact.needs_reopen)} {impact.needs_reopen.length === 1 ? 'is' : 'are'} approved.</strong> Continuing reopens {impact.needs_reopen.length === 1 ? 'it' : 'them'}; you will need to approve again.</div>}
               {impact.downstream.filter((d) => d.state !== 'not_started').length > 0 && (
                 <div><div className="small muted">Sent back for revision because they depend on this:</div>
                   <ul className="small" style={{ margin: '4px 0', paddingLeft: 18 }}>{impact.downstream.filter((d) => d.state !== 'not_started').slice(0, 8).map((d) => <li key={d.id}>{d.label}{d.would_revoke ? ' (loses its approval)' : ''}</li>)}{impact.downstream.filter((d) => d.state !== 'not_started').length > 8 && <li>and {impact.downstream.filter((d) => d.state !== 'not_started').length - 8} more</li>}</ul></div>
               )}
-              <p className="muted small" style={{ margin: 0 }}>{impact.note} Uses the saved AI settings; it will not switch provider or model. The storyboard step makes no AI request.</p>
-              <div className="row gap"><span className="grow" /><Btn onClick={() => setReq(null)}>Cancel</Btn><Btn kind="primary" disabled={busy} onClick={go}>{impact.replaces.length ? 'Replace and generate' : 'Generate'}</Btn></div>
+              <p className="muted small" style={{ margin: 0 }}>{impact.note} Uses the saved AI settings; it will not switch provider or model. {adapts ? 'The storyboard step makes no AI request. Languages sends the script to the AI once for each required language other than its own.' : 'The languages and storyboard steps make no AI request.'}</p>
+              <div className="row gap"><span className="grow" /><Btn onClick={() => setReq(null)}>Cancel</Btn><Btn kind="primary" disabled={busy} onClick={go}>{req.stages.some(usesAI) && <AiIcon />} {impact.replaces.length ? 'Replace and generate' : 'Generate'}</Btn></div>
             </div>
           )}
         </Modal>

@@ -170,7 +170,7 @@ function LangAudio({ lang }: { lang: string }) {
                     <Pill tone="info">{x.kind}</Pill>
                     {clip && <span className="muted small">{clip.voice ? clip.voice.replace(/^[a-z]{2,3}-[A-Z]{2}-|Neural$/g, '') : clip.provider} · {fmtSec(clip.duration_seconds)}</span>}
                     <span className="grow" />
-                    <Btn small kind={clip ? 'ghost' : 'default'} disabled={!provInfo?.status.ok || !voice} title={clip ? 'Record this section again with the voice chosen above' : 'Record this section'} onClick={() => synth([x.id])}><Icon name={clip ? 'refresh' : 'spark'} small /> {clip ? 'Redo' : 'Generate'}</Btn>
+                    <Btn small kind={clip ? 'ghost' : 'default'} disabled={!provInfo?.status.ok || !voice} title={clip ? 'Record this section again with the voice chosen above' : 'Record this section'} onClick={() => synth([x.id])}><Icon name={clip ? 'refresh' : 'play'} small /> {clip ? 'Redo' : 'Generate'}</Btn>
                   </div>
                   <p className="narr-text">{x.text}</p>
                   {clip ? <Player clipId={clip.id} seconds={clip.duration_seconds} label={`section ${i + 1}`} /> : <div className="narr-none">No audio yet</div>}

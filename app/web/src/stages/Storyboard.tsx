@@ -4,7 +4,7 @@ import { api } from '../api';
 import { ArtifactBar, saveArtifact, withReopen } from '../actions';
 import { useProject } from '../pages/Project';
 import { useAsync, useHash, useInterval } from '../hooks';
-import { Btn, Empty, Field, Icon, Loading, Modal, Pill, StateBadge, fmtSec, useToast } from '../ui';
+import { Btn, Empty, Field, Icon, Loading, Modal, Pill, StateBadge, fmtSec, useToast, AiIcon } from '../ui';
 import { url } from '../api';
 import { ASSET_TYPES } from '../types';
 import { AnimatedSvgScenePanel } from './AnimatedSvg';
@@ -333,7 +333,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
   };
   const drawButton = (i: number) => {
     const has = !!sketches.data?.[i]?.asset_id;
-    return <Btn small kind={has ? 'default' : 'primary'} disabled={!ready || !!drawing} onClick={() => generate([i])}><Icon name={has ? 'refresh' : 'spark'} small /> {has ? 'Regenerate' : 'Generate'}</Btn>;
+    return <Btn small kind={has ? 'default' : 'primary'} disabled={!ready || !!drawing} onClick={() => generate([i])}><AiIcon /> {has ? 'Regenerate' : 'Generate'}</Btn>;
   };
 
   /** The person's approval of one scene's picture: the picture itself, then the scene it belongs to. */
@@ -455,14 +455,14 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
             }}>Apply script directions</Btn>}
           </>}
           {/* generation actions: only for the scene types this project actually has, each counting and acting on its own scenes */}
-          {!plan && !c && <Btn kind="primary" disabled={!ready || !!drawing || !total} onClick={() => generate()}><Icon name="spark" small /> {drawing ? 'Drawing…' : `Generate all ${total}`}</Btn>}
-          {!plan && c && stillScenes.length > 0 && <Btn kind="primary" disabled={!ready || !!drawing || !stillTargets.length} title={`Draw a still image for each of the ${stillScenes.length} scene${stillScenes.length === 1 ? '' : 's'} set to Still Image that has none yet`} onClick={() => generate(stillTargets)}><Icon name="spark" small /> {drawing ? 'Drawing…' : !stillTargets.length ? `All ${stillScenes.length} still image${stillScenes.length === 1 ? '' : 's'} drawn` : stillTargets.length === stillScenes.length ? `Generate ${stillTargets.length} still image${stillTargets.length === 1 ? '' : 's'}` : `Generate ${stillTargets.length} remaining still image${stillTargets.length === 1 ? '' : 's'}`}</Btn>}
+          {!plan && !c && <Btn kind="primary" disabled={!ready || !!drawing || !total} onClick={() => generate()}><AiIcon /> {drawing ? 'Drawing…' : `Generate all ${total}`}</Btn>}
+          {!plan && c && stillScenes.length > 0 && <Btn kind="primary" disabled={!ready || !!drawing || !stillTargets.length} title={`Draw a still image for each of the ${stillScenes.length} scene${stillScenes.length === 1 ? '' : 's'} set to Still Image that has none yet`} onClick={() => generate(stillTargets)}><AiIcon /> {drawing ? 'Drawing…' : !stillTargets.length ? `All ${stillScenes.length} still image${stillScenes.length === 1 ? '' : 's'} drawn` : stillTargets.length === stillScenes.length ? `Generate ${stillTargets.length} still image${stillTargets.length === 1 ? '' : 's'}` : `Generate ${stillTargets.length} remaining still image${stillTargets.length === 1 ? '' : 's'}`}</Btn>}
           {!plan && c && animatedScenes.length > 0 && <>
             <Btn disabled={!!drawing || !!animatedArtworkBatch || !animatedArtwork.data || !animatedArtworkTargets.length || (jobs.data ?? []).some((job) => job.kind?.startsWith('animated_svg_') && (job.state === 'queued' || job.state === 'running'))} title="Generate layered animated artwork for up to 10 scenes set to Animated SVG that have no animated artwork draft" onClick={() => void generateAnimatedArtworkBatch()}>
-              {animatedArtworkBatch ? `Generating Animated Artwork (${animatedArtworkBatch.current}/${animatedArtworkBatch.total})…` : `Generate (${Math.min(10, animatedArtworkTargets.length)}) Animated Artwork`}
+              <AiIcon /> {animatedArtworkBatch ? `Generating Animated Artwork (${animatedArtworkBatch.current}/${animatedArtworkBatch.total})…` : `Generate (${Math.min(10, animatedArtworkTargets.length)}) Animated Artwork`}
             </Btn>
             <Btn disabled={!possibleMotionIndices.length || !!motionBatch || dirty} title={dirty ? 'Save the storyboard first' : `${possibleMotionIndices.length} Animated SVG scene${possibleMotionIndices.length === 1 ? '' : 's'} have approved artwork and no motion yet`} onClick={() => void generateAllMotion()}>
-              {motionBatch ? `Generating motion (${motionBatch.current}/${motionBatch.total})…` : `Generate all motion (${possibleMotionIndices.length} possible)`}
+              <AiIcon /> {motionBatch ? `Generating motion (${motionBatch.current}/${motionBatch.total})…` : `Generate all motion (${possibleMotionIndices.length} possible)`}
             </Btn>
           </>}
           {c && !plan && <Btn disabled={!!drawing || (!waiting.length && art.state === 'approved')} title={waiting.length || art.state !== 'approved' ? 'Approve the storyboard and every picture that is waiting' : 'Everything is approved'} onClick={approveAll}><Icon name="check" small /> {waiting.length ? `Approve all (${waiting.length})` : art.state !== 'approved' ? 'Approve all' : have ? 'All approved' : 'Approve all'}</Btn>}
@@ -561,8 +561,8 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                   <Field label="Intensity"><select value={s.camera.intensity ?? 'subtle'} onChange={(e) => setScene(i, { camera: { ...s.camera, intensity: e.target.value } })}>{['subtle', 'medium', 'strong'].map((d) => <option key={d}>{d}</option>)}</select></Field>
                       </div>
                     </section>
-                    <details className="sb-block sb-more">
-                      <summary><strong>More scene settings</strong><span className="muted small"> · title, visual type, look, sound effects</span></summary>
+                    <section className="sb-block" aria-label="More scene settings">
+                      <h4>More scene settings</h4>
                       <div className="sb-grid">
                   <Field label="Scene title"><input value={s.title} onChange={(e) => setScene(i, { title: e.target.value })} /></Field>
                   <Field label="Visual type"><select value={s.asset_type} onChange={(e) => setScene(i, { asset_type: e.target.value })}>{ASSET_TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}</select></Field>
@@ -581,7 +581,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
                   <Field label="Look"><input value={s.visual_style ?? ''} onChange={(e) => setScene(i, { visual_style: e.target.value })} /></Field>
                   <Field label="Sound effects (comma separated)"><input value={(s.sfx_cues ?? []).join(', ')} onChange={(e) => setScene(i, { sfx_cues: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></Field>
                       </div>
-                    </details>
+                    </section>
                   </aside>
                 </div>
                 ) : null}
@@ -608,7 +608,7 @@ export function StoryboardStage({ view = 'plan' }: { view?: 'plan' | 'produce' }
             <textarea style={{ minHeight: 200, fontFamily: 'monospace', fontSize: 12 }} value={svgText} onChange={(e) => setSvgText(e.target.value)} placeholder={'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920">…</svg>'} />
           </Field>
           <div className="row gap" style={{ marginTop: 10 }}>
-            <Btn kind="primary" disabled={!svgText.trim()} onClick={generateSvg}><Icon name="spark" small /> Generate image</Btn>
+            <Btn kind="primary" disabled={!svgText.trim()} onClick={generateSvg}><Icon name="film" small /> Generate image</Btn>
             <Btn onClick={() => setCustomSvg(null)}>Cancel</Btn>
           </div>
         </Modal>

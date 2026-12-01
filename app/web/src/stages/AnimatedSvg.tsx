@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, url } from '../api';
 import { saveArtifact, withReopen } from '../actions';
 import { useAsync, useInterval } from '../hooks';
-import { Btn, CopyBtn, Field, Icon, Loading, Modal, Pill, Tabs, useToast } from '../ui';
+import { Btn, CopyBtn, Field, Icon, Loading, Modal, Pill, Tabs, useToast, AiIcon } from '../ui';
 import { MAX_REFERENCE_IMAGES, prepareSceneReference, topLevelSvgGroups } from './animatedReferences';
 import type { SceneReferenceImage } from './animatedReferences';
 import { listAnimatedVectors, VECTOR_KINDS } from '../animatedLibrary';
@@ -718,7 +718,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           </details>
           <div className="row gap wrap animated-primary-actions">
             <Btn kind="primary" disabled={!provider.data?.active || !prompt.trim() || !reuseReady || !libraryReady || working || preparingImages || !!data.error || (data.loading && !data.data)}
-              onClick={() => generateScene('artwork')}>Generate layered artwork</Btn>
+              onClick={() => generateScene('artwork')}><AiIcon /> Generate layered artwork</Btn>
             <label className="small row gap" title="Broken drawing markup is first repaired locally without asking the AI. Only if that fails, tick this to let the AI try once more (one extra request)."><input type="checkbox" checked={allowAiRepair} onChange={e => setAllowAiRepair(e.target.checked)} /> Allow one AI repair if the drawing can't be fixed locally</label>
             {hasApprovedStill && <Btn disabled={working} onClick={async () => {
               if (record && !confirm('Start a new layered draft from the approved still? The existing revision stays in history.')) return;
@@ -781,7 +781,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 }finally{setAnalyzingTiming(false);}
               }}>Estimate cues locally</Btn>
             </details>
-            <Btn kind="primary" disabled={!provider.data?.active || working} onClick={() => generateScene('motion')}>{record.animation ? 'Generate replacement motion' : 'Generate motion for approved artwork'}</Btn>
+            <Btn kind="primary" disabled={!provider.data?.active || working} onClick={() => generateScene('motion')}><AiIcon /> {record.animation ? 'Generate replacement motion' : 'Generate motion for approved artwork'}</Btn>
             <details className="stack"><summary>Reuse motion without replacing artwork</summary>
               <p className="hint">Transfer reusable track timing, opacity and transforms by role. Drawings, path geometry and source pivots are not copied.</p>
               {!!record.animation && record.state !== 'draft' && <>
@@ -859,7 +859,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 <textarea rows={2} maxLength={500} value={aiFix} placeholder="e.g. make the walk heavier, or have the wave come after he turns" onChange={e => setAiFix(e.target.value)} disabled={aiFixBusy} />
               </label>
               <div className="row gap wrap">
-                <Btn small disabled={aiFixBusy || working || motionEditBusy || aiFix.trim().length < 4 || !provider.data?.active} onClick={correctWithAI}>{aiFixBusy ? 'Working out the edits…' : 'Correct with AI…'}</Btn>
+                <Btn small disabled={aiFixBusy || working || motionEditBusy || aiFix.trim().length < 4 || !provider.data?.active} onClick={correctWithAI}><AiIcon /> {aiFixBusy ? 'Working out the edits…' : 'Correct with AI…'}</Btn>
                 <span className="muted small">{provider.data?.active ? 'The AI can only choose from the local edits above (strengthen, smooth, limit, retime, presets, one keyframe, procedural, physics); every one is checked against this artwork and rig, and if any fails nothing is saved.' : 'Choose an AI provider in Settings first.'}</span>
               </div>
             </div>}
@@ -974,7 +974,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 </label>)}
               </div>
               <div className="row gap wrap">
-                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}>Refine with AI</Btn>
+                <Btn disabled={!provider.data?.active || working || !motionTargets.length} title={!motionTargets.length ? 'Select at least one motion target' : undefined} onClick={() => generateScene('refine-motion')}><AiIcon /> Refine with AI</Btn>
                 <Btn kind="primary" disabled={working || motionEditBusy || !motionTargets.length} onClick={() => localMotion({ operation:'amplify', targets:motionTargets, multiplier:motionVisibility })}>Make motion more visible</Btn>
                 {canUndoMotionRefinement && <Btn disabled={working || motionEditBusy} title="Restore the previous motion as a draft" onClick={async () => {
                   if (!previousMotion || !confirm('Undo the latest motion change? This restores the previous motion as a new draft and keeps the artwork unchanged.')) return;
@@ -1044,7 +1044,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             <Field label="Refinement feedback" wide><textarea value={refineFeedback} onChange={(e) => setRefineFeedback(e.target.value)} maxLength={3000}
               rows={3} placeholder="For example: improve the character's hand anatomy and make the cloth catch warm rim light." /></Field>
             <Btn disabled={!revision || !provider.data?.active || !targetLayers.length || !refineFeedback.trim() || working || preparingImages}
-              onClick={() => generateScene('artwork', true)}>Refine selected layers</Btn>
+              onClick={() => generateScene('artwork', true)}><AiIcon /> Refine selected layers</Btn>
           </fieldset>}
           {history.data && history.data.length > 0 && <details className="stack">
             <summary>Revision history ({history.data.length})</summary>

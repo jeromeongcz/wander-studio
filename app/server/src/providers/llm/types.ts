@@ -50,6 +50,8 @@ export interface LLMTokenUsage {
 
 export interface TextLLMProvider extends BaseLLMProvider {
   workflowPolicy?:WorkflowPolicy;
+  /** The model list is incomplete by design, so a model missing from it says nothing about availability. */
+  catalogOnly?:boolean;
   reportFeedback?:(id:string,event:string)=>void;
   supportsTextTokenLimit?: boolean;
   generateText(args: {

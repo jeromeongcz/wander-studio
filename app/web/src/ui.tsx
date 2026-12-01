@@ -58,6 +58,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export const StateBadge = ({ state }: { state: State }) => <span className={`badge st-${state}`}>{STATE_LABEL[state]}</span>;
 export const Pill = ({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'good' | 'warn' | 'bad' | 'info' }) => <span className={`pill pill-${tone}`}>{children}</span>;
 
+/** Marks a button that sends an AI request, so it uses tokens. Keep this icon for those buttons only. */
+export function AiIcon() {
+  return <Icon name="spark" small />;
+}
+/** Background jobs that send AI requests when they run or are retried. */
+export const AI_JOB_KINDS = new Set(['research_topics', 'sketch_scenes', 'draft_direction', 'ai_correct_motion', 'creative_plan', 'animated_svg_generate']);
+
 export function Btn({ children, onClick, kind = 'default', disabled, busy, title, type = 'button', small }: { children: ReactNode; onClick?: () => void | Promise<void>; kind?: 'default' | 'primary' | 'danger' | 'ghost'; disabled?: boolean; busy?: boolean; title?: string; type?: 'button' | 'submit'; small?: boolean }) {
   const [running, setRunning] = useState(false);
   const { fail } = useToast();

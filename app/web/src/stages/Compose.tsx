@@ -295,7 +295,7 @@ function TimelineBuilder({ lang, format, timeline, built, stale, onBuild, onPick
           <p className="muted small">{shownDetail}</p>
           {timeline && <div className="row gap wrap"><Pill tone="info">{timeline.scenes.length} scenes</Pill><Pill tone="info">{fmtSec(timeline.duration)}</Pill><Pill tone="info">{timeline.format.width}×{timeline.format.height}</Pill></div>}
         </div>
-        <Btn kind={state === 'built' ? 'default' : 'primary'} onClick={async () => { await apply(); setPicked(null); }}><Icon name={built ? 'refresh' : 'spark'} small /> {changed ? 'Apply style & rebuild' : built ? 'Rebuild timeline' : 'Build timeline'}</Btn>
+        <Btn kind={state === 'built' ? 'default' : 'primary'} onClick={async () => { await apply(); setPicked(null); }}><Icon name={built ? 'refresh' : 'film'} small /> {changed ? 'Apply style & rebuild' : built ? 'Rebuild timeline' : 'Build timeline'}</Btn>
       </div>
       <div className="tlb-style">
         <b>Scene style</b>

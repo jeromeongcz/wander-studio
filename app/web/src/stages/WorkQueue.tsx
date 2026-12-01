@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { useAsync, useInterval } from '../hooks';
-import { Btn, Card, Field, Pill, useToast } from '../ui';
+import { Btn, Card, Field, Pill, useToast, AiIcon, AI_JOB_KINDS } from '../ui';
 
 interface Job { id: string; kind: string; state: string; progress?: number; message?: string | null; paused?: boolean; priority?: number; created_at?: string; error?: { message?: string } | null; params?: { ai?: { provider?: string; model?: string | null; reasoning?: string } } }
 const NAME: Record<string, string> = { sketch_scenes: 'Draw scene pictures', animated_svg_generate: 'Animated artwork or motion', animated_svg_render: 'Render a scene clip', render_composition: 'Render the video', batch_render: 'Batch render', qc_render: 'Quality check', draft_direction: 'Draft animation plans (AI)', ai_correct_motion: 'Correct motion (AI)', research_topics: 'Research topics (AI)', align_captions: 'Align captions', synthesize_narration: 'Narration' };
@@ -29,7 +29,7 @@ export function WorkQueueCard({ projectId }: { projectId: string }) {
       {j.state === 'queued' && !j.paused && <><Btn small kind="ghost" onClick={() => act(j, 'pause', 'Paused')}>Pause</Btn><Btn small kind="ghost" onClick={() => act(j, 'prioritize', 'Moved to the front')}>Run first</Btn></>}
       {j.state === 'queued' && j.paused && <Btn small kind="ghost" onClick={() => act(j, 'resume', 'Resumed')}>Resume</Btn>}
       {(j.state === 'queued' || j.state === 'running') && <Btn small kind="danger" onClick={() => act(j, 'cancel', 'Cancelling; finished work is kept')}>Cancel</Btn>}
-      {(j.state === 'failed' || j.state === 'cancelled') && <Btn small kind="ghost" onClick={() => act(j, 'retry', 'Retrying from the saved stages')}>Retry</Btn>}
+      {(j.state === 'failed' || j.state === 'cancelled') && <Btn small kind="ghost" onClick={() => act(j, 'retry', 'Retrying from the saved stages')}>{AI_JOB_KINDS.has(j.kind) && <AiIcon />} Retry</Btn>}
     </li>
   );
   return (

@@ -814,8 +814,6 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .sb-grid.sb-one { grid-template-columns: minmax(0, 1fr); }
 .sb-plan textarea { display: block; width: 100%; min-height: 120px; resize: vertical; line-height: 1.5; box-sizing: border-box; }
 .sb-plan input, .sb-plan select { width: 100%; max-width: 100%; box-sizing: border-box; }
-.sb-more > summary { cursor: pointer; }
-.sb-more[open] > summary { margin-bottom: 10px; }
 .sb-facts { display: block; margin-top: 2px; }
 @media (max-width: 900px) { .sb-plan { grid-template-columns: minmax(0, 1fr); padding: 12px; } .sb-grid { grid-template-columns: minmax(0, 1fr); } }
 
