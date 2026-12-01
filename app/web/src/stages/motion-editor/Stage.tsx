@@ -1,0 +1,352 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
+import { applyMatrix, invertMatrix, sampleNumber } from '../../../../shared/src/motion-eval';
+import { motionProtection, trackLock } from '../../../../shared/src/motion-ops';
+import type { EditorOp, OpMotion } from '../../../../shared/src/motion-ops';
+import { createPoser } from './artwork';
+import type { Artwork, Poser } from './artwork';
+import { frameOf, moveOps, pivotOf, repivot, rotateOps, scaleOps, toMatrix, translateSpace } from './gestures';
+import type { Context, EditMode, Frame, Point } from './gestures';
+
+export interface StageView { zoom: number; x: number; y: number }
+export interface Guides { safe: boolean; align: boolean; grid: boolean; paths: boolean; snap: boolean }
+export const PRESET_DRAG = 'application/x-wander-motion-preset';
+
+interface Outline { id: string; corners: Point[] }
+interface Overlay {
+  outlines: Outline[];
+  frame: Point[];
+  safe: Point[][];
+  grid: [Point, Point][];
+  handles?: { corners: Point[]; rotate: Point; top: Point; pivot: Point };
+  path?: { points: string; keys: { time: number; at: Point; editable: boolean }[]; start: Point; end: Point };
+  joints: { id: string; target: string; at: Point }[];
+}
+type Gesture =
+  | { kind: 'move'; start: Point; frames: Frame[]; centre: Point; moved: boolean; pick: string | null; additive: boolean }
+  | { kind: 'scale'; start: Point; frame: Frame; origin: Point }
+  | { kind: 'rotate'; start: Point; frame: Frame; origin: Point; joint?: Point; last: number; total: number }
+  | { kind: 'pivot'; frame: Frame }
+  | { kind: 'path'; start: Point; frame: Frame; time: number; value: Point }
+  | { kind: 'pan'; start: Point; view: StageView; deselect: boolean };
+
+const SNAP_PX = 7;
+const polygon = (points: Point[]) => points.map((p) => p.join(',')).join(' ');
+
+export function Stage({ artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
+  artwork: Artwork; motion: OpMotion; time: number; selection: string[]; locked: Set<string>; isolated: Set<string> | null; advanced: boolean;
+  mode: EditMode; panning: boolean; view: StageView; guides: Guides;
+  onView: (view: StageView) => void; onSelect: (ids: string[]) => void; onLive: (ops: EditorOp[] | null) => void; onCommit: (ops: EditorOp[]) => void;
+  onDropPreset: (preset: string, target: string) => void;
+  /** Filled by the stage: where a layer would turn from, which only the drawn preview can measure. */
+  pivotRef: { current: ((id: string) => Point | null) | null };
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const poser = useRef<Poser | null>(null);
+  const svg = useRef<SVGSVGElement | null>(null);
+  const [mounted, setMounted] = useState(0);
+  const [size, setSize] = useState<Point>([0, 0]);
+  const [overlay, setOverlay] = useState<Overlay>();
+  const [lines, setLines] = useState<[Point, Point][]>([]);
+  const gesture = useRef<Gesture | null>(null);
+  const pendingOps = useRef<EditorOp[]>([]);
+  const frameRequest = useRef(0);
+  const touches = useRef(new Map<number, Point>());
+  const pinch = useRef<{ distance: number; view: StageView } | null>(null);
+
+  // The artwork is drawn inside a shadow root so its ids and styles cannot collide with the app's own.
+  useLayoutEffect(() => {
+    const root = host.current!.shadowRoot ?? host.current!.attachShadow({ mode: 'open' });
+    const copy = document.importNode(artwork.root, true) as SVGSVGElement;
+    copy.setAttribute('width', '100%');
+    copy.setAttribute('height', '100%');
+    copy.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    copy.style.display = 'block';
+    copy.style.overflow = 'visible';
+    root.replaceChildren(copy);
+    svg.current = copy;
+    poser.current = createPoser(copy);
+    setMounted((n) => n + 1);
+  }, [artwork]);
+
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setSize([entry.contentRect.width, entry.contentRect.height]));
+    observer.observe(viewport.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const [width, height] = artwork.size;
+  const fit = Math.max(0.01, Math.min((size[0] - 32) / width, (size[1] - 32) / height));
+  const canvas = { width: width * fit * view.zoom, height: height * fit * view.zoom };
+  const origin = { left: (size[0] - canvas.width) / 2 + view.x, top: (size[1] - canvas.height) / 2 + view.y };
+  const protection = useMemo(() => motionProtection(motion.tracks, artwork.isWithin), [motion.tracks, artwork]);
+  const isLocked = useCallback((id: string) => [...locked].some((l) => artwork.isWithin(id, l)), [locked, artwork]);
+  const context = (): Context => ({ motion, time, mode, poser: poser.current!, artwork });
+
+  pivotRef.current = (id) => {
+    const f = poser.current ? frameOf(context(), id) : null;
+    return f ? pivotOf({ ...context(), mode: 'base' }, f, 'rotate', artwork.nodes.get(id)?.joint?.pivot).local : null;
+  };
+
+  /** Client coordinates to overlay coordinates. */
+  const local = (p: Point): Point => { const r = viewport.current!.getBoundingClientRect(); return [p[0] - r.left, p[1] - r.top]; };
+  const corners = (id: string): Point[] | null => {
+    const el = poser.current?.elements.get(id);
+    const m = el?.getScreenCTM();
+    if (!el || !m || el.closest('[display="none"]')) return null;
+    const b = el.getBBox();
+    return ([[b.x, b.y], [b.x + b.width, b.y], [b.x + b.width, b.y + b.height], [b.x, b.y + b.height]] as Point[]).map((p) => local(applyMatrix(toMatrix(m), p)));
+  };
+
+  useLayoutEffect(() => {
+    const p = poser.current, root = svg.current;
+    if (!p || !root) return;
+    p.apply(motion, time, (id) => !!isolated && ![...isolated].some((k) => artwork.isWithin(id, k) || artwork.isWithin(k, id)));
+    const screen = toMatrix(root.getScreenCTM());
+    const box = root.viewBox.baseVal;
+    const point = (x: number, y: number) => local(applyMatrix(screen, [box.x + x * width, box.y + y * height]));
+    const rect = (inset: number) => [point(inset, inset), point(1 - inset, inset), point(1 - inset, 1 - inset), point(inset, 1 - inset)];
+    const next: Overlay = {
+      outlines: selection.flatMap((id) => { const c = corners(id); return c ? [{ id, corners: c }] : []; }),
+      frame: rect(0), safe: guides.safe ? [rect(0.05), rect(0.1)] : [], grid: [], joints: [],
+    };
+    if (guides.grid) for (let i = 1; i < 12; i++) next.grid.push([point(i / 12, 0), point(i / 12, 1)], [point(0, i / 12), point(1, i / 12)]);
+    const single = selection.length === 1 && next.outlines.length === 1 && !isLocked(selection[0]) ? selection[0] : null;
+    const f = single ? frameOf(context(), single) : null;
+    if (f) {
+      const c = next.outlines[0].corners;
+      const top: Point = [(c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2];
+      const bottom: Point = [(c[2][0] + c[3][0]) / 2, (c[2][1] + c[3][1]) / 2];
+      const length = Math.hypot(top[0] - bottom[0], top[1] - bottom[1]) || 1;
+      const rotate: Point = [top[0] + ((top[0] - bottom[0]) / length) * 28, top[1] + ((top[1] - bottom[1]) / length) * 28];
+      next.handles = { corners: c, rotate, top, pivot: local(pivotOf(context(), f, 'rotate').screen) };
+      const track = motion.tracks.find((t) => t.target === single && t.property === 'translate');
+      if (track && guides.paths) {
+        // Where the layer's centre travels: every point uses the same parent, placement and drawn transform.
+        const here = sampleNumber(track.keys, time) as Point;
+        const now = applyMatrix(f.own, f.centre);
+        const space = translateSpace(context(), f);
+        const at = (t: number): Point => {
+          const v = sampleNumber(track.keys, t) as Point;
+          const d = applyMatrix(space, [v[0] - here[0], v[1] - here[1]]);
+          return local([now[0] + d[0], now[1] + d[1]]);
+        };
+        const editable = mode === 'key' && !trackLock(track, protection);
+        const samples = Array.from({ length: 61 }, (_, i) => at((motion.duration * i) / 60));
+        next.path = { points: polygon(samples), keys: track.keys.map((k) => ({ time: k.time, at: at(k.time), editable })), start: samples[0], end: samples[60] };
+      }
+    }
+    if (advanced) {
+      for (const node of artwork.nodes.values()) {
+        if (!node.joint || isLocked(node.id)) continue;
+        const jf = frameOf(context(), node.id);
+        if (jf) next.joints.push({ id: node.joint.id, target: node.id, at: local(pivotOf({ ...context(), mode: 'key' }, jf, 'rotate', node.joint.pivot).screen) });
+      }
+    }
+    setOverlay(next);
+  }, [mounted, motion, time, selection, isolated, locked, advanced, mode, view, guides, size]);
+
+  useEffect(() => {
+    const el = viewport.current!;
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (!e.ctrlKey && !e.metaKey) { onView({ ...view, x: view.x - e.deltaX, y: view.y - e.deltaY }); return; }
+      const zoom = Math.min(8, Math.max(0.25, view.zoom * Math.exp(-e.deltaY * 0.005)));
+      const r = el.getBoundingClientRect(), cx = e.clientX - r.left - size[0] / 2, cy = e.clientY - r.top - size[1] / 2, k = zoom / view.zoom;
+      onView({ zoom, x: cx - (cx - view.x) * k, y: cy - (cy - view.y) * k });
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, [view, size, onView]);
+
+  /** The layers under a point, outermost first. */
+  const chainAt = (e: { nativeEvent: Event }): string[] => {
+    const chain: string[] = [];
+    for (const node of e.nativeEvent.composedPath()) {
+      if (node === svg.current) return chain;
+      const id = (node as Element).id;
+      if (id && artwork.nodes.has(id)) chain.unshift(id);
+    }
+    return [];
+  };
+  const choose = (chain: string[], deep: boolean): string | null => {
+    const held = chain.find((id) => selection.includes(id));
+    const id = deep || advanced ? chain.at(-1) : held ?? chain[0];
+    return id && !isLocked(id) ? id : null;
+  };
+
+  const begin = (e: ReactPointerEvent) => {
+    if (e.button > 1) return;
+    viewport.current!.setPointerCapture(e.pointerId);
+    viewport.current!.focus({ preventScroll: true });
+    const at: Point = [e.clientX, e.clientY];
+    touches.current.set(e.pointerId, at);
+    if (touches.current.size === 2) { // two fingers zoom and pan the view; any edit in progress is dropped
+      const [a, b] = [...touches.current.values()];
+      pinch.current = { distance: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, view };
+      gesture.current = null; pendingOps.current = []; onLive(null); setLines([]);
+      return;
+    }
+    const handle = (e.nativeEvent.target as Element).closest?.('[data-handle]') as SVGElement | null;
+    const single = selection.length === 1 ? frameOf(context(), selection[0]) : null;
+    if (handle && !panning) {
+      const kind = handle.dataset.handle!;
+      if (kind === 'joint') {
+        const target = handle.dataset.target!;
+        const frame = frameOf(context(), target), joint = artwork.nodes.get(target)?.joint;
+        if (!frame || !joint) return;
+        onSelect([target]);
+        const origin_ = pivotOf({ ...context(), mode: 'key' }, frame, 'rotate', joint.pivot).screen;
+        // The handle sits on the pivot, so the limb is aimed: it swings from where it points now to where the pointer goes.
+        const aim = applyMatrix(frame.own, frame.centre);
+        gesture.current = { kind: 'rotate', start: at, frame, origin: origin_, joint: joint.pivot, last: Math.atan2(aim[1] - origin_[1], aim[0] - origin_[0]), total: 0 };
+        return;
+      }
+      if (!single) return;
+      if (kind === 'scale') gesture.current = { kind: 'scale', start: at, frame: single, origin: pivotOf(context(), single, 'scale').screen };
+      else if (kind === 'rotate') {
+        const origin_ = pivotOf(context(), single, 'rotate').screen;
+        gesture.current = { kind: 'rotate', start: at, frame: single, origin: origin_, last: Math.atan2(at[1] - origin_[1], at[0] - origin_[0]), total: 0 };
+      } else if (kind === 'pivot') gesture.current = { kind: 'pivot', frame: single };
+      else if (kind === 'path') {
+        const t = Number(handle.dataset.time);
+        const track = motion.tracks.find((x) => x.target === single.id && x.property === 'translate');
+        if (track) gesture.current = { kind: 'path', start: at, frame: single, time: t, value: sampleNumber(track.keys, t) as Point };
+      }
+      return;
+    }
+    const chain = panning || e.button === 1 ? [] : chainAt(e);
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    const picked = chain.length ? choose(chain, e.altKey) : null;
+    if (!picked) { gesture.current = { kind: 'pan', start: at, view, deselect: !panning && !chain.length }; return; }
+    const held = selection.includes(picked);
+    const ids = additive ? (held ? selection : [...selection, picked]) : held ? selection : [picked];
+    if (ids !== selection) onSelect(ids);
+    // A background is easy to catch by accident, so it must be selected before it can be dragged.
+    const movable = held || artwork.nodes.get(picked)?.kind !== 'background';
+    // a layer inside another selected layer already moves with it
+    const frames = !movable ? [] : ids.filter((id) => !isLocked(id) && !ids.some((o) => o !== id && artwork.isWithin(id, o))).flatMap((id) => frameOf(context(), id) ?? []);
+    const c = frames.flatMap((f) => corners(f.id) ?? []);
+    const centre: Point = c.length ? [(Math.min(...c.map((p) => p[0])) + Math.max(...c.map((p) => p[0]))) / 2, (Math.min(...c.map((p) => p[1])) + Math.max(...c.map((p) => p[1]))) / 2] : local(at);
+    gesture.current = { kind: 'move', start: at, frames, centre, moved: false, pick: held ? picked : null, additive };
+  };
+
+  const live = (ops: EditorOp[]) => {
+    pendingOps.current = ops;
+    if (!frameRequest.current) frameRequest.current = requestAnimationFrame(() => { frameRequest.current = 0; if (gesture.current) onLive(pendingOps.current); });
+  };
+
+  const drag = (e: ReactPointerEvent) => {
+    if (!touches.current.has(e.pointerId)) return;
+    const at: Point = [e.clientX, e.clientY];
+    touches.current.set(e.pointerId, at);
+    if (pinch.current) {
+      const [a, b] = [...touches.current.values()];
+      if (b) onView({ ...pinch.current.view, zoom: Math.min(8, Math.max(0.25, pinch.current.view.zoom * (Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.current.distance))) });
+      return;
+    }
+    const g = gesture.current;
+    if (!g) return;
+    if (g.kind === 'pan') {
+      if (Math.hypot(at[0] - g.start[0], at[1] - g.start[1]) > 3) g.deselect = false;
+      onView({ ...g.view, x: g.view.x + at[0] - g.start[0], y: g.view.y + at[1] - g.start[1] });
+    } else if (g.kind === 'move') {
+      let d: Point = [at[0] - g.start[0], at[1] - g.start[1]];
+      if (!g.moved && Math.hypot(...d) < 4) return;
+      g.moved = true;
+      const drawn: [Point, Point][] = [];
+      if (guides.snap && overlay && !e.altKey) {
+        const [tl, , br] = overlay.frame;
+        const next: Point = [g.centre[0] + d[0], g.centre[1] + d[1]];
+        for (const axis of [0, 1] as const) {
+          const span = br[axis] - tl[axis];
+          const stops = guides.grid ? Array.from({ length: 13 }, (_, i) => i / 12) : [0, 0.5, 1, 1 / 3, 2 / 3];
+          const near = stops.map((s) => tl[axis] + span * s).find((v) => Math.abs(v - next[axis]) < SNAP_PX);
+          if (near === undefined) continue;
+          d = [...d] as Point; d[axis] += near - next[axis];
+          if (guides.align) drawn.push(axis === 0 ? [[near, tl[1]], [near, br[1]]] : [[tl[0], near], [br[0], near]]);
+        }
+      }
+      setLines(drawn);
+      live(moveOps(context(), g.frames, d));
+    } else if (g.kind === 'scale') {
+      const before = Math.hypot(g.start[0] - g.origin[0], g.start[1] - g.origin[1]);
+      if (before > 2) live(scaleOps(context(), g.frame, Math.hypot(at[0] - g.origin[0], at[1] - g.origin[1]) / before));
+    } else if (g.kind === 'rotate') {
+      if (g.joint && Math.hypot(at[0] - g.origin[0], at[1] - g.origin[1]) < 14) return;
+      const angle = Math.atan2(at[1] - g.origin[1], at[0] - g.origin[0]);
+      let step = angle - g.last;
+      step -= Math.round(step / (2 * Math.PI)) * 2 * Math.PI;
+      g.last = angle; g.total += (step * 180) / Math.PI;
+      if (Math.abs(g.total) > 0.3) live(rotateOps(context(), g.frame, g.total, g.joint, guides.snap && !e.altKey));
+    } else if (g.kind === 'pivot') {
+      const inverse = invertMatrix(g.frame.parent);
+      if (!inverse) return;
+      const p = applyMatrix(inverse, at);
+      live([{ op: 'layer', target: g.frame.id, set: repivot(g.frame.layer, [p[0] - (g.frame.layer.x ?? 0), p[1] - (g.frame.layer.y ?? 0)]) }]);
+    } else if (g.kind === 'path') {
+      const inverse = invertMatrix(translateSpace(context(), g.frame));
+      if (!inverse) return;
+      const d = applyMatrix(inverse, [at[0] - g.start[0], at[1] - g.start[1]]);
+      live([{ op: 'key', target: g.frame.id, property: 'translate', time: g.time, value: [Math.round((g.value[0] + d[0]) * 100) / 100, Math.round((g.value[1] + d[1]) * 100) / 100] }]);
+    }
+  };
+
+  const end = (e: ReactPointerEvent, cancelled = false) => {
+    if (!touches.current.delete(e.pointerId)) return;
+    if (pinch.current) { if (!touches.current.size) pinch.current = null; return; }
+    const g = gesture.current, ops = pendingOps.current;
+    gesture.current = null; pendingOps.current = [];
+    cancelAnimationFrame(frameRequest.current); frameRequest.current = 0;
+    setLines([]);
+    onLive(null);
+    if (!g || cancelled) return;
+    if (g.kind === 'pan') { if (g.deselect) onSelect([]); return; }
+    if (g.kind === 'move' && !g.moved) { if (g.pick && g.additive) onSelect(selection.filter((id) => id !== g.pick)); return; }
+    if (ops.length) onCommit(ops);
+  };
+
+  const handles = overlay?.handles;
+  const canPivot = mode === 'base';
+  return (
+    <div ref={viewport} className={`me-stage${panning ? ' me-panning' : ''}`} tabIndex={0} aria-label="Motion preview. Select a layer to move, resize or turn it. Arrow keys move the selection."
+      onPointerDown={begin} onPointerMove={drag} onPointerUp={(e) => end(e)} onPointerCancel={(e) => end(e, true)} onLostPointerCapture={(e) => end(e, true)}
+      onDoubleClick={(e) => {
+        const chain = chainAt(e), held = chain.findIndex((id) => selection.includes(id));
+        const next = chain[Math.min(chain.length - 1, held + 1)];
+        if (next && !isLocked(next)) onSelect([next]);
+      }}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes(PRESET_DRAG)) e.preventDefault(); }}
+      onDrop={(e) => {
+        const preset = e.dataTransfer.getData(PRESET_DRAG);
+        const target = preset ? choose(chainAt(e), false) : null;
+        if (preset && target) { e.preventDefault(); onDropPreset(preset, target); }
+      }}>
+      <div ref={host} className="me-canvas" style={{ ...canvas, ...origin }} />
+      {overlay && <svg className="me-overlay" aria-hidden="true">
+        {overlay.grid.map(([a, b], i) => <line key={i} className="me-grid" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />)}
+        <polygon className="me-camera" points={polygon(overlay.frame)} />
+        {overlay.safe.map((s, i) => <polygon key={i} className="me-safe" points={polygon(s)} />)}
+        {lines.map(([a, b], i) => <line key={i} className="me-guide" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />)}
+        {overlay.path && <g>
+          <polyline className="me-path" points={overlay.path.points} />
+          <circle className="me-path-start" cx={overlay.path.start[0]} cy={overlay.path.start[1]} r={5} />
+          <rect className="me-path-end" x={overlay.path.end[0] - 5} y={overlay.path.end[1] - 5} width={10} height={10} />
+          {overlay.path.keys.map((k) => <circle key={k.time} className={`me-path-key${k.editable ? ' me-handle' : ''}`} data-handle={k.editable ? 'path' : undefined} data-time={k.time} cx={k.at[0]} cy={k.at[1]} r={k.editable ? 6 : 3} />)}
+        </g>}
+        {overlay.outlines.map((o) => <polygon key={o.id} className={`me-outline${isLocked(o.id) ? ' me-locked' : ''}`} points={polygon(o.corners)} />)}
+        {overlay.joints.map((j) => <circle key={j.id} className="me-joint me-handle" data-handle="joint" data-target={j.target} cx={j.at[0]} cy={j.at[1]} r={6}><title>{j.id}</title></circle>)}
+        {handles && <g>
+          <line className="me-stem" x1={handles.top[0]} y1={handles.top[1]} x2={handles.rotate[0]} y2={handles.rotate[1]} />
+          <circle className="me-handle me-rotate" data-handle="rotate" cx={handles.rotate[0]} cy={handles.rotate[1]} r={7} />
+          {handles.corners.map((c, i) => <rect key={i} className="me-handle me-corner" data-handle="scale" x={c[0] - 6} y={c[1] - 6} width={12} height={12} />)}
+          <g className={canPivot ? 'me-handle me-pivot' : 'me-pivot'} data-handle={canPivot ? 'pivot' : undefined} transform={`translate(${handles.pivot[0]} ${handles.pivot[1]})`}>
+            <circle r={6} /><path d="M-10 0H10M0-10V10" />
+          </g>
+        </g>}
+      </svg>}
+    </div>
+  );
+}
+

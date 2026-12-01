@@ -752,18 +752,6 @@ textarea.vis { min-height: 0; field-sizing: content; }
 
 
 /* Motion lanes */
-.ml { display: flex; flex-direction: column; gap: 6px; }
-.ml-row { display: grid; grid-template-columns: 1fr; gap: 4px; align-items: start; } /* stacked: the panel can be narrow, and a track needs width to be readable and draggable */
-.ml-head { flex-direction: row !important; gap: 8px; align-items: baseline; }
-.ml-head { display: flex; flex-direction: column; }
-.ml-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ml-item { display: grid; grid-template-columns: 1fr; gap: 2px; align-items: center; }
-.ml-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ml-track { position: relative; height: 16px; border-radius: 6px; background: var(--panel-2, #eef4f3); border: 1px solid var(--line); }
-.ml-span { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: var(--brand); opacity: .55; }
-.ml-key { position: absolute; top: 2px; width: 4px; height: 10px; margin-left: -2px; border-radius: 2px; background: var(--brand-ink, #0b3d37); }
-.ml-storyboard .ml-span, .ml-audio .ml-span { background: #c77d0a; }
-@media (max-width: 700px) { .ml-row { grid-template-columns: 1fr; } }
 
 @media (pointer: coarse), (max-width: 760px) { .te-marker::before { content: ''; position: absolute; inset: -10px -16px; } } /* a 44px touch target around the thin marker */
 .te-marker.on { outline: 2px solid var(--brand-ink, #0b3d37); }

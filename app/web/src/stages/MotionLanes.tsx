@@ -1,81 +1,221 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api';
 import { useAsync } from '../hooks';
 import { Btn, Pill, fmtSec } from '../ui';
+import { motionProtection, trackLock } from '../../../shared/src/motion-ops';
+import type { EditorOp, IsWithin, OpMotion, OpTrack } from '../../../shared/src/motion-ops';
+import type { KeyRef } from './motion-editor/Inspector';
 
 interface Key { time: number; value: unknown; ease?: string }
-interface Item { id: string; label: string; start: number; end: number; keys: Key[]; loops?: boolean; source: string }
+interface Item { id: string; label: string; start: number; end: number; keys: Key[]; loops?: boolean; source: string; target?: string }
 interface Timeline { duration: number; lanes: { lane: string; label: string; items: Item[] }[]; continuity: { loopable: boolean; open_tracks: string[]; scene_seconds: number | null; motion_vs_scene: number | null } }
 interface Timing { estimate_seconds: number | null; motion_seconds: number | null; tolerance: number; narration: { lang: string; seconds: number; delta: number | null; needs_retime: boolean; can_retime: boolean }[] }
+type Drag =
+  | { kind: 'key'; track: OpTrack; from: number; to: number; x: number; moved: boolean }
+  | { kind: 'shift' | 'start' | 'end'; track: OpTrack; offset: number; start: number; end: number; x: number; moved: boolean };
+
+/** Where the track actually changes, read from its keys. */
+const span = (track: OpTrack) => ({ start: track.keys[0].time, end: track.keys.at(-1)!.time });
 
 /**
  * One timeline for the scene's motion: body, face, clothing, objects, environment, camera, narration and sound on a shared
- * time axis, with every keyframe marked. It shows saved data only. When real narration differs from the motion's length,
- * it offers an undoable retime (new draft revision, same artwork); it never redraws anything.
+ * time axis, with every keyframe marked. Lanes group the layers; each layer opens into its property tracks. Keys and
+ * track segments move with the pointer or the keyboard, and one finished drag is one saved edit. When real narration
+ * differs from the motion's length, it offers an undoable retime; it never redraws anything.
  */
-export function MotionLanes({ path, revision, busy, onRetime, onMoveKey, playhead, onSeek }: { path: string; revision?: string; busy: boolean; onRetime: (seconds: number) => void; onMoveKey?: (trackId: string, keyIndex: number, time: number) => void; playhead?: number; onSeek?: (time: number) => void }) {
-  const [drag, setDrag] = useState<{ id: string; i: number; t: number } | null>(null);
-  const liveDrag = useRef<{ id: string; i: number; t: number } | null>(null);
+export function MotionLanes({ path, revision, busy, onRetime, motion, isWithin, name, playhead, onSeek, zoom, snap, fps, selection, onSelect, selectedKey, onSelectKey, onOps }: {
+  path: string; revision?: string; busy: boolean; onRetime: (seconds: number) => void;
+  motion: OpMotion; isWithin: IsWithin; name: (target: string) => string;
+  playhead: number; onSeek: (time: number) => void; zoom: number; snap: boolean; fps: number;
+  selection: string[]; onSelect: (ids: string[]) => void; selectedKey: KeyRef | null; onSelectKey: (key: KeyRef | null) => void; onOps: (ops: EditorOp[]) => void;
+}) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const live = useRef<Drag | null>(null);
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const scroller = useRef<HTMLDivElement>(null);
   const tl = useAsync(() => api.get<Timeline>(`${path}/motion-timeline`), [path, revision]);
   const timing = useAsync(() => api.get<Timing>(`${path}/motion-timing`), [path, revision]);
-  const data = tl.data;
-  if (!data) return tl.error ? <p className="muted small">The motion timeline needs a saved animation.</p> : null;
-  const pos = (t: number) => `${Math.max(0, Math.min(100, (t / (data.duration || 1)) * 100))}%`;
+  const duration = motion.duration || 1;
+  const protection = useMemo(() => motionProtection(motion.tracks, isWithin), [motion.tracks, isWithin]);
+  const pos = (t: number) => `${Math.max(0, Math.min(100, (t / duration) * 100))}%`;
   const off = (timing.data?.narration ?? []).filter((n) => n.needs_retime);
+
+  // keep the playhead in view while it runs through a zoomed timeline
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || zoom <= 1) return;
+    const head = el.querySelector<HTMLElement>('.ml-ruler .motion-editor-playhead');
+    if (!head) return;
+    const x = head.offsetLeft + (head.offsetParent as HTMLElement).offsetLeft, label = 150;
+    if (x < el.scrollLeft + label || x > el.scrollLeft + el.clientWidth - 8) el.scrollLeft = Math.max(0, x - label - 24);
+  }, [playhead, zoom]);
+
+  const trackAt = (e: ReactPointerEvent) => (e.currentTarget as HTMLElement).closest<HTMLElement>('.ml-track')!.getBoundingClientRect();
+  const timeAt = (clientX: number, r: DOMRect) => Math.max(0, Math.min(duration, ((clientX - r.left) / r.width) * duration));
+  /** Pull a time to the playhead, another key or the ends when close, else to the frame grid. */
+  const snapped = (t: number, width: number, ignore?: OpTrack) => {
+    if (!snap) return Math.round(t * 1000) / 1000;
+    const near = [0, duration, playhead, ...motion.tracks.filter((x) => x !== ignore).flatMap((x) => x.keys.map((k) => k.time))]
+      .map((v) => ({ v, d: Math.abs(v - t) })).filter((x) => (x.d / duration) * width < 6).sort((a, b) => a.d - b.d)[0];
+    return Math.round(Math.max(0, Math.min(duration, near ? near.v : Math.round(t * fps) / fps)) * 10000) / 10000;
+  };
+
+  const begin = (e: ReactPointerEvent, next: Drag) => {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    live.current = next;
+    setDrag(next);
+  };
+  const move = (e: ReactPointerEvent) => {
+    const d = live.current;
+    if (!d) return;
+    const moved = d.moved || Math.abs(e.clientX - d.x) > 3;
+    if (!moved) return;
+    const r = trackAt(e);
+    let next: Drag;
+    if (d.kind === 'key') next = { ...d, moved, to: snapped(timeAt(e.clientX, r), r.width, d.track) };
+    else {
+      const from = span(d.track), delta = ((e.clientX - d.x) / r.width) * duration;
+      if (d.kind === 'shift') {
+        const length = from.end - from.start;
+        const start = Math.max(0, Math.min(duration - length, snapped(from.start + delta, r.width, d.track)));
+        next = { ...d, moved, offset: start - from.start, start, end: start + length };
+      } else if (d.kind === 'start') next = { ...d, moved, start: Math.min(from.end - 0.05, snapped(from.start + delta, r.width, d.track)) };
+      else next = { ...d, moved, end: Math.max(from.start + 0.05, snapped(from.end + delta, r.width, d.track)) };
+    }
+    live.current = next;
+    setDrag(next);
+  };
+  const finish = () => {
+    const d = live.current;
+    live.current = null;
+    setDrag(null);
+    if (!d) return;
+    if (d.kind === 'key') {
+      if (d.moved && Math.abs(d.to - d.from) > 1e-3) { onOps([{ op: 'move-key', trackId: d.track.id!, from: d.from, to: d.to }]); onSelectKey({ trackId: d.track.id!, time: d.to }); onSeek(d.to); }
+      else { onSelectKey({ trackId: d.track.id!, time: d.from }); onSeek(d.from); }
+    } else if (d.moved) {
+      if (d.kind === 'shift') { if (Math.abs(d.offset) > 1e-3) onOps([{ op: 'shift-track', trackId: d.track.id!, offset: d.offset }]); }
+      else onOps([{ op: 'trim-track', trackId: d.track.id!, start: d.start, end: d.end }]);
+    }
+  };
+  const cancel = () => { live.current = null; setDrag(null); };
+  const dragging = { onPointerMove: move, onPointerUp: finish, onPointerCancel: cancel, onLostPointerCapture: cancel };
+
+  const scrub = {
+    onPointerDown: (e: ReactPointerEvent) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); onSeek(snapped(timeAt(e.clientX, e.currentTarget.getBoundingClientRect()), e.currentTarget.getBoundingClientRect().width)); },
+    onPointerMove: (e: ReactPointerEvent) => { if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) { const r = e.currentTarget.getBoundingClientRect(); onSeek(snapped(timeAt(e.clientX, r), r.width)); } },
+  };
+  const head = <i className="motion-editor-playhead" aria-hidden="true" style={{ left: pos(playhead) }} />;
+
+  const propertyRow = (track: OpTrack, label: string) => {
+    const locked = trackLock(track, protection);
+    const hidden = track.property === 'visibility';
+    const canEdit = !busy && !locked && !hidden;
+    const d = drag && drag.track.id === track.id ? drag : null;
+    const from = span(track);
+    const bar = d && d.kind !== 'key' ? { start: d.start, end: d.end } : from;
+    return <div key={track.id} className={`ml-row${selection.includes(track.target) ? ' on' : ''}`}>
+      <button type="button" className="ml-label" title={locked ?? `${track.target} · ${track.property}`} onClick={() => onSelect([track.target])}>
+        <span className="ml-prop">{label}</span>{locked && <span aria-label="Protected"> 🔒</span>}
+      </button>
+      <span className="ml-track" onPointerDown={(e) => { if (e.target === e.currentTarget) { onSelect([track.target]); onSelectKey(null); onSeek(snapped(timeAt(e.clientX, e.currentTarget.getBoundingClientRect()), e.currentTarget.getBoundingClientRect().width)); } }}>
+        {head}
+        <span className={`ml-span${canEdit ? ' ml-drag' : ''}`} style={{ left: pos(bar.start), width: `calc(${pos(bar.end)} - ${pos(bar.start)})` }}
+          title={canEdit ? 'Drag to move this track; drag an end to trim it' : locked ?? undefined}
+          onPointerDown={canEdit ? (e) => { onSelect([track.target]); begin(e, { kind: 'shift', track, offset: 0, ...from, x: e.clientX, moved: false }); } : undefined} {...(canEdit ? dragging : {})}>
+          {canEdit && (['start', 'end'] as const).map((side) => <i key={side} className={`ml-trim ml-trim-${side}`} role="slider" tabIndex={0} aria-label={`${label} ${side}`} aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Number(from[side].toFixed(2))}
+            onPointerDown={(e) => begin(e, { kind: side, track, offset: 0, ...from, x: e.clientX, moved: false })} {...dragging}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+              e.preventDefault(); e.stopPropagation();
+              const next = { ...from, [side]: Math.max(0, Math.min(duration, from[side] + (e.key === 'ArrowRight' ? 1 : -1) / fps)) };
+              onOps([{ op: 'trim-track', trackId: track.id!, ...next }]);
+            }} />)}
+        </span>
+        {track.keys.map((k, i) => {
+          const shift = d?.kind === 'shift' ? d.offset : 0;
+          const at = d?.kind === 'key' && Math.abs(d.from - k.time) < 1e-3 ? d.to
+            : d && (d.kind === 'start' || d.kind === 'end') ? d.start + ((k.time - from.start) / (from.end - from.start)) * (d.end - d.start) : k.time + shift;
+          const on = selectedKey?.trackId === track.id && Math.abs(selectedKey!.time - k.time) < 1e-3;
+          return <b key={i} className={`ml-key${on ? ' on' : ''}${canEdit ? ' ml-drag' : ''}`} role="slider" tabIndex={0}
+            aria-label={`${label} key ${i + 1} at ${fmtSec(k.time)}${locked ? ', protected' : ''}`} aria-valuenow={Number(k.time.toFixed(2))} aria-valuemin={0} aria-valuemax={duration}
+            style={{ left: pos(at) }} title={`${k.time.toFixed(2)}s${k.ease ? ` · ${k.ease}` : ''}`}
+            onPointerDown={canEdit ? (e) => { onSelect([track.target]); begin(e, { kind: 'key', track, from: k.time, to: k.time, x: e.clientX, moved: false }); } : (e) => { e.stopPropagation(); onSelect([track.target]); onSelectKey({ trackId: track.id!, time: k.time }); onSeek(k.time); }}
+            {...(canEdit ? dragging : {})}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onSelect([track.target]); onSelectKey({ trackId: track.id!, time: k.time }); onSeek(k.time); return; }
+              if (!canEdit || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+              e.preventDefault(); e.stopPropagation();
+              const to = Math.max(0, Math.min(duration, k.time + ((e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1)) / fps));
+              onOps([{ op: 'move-key', trackId: track.id!, from: k.time, to }]); onSelectKey({ trackId: track.id!, time: to }); onSeek(to);
+            }} />;
+        })}
+      </span>
+    </div>;
+  };
+
+  // The server sorts saved tracks into lanes; tracks made since the last load are listed as new until it answers.
+  const laneOf = new Map<string, string>();
+  for (const lane of tl.data?.lanes ?? []) for (const item of lane.items) if (item.source === 'motion') laneOf.set(item.id, lane.lane);
+  const lanes = [...(tl.data?.lanes ?? []), { lane: 'new', label: 'New', items: [] as Item[] }];
+  const toggle = (id: string) => setClosed((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  const steps = Math.min(40, Math.max(2, Math.round(4 * zoom)));
+
   return (
-    <details className="stack" open aria-label="Motion timeline">
-      <summary>Motion timeline · {fmtSec(data.duration)}</summary>
-      {timing.data && <p className="muted small" style={{ margin: 0 }}>Estimated {timing.data.estimate_seconds !== null ? fmtSec(timing.data.estimate_seconds) : 'n/a'} · motion {timing.data.motion_seconds !== null ? fmtSec(timing.data.motion_seconds) : 'n/a'}{(timing.data.narration ?? []).map((n) => ` · narration (${n.lang}) ${fmtSec(n.seconds)}`).join('')}</p>}
+    <div className="ml-wrap" aria-label="Motion timeline">
       {off.map((n) => (
-        <div key={n.lang} className="notice warn row gap wrap" role="status">
+        <div key={n.lang} className="notice warn row gap wrap small" role="status">
           <span className="grow">Narration ({n.lang}) is {fmtSec(n.seconds)} but this motion is {fmtSec(timing.data!.motion_seconds ?? 0)}. {n.can_retime ? 'Retiming keeps the artwork and every keyframe value, and you can undo it.' : 'That is too far apart to retime; regenerate the motion for this length.'}</span>
           <Btn small kind="primary" disabled={busy || !n.can_retime} onClick={() => onRetime(n.seconds)}>Retime motion to {fmtSec(n.seconds)}</Btn>
         </div>
       ))}
-      {onSeek && <div className="motion-editor-ruler">
-        <span className="small">Timeline playhead · {fmtSec(playhead ?? 0)} / {fmtSec(data.duration)}</span>
-        <input type="range" aria-label="Scrub motion timeline" min={0} max={data.duration || 0} step={0.02} value={Math.min(data.duration, playhead ?? 0)} onChange={e => onSeek(Number(e.target.value))} />
-        <div className="motion-editor-ticks" aria-hidden="true">{Array.from({ length: 5 }, (_, i) => <span key={i}>{fmtSec(data.duration * i / 4)}</span>)}</div>
-      </div>}
-      <div className="ml" role="group" aria-label="Motion lanes">
-        {data.lanes.map((lane) => (
-          <div key={lane.lane} className="ml-row">
-            <div className="ml-head"><b>{lane.label}</b><span className="muted small">{lane.items.length || 'none'}</span></div>
-            <div className="ml-body">
-              {lane.items.length === 0 && <span className="ml-empty small muted">Nothing here</span>}
-              {lane.items.map((it) => (
-                <div key={it.id} className={`ml-item ml-${it.source}`} title={`${it.label}${it.loops ? ' · returns to its start' : ''}`}>
-                  <span className="ml-label small">{it.label}</span>
-                  <span className="ml-track" onPointerDown={onSeek ? e => {
-                    if (e.target !== e.currentTarget && !(e.target instanceof HTMLElement && e.target.classList.contains('ml-span'))) return;
-                    const r = e.currentTarget.getBoundingClientRect();
-                    if (r.width > 0) onSeek(Math.max(0, Math.min(data.duration, (e.clientX - r.left) / r.width * data.duration)));
-                  } : undefined}>
-                    {onSeek && <i className="motion-editor-playhead" aria-hidden="true" style={{ left: pos(playhead ?? 0) }} />}
-                    {it.end > it.start && <i className="ml-span" style={{ left: pos(it.start), width: `calc(${pos(it.end)} - ${pos(it.start)})` }} />}
-                    {it.keys.map((k, i) => {
-                      const canDrag = !!onMoveKey && it.source === 'motion' && !busy;
-                      const live = drag && drag.id === it.id && drag.i === i ? drag.t : k.time;
-                      return <b key={i} className="ml-key" role={canDrag ? 'slider' : undefined} aria-label={canDrag ? `${it.label} key ${i + 1} at ${fmtSec(k.time)}` : undefined} aria-valuenow={canDrag ? Number(k.time.toFixed(2)) : undefined} aria-valuemin={canDrag ? 0 : undefined} aria-valuemax={canDrag ? data.duration : undefined} tabIndex={canDrag ? 0 : undefined}
-                        style={{ left: pos(live), ...(canDrag ? { cursor: 'ew-resize', touchAction: 'none', width: 8, marginLeft: -4 } : {}) }} title={`${fmtSec(k.time)}${k.ease ? ` · ${k.ease}` : ''}${canDrag ? ' · drag to move, or use the arrow keys' : ''}`}
-                        onPointerDown={canDrag ? (e) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); liveDrag.current = { id: it.id, i, t: k.time }; setDrag(liveDrag.current); } : undefined}
-                        onPointerMove={canDrag ? (e) => { if (!liveDrag.current || liveDrag.current.id !== it.id || liveDrag.current.i !== i) return; const r = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect(); if (r.width <= 0) return; const t = Math.min(data.duration, Math.round(Math.max(0, Math.min(data.duration, ((e.clientX - r.left) / r.width) * data.duration)) * 20) / 20); liveDrag.current = { id: it.id, i, t }; setDrag(liveDrag.current); } : undefined}
-                        onPointerUp={canDrag ? () => { const last = liveDrag.current; liveDrag.current = null; setDrag(null); if (last && Math.abs(last.t - k.time) > 0.04) { onSeek?.(last.t); onMoveKey!(it.id, i, last.t); } else onSeek?.(k.time); } : undefined}
-                        onPointerCancel={canDrag ? () => { liveDrag.current = null; setDrag(null); } : undefined}
-                        onLostPointerCapture={canDrag ? () => { liveDrag.current = null; setDrag(null); } : undefined}
-                        onKeyDown={canDrag ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSeek?.(k.time); return; } if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); onMoveKey!(it.id, i, Math.max(0, Math.min(data.duration, Math.round((k.time + (e.key === 'ArrowRight' ? 0.1 : -0.1)) * 10) / 10))); } : undefined} />;
-                    })}
-                  </span>
-                </div>
-              ))}
-            </div>
+      <div className="ml-scroll" ref={scroller}>
+        <div className="ml" role="group" aria-label="Motion tracks" style={{ width: `${zoom * 100}%` }}>
+          <div className="ml-row ml-ruler">
+            <span className="ml-label small muted">Time</span>
+            <span className="ml-track" role="slider" tabIndex={0} aria-label="Timeline playhead" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Number(playhead.toFixed(2))} {...scrub}
+              onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); onSeek(playhead + (e.key === 'ArrowRight' ? 1 : -1) / fps); } }}>
+              {Array.from({ length: steps + 1 }, (_, i) => <small key={i} className="ml-tick" style={{ left: pos((duration * i) / steps) }}>{((duration * i) / steps).toFixed(1)}</small>)}
+              {head}
+            </span>
           </div>
-        ))}
+          {lanes.map((lane) => {
+            const own = motion.tracks.filter((t) => (laneOf.get(t.id!) ?? 'new') === lane.lane);
+            const other = lane.items.filter((it) => it.source !== 'motion');
+            if (!own.length && !other.length) return null;
+            const targets = [...new Set(own.map((t) => t.target))];
+            return <div key={lane.lane} className="ml-lane">
+              <div className="ml-row ml-head"><button type="button" className="ml-label" aria-expanded={!closed.has(lane.lane)} onClick={() => toggle(lane.lane)}>{closed.has(lane.lane) ? '▸' : '▾'} {lane.label}</button><span /></div>
+              {!closed.has(lane.lane) && <>
+                {targets.map((target) => {
+                  const tracks = own.filter((t) => t.target === target), id = `t:${target}`;
+                  return <div key={target}>
+                    <div className={`ml-row ml-subject${selection.includes(target) ? ' on' : ''}`}>
+                      <span className="ml-label">
+                        <button type="button" aria-label={`${closed.has(id) ? 'Expand' : 'Collapse'} ${name(target)} tracks`} aria-expanded={!closed.has(id)} onClick={() => toggle(id)}>{closed.has(id) ? '▸' : '▾'}</button>
+                        <button type="button" title={target} onClick={() => onSelect([target])}>{name(target)}</button>
+                      </span>
+                      <span className="ml-track ml-summary">{head}{closed.has(id) && tracks.flatMap((t) => t.keys.map((k) => <b key={`${t.id}:${k.time}`} className="ml-key" style={{ left: pos(k.time) }} />))}</span>
+                    </div>
+                    {!closed.has(id) && tracks.map((t) => propertyRow(t, t.property))}
+                  </div>;
+                })}
+                {other.map((it) => <div key={it.id} className={`ml-row ml-${it.source}`}>
+                  <span className="ml-label small" title={it.label}>{it.label}</span>
+                  <span className="ml-track">{head}{it.end > it.start && <span className="ml-span" style={{ left: pos(it.start), width: `calc(${pos(it.end)} - ${pos(it.start)})` }} />}</span>
+                </div>)}
+              </>}
+            </div>;
+          })}
+        </div>
       </div>
-      <div className="row gap wrap small">
-        <Pill tone={data.continuity.loopable ? 'good' : 'neutral'}>{data.continuity.loopable ? 'Loops cleanly' : 'Does not return to its start'}</Pill>
-        {data.continuity.motion_vs_scene !== null && Math.abs(data.continuity.motion_vs_scene) > 0.25 && <span className="muted">The motion is {Math.abs(data.continuity.motion_vs_scene).toFixed(1)}s {data.continuity.motion_vs_scene < 0 ? 'shorter' : 'longer'} than the scene.</span>}
-      </div>
-    </details>
+      {tl.data && <div className="row gap wrap small">
+        <Pill tone={tl.data.continuity.loopable ? 'good' : 'neutral'}>{tl.data.continuity.loopable ? 'Loops cleanly' : 'Does not return to its start'}</Pill>
+        {timing.data && <span className="muted">Estimated {timing.data.estimate_seconds !== null ? fmtSec(timing.data.estimate_seconds) : 'n/a'} · motion {timing.data.motion_seconds !== null ? fmtSec(timing.data.motion_seconds) : 'n/a'}{(timing.data.narration ?? []).map((n) => ` · narration (${n.lang}) ${fmtSec(n.seconds)}`).join('')}</span>}
+      </div>}
+      {tl.error && <p className="muted small">Lane grouping and narration could not be loaded. <Btn small onClick={tl.reload}>Retry</Btn></p>}
+    </div>
   );
 }
