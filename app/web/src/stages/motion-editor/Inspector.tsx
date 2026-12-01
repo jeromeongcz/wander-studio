@@ -39,9 +39,11 @@ function Slider({ label, value, disabled, onLive, onCommit }: { label: string; v
   </label>;
 }
 
-export function TransformTab({ artwork, motion, time, selection, mode, onMode, advanced, onCommit, onLive, pivotFor }: {
+export function TransformTab({ artwork, motion, time, selection, mode, onMode, advanced, onCommit, onLive, pivotFor, onNudge }: {
   artwork: Artwork; motion: OpMotion; time: number; selection: string[]; mode: EditMode; onMode: (m: EditMode) => void; advanced: boolean;
   onCommit: (ops: EditorOp[]) => void; onLive: (ops: EditorOp[] | null) => void; pivotFor: (id: string) => [number, number] | null;
+  /** Move the selection by a step of the picture's size, for use without dragging. */
+  onNudge: (dx: number, dy: number) => void;
 }) {
   const id = selection.length === 1 ? selection[0] : null;
   const node = id ? artwork.nodes.get(id) : undefined;
@@ -63,6 +65,10 @@ export function TransformTab({ artwork, motion, time, selection, mode, onMode, a
       <button type="button" role="radio" aria-checked={mode === 'key'} className={mode === 'key' ? 'on' : ''} onClick={() => onMode('key')}>Keyframe at {time.toFixed(2)}s</button>
     </div>
     <p className="muted small">{mode === 'base' ? 'Moves the layer for the whole clip. Its keyframes stay as they are.' : 'Writes keyframes at the playhead. The layer animates to this value.'}</p>
+    {selection.length > 0 && <div className="me-chips" role="group" aria-label="Move the selection">
+      {([['←', -1, 0, 'Move left'], ['↑', 0, -1, 'Move up'], ['↓', 0, 1, 'Move down'], ['→', 1, 0, 'Move right']] as const).map(([glyph, dx, dy, label]) =>
+        <button key={label} type="button" className="me-tool me-nudge" aria-label={label} title={label} onClick={() => onNudge(dx, dy)}>{glyph}</button>)}
+    </div>}
     {!id && <p className="muted small">{selection.length ? `${selection.length} layers selected. Drag them on the preview or use the arrow keys to move them together.` : 'Select a layer on the preview or in the list.'}</p>}
     {id && <>
       {disabled && <p className="notice warn small">{placeLocked ? 'This layer is inside a solved walk or joint chain. Select the whole character to move it.' : 'This layer carries solved walk or joint motion. Its transform keys are protected.'}</p>}

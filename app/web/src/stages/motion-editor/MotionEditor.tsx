@@ -1,7 +1,7 @@
 import './motion-editor.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
-import { ask } from '../../ask';
+import { ask, askText } from '../../ask';
 import { Btn, Icon, useToast } from '../../ui';
 import { MotionLanes } from '../MotionLanes';
 import { KEYABLE, applyMotionOps } from '../../../../shared/src/motion-ops';
@@ -18,6 +18,11 @@ import { PresetsPanel, useSubjectPresets } from './PresetsPanel';
 import { ControlsPanel } from './ControlsPanel';
 import { CameraPanel, shotOps } from './CameraPanel';
 import { ChecksPanel } from './ChecksPanel';
+import { RigPanel } from './RigPanel';
+import type { RigChange } from './RigPanel';
+import { VersionsMenu } from './VersionsMenu';
+import type { Viewing } from './VersionsMenu';
+import { api } from '../../api';
 import { ProposalBar } from './Proposal';
 import type { Proposal } from './Proposal';
 import type { Check } from './checksApi';
@@ -37,7 +42,7 @@ const LAYOUT: Layout = { left: 240, right: 300, bottom: 260, showLeft: true, sho
 const stored = <T extends object>(key: string, fallback: T): T => { try { return { ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') }; } catch { return fallback; } };
 const keep = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* a convenience only */ } };
 
-export function MotionEditor({ path, listPath, index, record, svg, joints, fps, busy, slots, approval, onSaved, onRetime, onPreset, onTime, onPending, onAskAI }: {
+export function MotionEditor({ path, listPath, index, record, svg, joints, fps, busy, slots, approval, onSaved, onRetime, onPreset, onTime, onPending, onAskAI, artworkApproved, onReviewArtwork }: {
   path: string; listPath: string; index: number; record: DraftRecord; svg: string; joints: RigJoint[]; fps: number;
   /** A job or another edit is running for this scene. */
   busy: boolean;
@@ -48,6 +53,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   onTime: (seconds: number) => void; onPending: (pending: boolean) => void;
   /** The explicit, confirmed AI correction, offered only where no rule can help. */
   onAskAI?: (instruction: string) => void;
+  artworkApproved: boolean; onReviewArtwork: () => void;
 }) {
   const artwork = useMemo(() => readArtwork(svg, joints), [svg, joints]);
   const isWithin = useCallback((a: string, b: string) => artwork?.isWithin(a, b) ?? false, [artwork]);
@@ -55,16 +61,30 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const [liveOps, setLive] = useState<EditorOp[] | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [final, setFinal] = useState(false);
+  const [viewing, setViewing] = useState<Viewing | null>(null);
+  const narrow = useMedia('(max-width: 900px)');
+  const [sheet, setSheet] = useState<'layers' | 'properties' | 'timeline' | null>('properties');
   // what is on screen: the saved motion, then an unsaved preview, then the drag in progress
-  const motion = useMemo(() => [proposal?.ops, liveOps].reduce((m, ops) => {
+  const edited = useMemo(() => [proposal?.ops, liveOps].reduce((m, ops) => {
     if (!ops?.length) return m;
     try { return applyMotionOps(m, ops, isWithin); } catch { return m; }
   }, draft.motion), [draft.motion, proposal, liveOps, isWithin]);
+  // while an earlier revision is being viewed, the stage and timeline show it and nothing can be edited
+  const motion = viewing?.motion ?? edited;
   // a preview belongs to the motion it was computed from
-  useEffect(() => setProposal(null), [draft.revision]);
+  useEffect(() => { setProposal(null); setViewing(null); }, [draft.revision]);
+  // another window or tool may have saved meanwhile; looking again on return avoids editing a stale revision
+  const savedRef = useRef(onSaved);
+  savedRef.current = onSaved;
+  useEffect(() => {
+    const look = () => { if (document.visibilityState === 'visible') savedRef.current(); };
+    window.addEventListener('focus', look);
+    document.addEventListener('visibilitychange', look);
+    return () => { window.removeEventListener('focus', look); document.removeEventListener('visibilitychange', look); };
+  }, []);
   const duration = motion.duration;
 
-  const { push } = useToast();
+  const { push, fail } = useToast();
   const root = useRef<HTMLElement>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState<KeyRef | null>(null);
@@ -127,11 +147,15 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const step = (frames: number) => seek((Math.round(time * fps) + frames) / fps);
   const previewing = useRef(false);
   previewing.current = !!proposal;
+  const viewingRef = useRef(false);
+  viewingRef.current = !!viewing;
   const commit = useCallback((ops: EditorOp[]) => {
     if (busy) return;
+    if (viewingRef.current) { push('warn', 'Return to the current version to edit.'); return; }
+    if (!artworkApproved) { push('warn', 'Approve the artwork before editing motion.'); return; }
     if (previewing.current) { push('warn', 'Apply or cancel the preview first.'); return; }
     void draft.commit(ops);
-  }, [busy, draft.commit, push]);
+  }, [busy, draft.commit, push, artworkApproved]);
   const apply = async () => { if (proposal && await draft.commit(proposal.ops)) setProposal(null); };
   const focus = (check: Check) => {
     if (check.target && artwork?.nodes.has(check.target)) setSelection([check.target]);
@@ -147,7 +171,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const toggle = (old: Set<string>, id: string) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; };
   const lock = useCallback((id: string) => setLocked((old) => toggle(old, id)), []);
   const isolate = useCallback((id: string) => setIsolated((old) => { const next = toggle(old ?? new Set(), id); return next.size ? next : null; }), []);
-  const showCamera = useCallback(() => { setTab('camera'); setLayout((l) => ({ ...l, showRight: true })); }, []);
+  const showCamera = useCallback(() => { setTab('camera'); setSheet('properties'); setLayout((l) => ({ ...l, showRight: true })); }, []);
 
   const centreFor = (id: string) => centreRef.current?.(id) ?? null;
   const presets = useSubjectPresets({ motion, artwork, centreFor, onCommit: commit });
@@ -196,13 +220,31 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   };
   /** An existing local tool working from the preview or timeline: it needs saved state, and approval to be reopened. */
   const external = async (run: () => void) => {
-    if (busy || draft.pending) return;
+    if (busy || draft.pending || viewing || !artworkApproved) return;
     if (draft.state !== 'draft' && !await ask({ title: 'Edit approved motion?', confirm: 'Edit as new draft', message: 'This motion is approved. Your change is saved as a new draft that needs approval again. The approved revision stays in history, and clips already attached are not touched.' })) return;
     run();
   };
   const restore = async () => {
     if (await ask({ title: 'Restore the original motion?', confirm: 'Restore', message: 'Go back to the motion as it was before your first edit. This is saved as a new draft and can be undone.' })) await draft.step('restore-original');
   };
+
+  /** Order, grouping and rig edits change the artwork package: confirmed, saved as a new draft, approved again. */
+  const structure = async (action: 'artwork/edit' | 'rig/edit', body: Record<string, unknown>) => {
+    if (busy || draft.pending) return;
+    let request = body;
+    if (body.operation === 'group-layers') {
+      const name = await askText({ title: 'Name the group', message: 'Letters, numbers, - or _. Grouping is saved as a new artwork draft that needs your approval again.', confirm: 'Group' });
+      if (!name?.trim()) return;
+      request = { ...body, name: name.trim() };
+    } else if (!await ask({ title: 'Change the artwork?', confirm: 'Save new draft', message: 'This is saved as a new draft. The artwork must be approved again before motion can be edited, and Undo does not cross an artwork change (earlier versions stay in history).' })) return;
+    try {
+      const done = await api.post<{ summary: string }>(`${path}/${action}`, { revision: draft.revision, ...request });
+      push('ok', done.summary);
+      if (body.operation === 'group-layers') setSelection([String(request.name)]);
+      onSaved();
+    } catch (e) { fail(e); }
+  };
+  const changeRig = (change: RigChange) => void structure('rig/edit', { change });
 
   const nudge = (dx: number, dy: number) => {
     const ids = selection.filter((id) => !locked.has(id) && !selection.some((o) => o !== id && isWithin(id, o)));
@@ -215,7 +257,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   };
   const keys = (e: ReactKeyboardEvent) => {
     const t = e.target as HTMLElement;
-    if (t.closest('input, textarea, select, [contenteditable="true"], .modal')) return;
+    if (t.closest('input, textarea, select, [contenteditable="true"], .modal') || viewing) return;
     const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
     const run = (fn: () => void) => { e.preventDefault(); fn(); };
     if (mod && k === 'z') run(() => void draft.step(e.shiftKey ? 'redo' : 'undo'));
@@ -254,7 +296,8 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   if (!artwork) return <div className="notice bad" role="alert">The saved artwork could not be read, so it cannot be edited here. The saved scene is unchanged.</div>;
 
   const status = draft.status === 'saved' ? 'Saved' : draft.status === 'saving' ? 'Saving…' : draft.status === 'conflict' ? 'Changed elsewhere' : 'Not saved';
-  const idle = !busy && !draft.pending;
+  const settled = !busy && !draft.pending;
+  const idle = settled && artworkApproved && !viewing;
   const toggleView = (name: keyof Layout, label: string) => <button type="button" className={`me-tool${layout[name] ? ' on' : ''}`} aria-pressed={!!layout[name]} onClick={() => setLayout((l) => ({ ...l, [name]: !l[name] }))}>{label}</button>;
 
   return (
@@ -263,6 +306,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <Btn small disabled={!idle || !draft.history?.undo.length} title="Undo (⌘Z / Ctrl+Z)" onClick={() => draft.step('undo')}>Undo</Btn>
         <Btn small disabled={!idle || !draft.history?.redo.length} title="Redo (⇧⌘Z / Ctrl+Shift+Z)" onClick={() => draft.step('redo')}>Redo</Btn>
         <Btn small kind="ghost" disabled={!idle || !draft.history} onClick={restore}>Restore original</Btn>
+        <VersionsMenu path={path} revision={draft.revision} original={draft.history?.original} onView={(v) => { setProposal(null); setPlaying(false); setViewing(v); }} />
         <span className={`me-status me-status-${draft.status}`} role="status">{status}{draft.state !== 'draft' ? ` · ${draft.state}` : ' · draft'}</span>
         <span className="me-gap" />
         <button type="button" className={`me-tool${!panning ? ' on' : ''}`} aria-pressed={!panning} onClick={() => setPanning(false)}>Select</button>
@@ -273,13 +317,27 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <details className="me-menu"><summary className="me-tool">Preview settings</summary>
           <div>{([['safe', 'Safe areas'], ['align', 'Alignment guides'], ['grid', 'Grid'], ['paths', 'Motion paths'], ['snap', 'Snapping'], ['boxes', 'All layer boxes'], ['trail', 'Trail of the selection'], ['onion', 'Onion skin'], ['ends', 'Start and end pose']] as const).map(([k, label]) => <label key={k} className="me-check"><input type="checkbox" checked={guides[k]} onChange={(e) => setGuides((g) => ({ ...g, [k]: e.target.checked }))} /> {label}</label>)}</div>
         </details>
-        {toggleView('showLeft', 'Layers')}{toggleView('showRight', 'Properties')}{toggleView('showBottom', 'Timeline')}
+        {!narrow && <>{toggleView('showLeft', 'Layers')}{toggleView('showRight', 'Properties')}{toggleView('showBottom', 'Timeline')}</>}
         <div className="me-segment" role="radiogroup" aria-label="Editor detail">
           {(['Basic', 'Advanced'] as const).map((label) => { const on = layout.advanced === (label === 'Advanced'); return <button key={label} type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => setLayout((l) => ({ ...l, advanced: label === 'Advanced' }))}>{label}</button>; })}
         </div>
         <button type="button" className="me-tool" aria-pressed={fullscreen} onClick={() => { void (fullscreen ? document.exitFullscreen() : root.current?.requestFullscreen?.()); }}><Icon name="expand" small /> {fullscreen ? 'Exit' : 'Fullscreen'}</button>
-        {approval}
+        {!narrow && <span className="me-approval">{approval}</span>}
       </div>
+      {/* on a narrow screen approval keeps its own row, and the panel switcher sits above, clear of the app's bottom bar */}
+      {narrow && <div className="me-approval">{approval}</div>}
+      {narrow && <nav className="me-sheets" aria-label="Editor panels">
+        {(['layers', 'properties', 'timeline'] as const).map((id) => <button key={id} type="button" aria-pressed={sheet === id} className={sheet === id ? 'on' : ''} onClick={() => setSheet(sheet === id ? null : id)}>{id[0].toUpperCase() + id.slice(1)}</button>)}
+      </nav>}
+      {!artworkApproved && <div className="notice warn row gap wrap" role="status">
+        <span className="grow">The artwork changed and needs your approval before motion can be edited.</span>
+        <Btn small kind="primary" onClick={onReviewArtwork}>Review the artwork</Btn>
+      </div>}
+      {viewing && <div className="notice row gap wrap" role="status">
+        <span className="grow">Viewing {viewing.label}. Nothing has changed.{viewing.sameArtwork ? '' : ' Its artwork or rig differs from the current one, so it is shown on the current artwork and cannot be restored here.'}</span>
+        <Btn small kind="primary" disabled={!viewing.sameArtwork || !settled || !artworkApproved} onClick={async () => { if (await draft.restore(viewing.revision)) setViewing(null); }}>Restore this motion</Btn>
+        <Btn small onClick={() => setViewing(null)}>Back to current</Btn>
+      </div>}
       {draft.message && <div className="notice bad row gap wrap" role="alert">
         <span className="grow">{draft.status === 'conflict' ? 'This motion was changed elsewhere. Your edit is still shown here and has not been saved.' : `Not saved: ${draft.message}`}</span>
         <Btn small kind="primary" onClick={draft.retry}>{draft.status === 'conflict' ? 'Apply to latest' : 'Retry'}</Btn>
@@ -293,25 +351,25 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
 
       {proposal && <ProposalBar proposal={proposal} path={path} revision={draft.revision} disabled={!idle} onApply={apply} onCancel={() => setProposal(null)} />}
 
-      <div className="me-body" style={{ gridTemplateColumns: `${layout.showLeft ? `${layout.left}px 6px ` : ''}minmax(0, 1fr)${layout.showRight ? ` 6px ${layout.right}px` : ''}` }}>
-        {layout.showLeft && <><aside className="me-panel" aria-label="Subjects and layers">
-          <SubjectsPanel artwork={artwork} selection={selection} hidden={hidden} locked={locked} isolated={isolated} advanced={layout.advanced} onSelect={select} onHide={hide} onLock={lock} onIsolate={isolate} onCamera={showCamera} />
+      <div className="me-body" style={narrow ? undefined : { gridTemplateColumns: `${layout.showLeft ? `${layout.left}px 6px ` : ''}minmax(0, 1fr)${layout.showRight ? ` 6px ${layout.right}px` : ''}` }}>
+        {(narrow ? sheet === 'layers' : layout.showLeft) && <><aside className="me-panel" aria-label="Subjects and layers">
+          <SubjectsPanel artwork={artwork} selection={selection} hidden={hidden} locked={locked} isolated={isolated} advanced={layout.advanced} onSelect={select} onHide={hide} onLock={lock} onIsolate={isolate} onCamera={showCamera} structureDisabled={!settled || !!viewing} onStructure={(edit) => void structure('artwork/edit', edit)} />
         </aside><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize layers panel" tabIndex={0} {...resize('left')} /></>}
         <div className="me-center">
-          <Stage artwork={artwork} motion={motion} time={time} selection={selection} locked={locked} isolated={isolated} advanced={layout.advanced} mode={mode} panning={panning} view={view} guides={guides}
-            onView={setView} onSelect={select} onLive={setLive} onCommit={commit} onDropPreset={drop} pivotRef={pivotRef} centreRef={centreRef} output={final} camera={tab === 'camera' && layout.showRight && !final}
+          <Stage artwork={artwork} motion={motion} time={time} selection={selection} locked={locked} isolated={isolated} advanced={layout.advanced} readOnly={!!viewing || !artworkApproved} bones={tab === 'rig'} mode={mode} panning={panning} view={view} guides={guides}
+            onView={setView} onSelect={select} onLive={setLive} onCommit={commit} onDropPreset={drop} pivotRef={pivotRef} centreRef={centreRef} output={final} camera={tab === 'camera' && (narrow ? sheet === 'properties' : layout.showRight) && !final}
             onShot={(shot) => commit(shotOps(draft.motion, time, artwork.box, shot, mode === 'key'))} />
         </div>
-        {layout.showRight && <><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize properties panel" tabIndex={0} {...resize('right')} /><aside className="me-panel" aria-label="Properties">
+        {(narrow ? sheet === 'properties' : layout.showRight) && <><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize properties panel" tabIndex={0} {...resize('right')} /><aside className="me-panel" aria-label="Properties">
           <div className="me-tabs" role="tablist">{(Object.keys(TABS) as EditorTab[]).map((id) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{TABS[id]}</button>)}</div>
           {/* tabs stay mounted so results and half-filled tools are not lost when switching */}
           <div role="tabpanel" hidden={tab !== 'transform'}>
-            <TransformTab artwork={artwork} motion={motion} time={time} selection={selection} mode={mode} onMode={setMode} advanced={layout.advanced} onCommit={commit} onLive={setLive} pivotFor={(id) => pivotRef.current?.(id) ?? null} />
+            <TransformTab artwork={artwork} motion={motion} time={time} selection={selection} mode={mode} onMode={setMode} advanced={layout.advanced} onCommit={commit} onLive={setLive} pivotFor={(id) => pivotRef.current?.(id) ?? null} onNudge={(dx, dy) => { const by = Math.max(1, Math.round(artwork.size[0] / 100)); nudge(dx * by, dy * by); }} />
           </div>
           <div role="tabpanel" hidden={tab !== 'animation'}>
             <TimingTab motion={motion} selection={selection} selectedKey={selectedKey} onCommit={commit} onClearKey={() => setSelectedKey(null)} />
             <TrackSummary artwork={artwork} motion={motion} selection={selection} onCommit={commit} />
-            <fieldset className="me-slot" disabled={draft.pending}>{slots.animation}</fieldset>
+            <fieldset className="me-slot" disabled={draft.pending || !!viewing || !artworkApproved}>{slots.animation}</fieldset>
           </div>
           <div role="tabpanel" hidden={tab !== 'motion'}>
             <SegmentsPanel motion={motion} selection={selection} disabled={busy} onCommit={commit} centreFor={centreFor} />
@@ -321,17 +379,16 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
               <p className="muted small">Drag one onto a layer in the preview, or select a layer and press it. Sway, breathing and blinking need a rig joint.</p>
               <div className="me-chips">{Object.entries(PRESETS).map(([id, label]) => <button key={id} type="button" className="chip" draggable onDragStart={(e) => e.dataTransfer.setData(PRESET_DRAG, id)} disabled={selection.length !== 1} onClick={() => external(() => onPreset(id, selection[0]))}>{label}</button>)}</div>
             </fieldset>
-            <fieldset className="me-slot" disabled={draft.pending}>{slots.motion}</fieldset>
+            <fieldset className="me-slot" disabled={draft.pending || !!viewing || !artworkApproved}>{slots.motion}</fieldset>
           </div>
           <div role="tabpanel" hidden={tab !== 'camera'}>
             <CameraPanel path={path} revision={draft.revision} motion={draft.motion} time={time} box={artwork.box} selection={selection} keying={mode === 'key'} final={final} disabled={!idle} onFinal={setFinal} onCommit={commit} onPropose={setProposal} onSeek={seek} />
             <label className="me-check"><input type="checkbox" checked={guides.safe} onChange={(e) => setGuides((g) => ({ ...g, safe: e.target.checked }))} /> Safe areas (5% and 10%)</label>
-            {!draft.motion.view && <fieldset className="me-slot" disabled={draft.pending}>{slots.camera}</fieldset>}
+            {!draft.motion.view && <fieldset className="me-slot" disabled={draft.pending || !!viewing || !artworkApproved}>{slots.camera}</fieldset>}
           </div>
           <div role="tabpanel" hidden={tab !== 'rig'}>
-            {joints.length ? <ul className="me-joints">{joints.map((j) => <li key={j.id}><button type="button" onClick={() => { select([j.target]); setMode('key'); }}><b>{j.id}</b><small>{artwork.nodes.get(j.target)?.name ?? j.target}{j.parent ? ` · under ${j.parent}` : ''}{j.min !== undefined || j.max !== undefined ? ` · ${j.min ?? '−∞'}° to ${j.max ?? '∞'}°` : ''}</small></button></li>)}</ul>
-              : <p className="muted small">This scene has no rig.</p>}
-            {joints.length > 0 && <p className="muted small">Turn on Advanced to drag joint pivots on the preview. Joint limits are enforced.</p>}
+            <RigPanel artwork={artwork} motion={motion} joints={joints} time={time} selection={selection} advanced={layout.advanced} disabled={!settled || !!viewing} centreFor={centreFor}
+              onSelect={select} onKeyMode={() => setMode('key')} onChange={changeRig} />
           </div>
           <div role="tabpanel" hidden={tab !== 'checks'}>
             <ChecksPanel path={path} revision={draft.revision} motion={draft.motion} selection={selection} box={artwork.box} isWithin={isWithin} joints={joints} name={(id) => artwork.nodes.get(id)?.name ?? id}
@@ -359,13 +416,24 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <label className="me-check">Zoom <input type="range" aria-label="Timeline zoom" min={1} max={8} step={0.5} value={timelineZoom} onChange={(e) => setTimelineZoom(Number(e.target.value))} /></label>
         <label className="me-check"><input type="checkbox" checked={guides.snap} onChange={(e) => setGuides((g) => ({ ...g, snap: e.target.checked }))} /> Snap</label>
       </div>
-      {layout.showBottom && <>
+      {(narrow ? sheet === 'timeline' : layout.showBottom) && <>
         <div className="me-split me-split-h" role="separator" aria-orientation="horizontal" aria-label="Resize timeline" tabIndex={0} {...resize('bottom')} />
-        <div className="me-timeline" style={{ height: layout.bottom }}>
-          <MotionLanes path={path} revision={draft.revision} busy={busy} onRetime={(seconds) => void external(() => onRetime(seconds))} motion={motion} isWithin={isWithin} name={(id) => artwork.nodes.get(id)?.name ?? id}
+        <div className="me-timeline" style={narrow ? undefined : { height: layout.bottom }}>
+          <MotionLanes path={path} revision={draft.revision} busy={busy || !!viewing || !artworkApproved} onRetime={(seconds) => void external(() => onRetime(seconds))} motion={motion} isWithin={isWithin} name={(id) => artwork.nodes.get(id)?.name ?? id}
             playhead={time} onSeek={seek} zoom={timelineZoom} snap={guides.snap} fps={fps} selection={selection} onSelect={select} selectedKey={selectedKey} onSelectKey={setSelectedKey} onOps={commit} />
         </div>
       </>}
     </section>
   );
+}
+
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query), change = () => setMatches(list.matches);
+    change();
+    list.addEventListener('change', change);
+    return () => list.removeEventListener('change', change);
+  }, [query]);
+  return matches;
 }

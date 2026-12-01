@@ -10,10 +10,10 @@ import type { EditorOp, IsWithin, OpMotion } from '../../../../shared/src/motion
 
 export interface EditHistory { original: string; undo: string[]; redo: string[] }
 export interface DraftRecord { revision: string; state: string; animation: OpMotion; history?: EditHistory }
-export type Batch = { kind: 'editor'; ops: EditorOp[] } | { kind: 'undo' | 'redo' | 'restore-original' };
+export type Batch = { kind: 'editor'; ops: EditorOp[] } | { kind: 'undo' | 'redo' | 'restore-original' } | { kind: 'restore-revision'; sourceRevision: string };
 export type SaveStatus = 'saved' | 'saving' | 'failed' | 'conflict';
 
-const isBatch = (b: any) => b && (b.kind === 'editor' ? Array.isArray(b.ops) : ['undo', 'redo', 'restore-original'].includes(b.kind));
+const isBatch = (b: any) => b && (b.kind === 'editor' ? Array.isArray(b.ops) : b.kind === 'restore-revision' ? typeof b.sourceRevision === 'string' : ['undo', 'redo', 'restore-original'].includes(b.kind));
 
 /** The first rig joint whose placement plus keys would leave its limits, which the server would refuse. */
 function brokenLimit(motion: OpMotion, joints: Limit[]): Limit | undefined {
@@ -60,11 +60,13 @@ export function useMotionDraft({ path, index, listPath, record, isWithin, joints
     }
   }, [record.revision, record.state, queue.length]);
 
+  const wrote = useRef(false);
   useEffect(() => {
     if (recovery.length) return; // do not overwrite unrestored edits
     try {
-      if (queue.length) localStorage.setItem(storageKey, JSON.stringify(queue));
-      else localStorage.removeItem(storageKey);
+      // only this window's own record is removed: another window may be keeping unsaved edits of the same scene
+      if (queue.length) { localStorage.setItem(storageKey, JSON.stringify(queue)); wrote.current = true; }
+      else if (wrote.current) { localStorage.removeItem(storageKey); wrote.current = false; }
     } catch { /* storage may be unavailable; saving still works */ }
   }, [queue, recovery.length, storageKey]);
 
@@ -73,7 +75,7 @@ export function useMotionDraft({ path, index, listPath, record, isWithin, joints
     inflight.current = true;
     const batch = queue[0], base = serverRef.current;
     api.post<{ revision: string; animation: OpMotion; history: EditHistory; state: string }>(`${path}/motion/edit`, {
-      revision: base.revision, operation: batch.kind, ...(batch.kind === 'editor' ? { ops: batch.ops } : {}), ...(reopen.current ? { reopen: true } : {}),
+      revision: base.revision, operation: batch.kind, ...(batch.kind === 'editor' ? { ops: batch.ops } : {}), ...(batch.kind === 'restore-revision' ? { sourceRevision: batch.sourceRevision } : {}), ...(reopen.current ? { reopen: true } : {}),
     }).then((saved) => {
       own.current.add(saved.revision);
       const next = { revision: saved.revision, state: saved.state, animation: saved.animation, history: saved.history };
@@ -130,6 +132,11 @@ export function useMotionDraft({ path, index, listPath, record, isWithin, joints
     if (queue.length || !await allowed()) return;
     setQueue([{ kind }]);
   }, [allowed, queue.length]);
+  const restore = useCallback(async (sourceRevision: string) => {
+    if (queue.length || !await allowed()) return false;
+    setQueue([{ kind: 'restore-revision', sourceRevision }]);
+    return true;
+  }, [allowed, queue.length]);
 
   const retry = async () => {
     try {
@@ -158,6 +165,6 @@ export function useMotionDraft({ path, index, listPath, record, isWithin, joints
   const status: SaveStatus = error ? error.status : queue.length ? 'saving' : 'saved';
   return {
     motion, status, message: error?.message, pending: queue.length > 0, revision: server.revision, state: server.state, history: server.history,
-    commit, step, retry, discard, recovery, restoreRecovered, dropRecovered,
+    commit, step, restore, retry, discard, recovery, restoreRecovered, dropRecovered,
   };
 }

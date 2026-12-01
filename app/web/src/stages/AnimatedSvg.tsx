@@ -929,11 +929,12 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             joints={((record.rig as { joints?: RigJoint[] } | undefined)?.joints) ?? NO_JOINTS} fps={frameRate} busy={working || motionEditBusy}
             onSaved={() => { data.reload(); history.reload(); }} onRetime={seconds => localMotion({ operation: 'retime', duration: seconds })}
             onPreset={(preset, target) => localMotion({ operation: 'preset', preset, targets: [target] })} onTime={seconds => { setPreviewError(false); setTime(seconds); }} onPending={setEditorPending}
+            artworkApproved={!!record.artworkApproved} onReviewArtwork={() => setTab('artwork')}
             onAskAI={provider.data?.active ? instruction => { setFixMode('ai'); setAiFix(instruction); void correctWithAI(instruction).catch(fail); } : undefined}
             approval={<>
               <Btn small disabled={previewFrame?.revision !== revision} title="The frame exactly as the renderer draws it, at the playhead" onClick={() => setMotionLightbox(true)}>Rendered frame</Btn>
               {previewError && <Btn small onClick={() => { setPreviewError(false); setPreviewAttempt((x) => x + 1); }}>Retry rendered frame</Btn>}
-              {record.state === 'draft' && <Btn small kind="primary" disabled={working || editorPending || previewError || previewedRevision !== revision} title={previewedRevision !== revision ? 'Approval unlocks when the rendered frame of this revision loads.' : 'Approve this motion'} onClick={() => mutate('approve')}>Approve previewed animation</Btn>}
+              {record.state === 'draft' && record.artworkApproved && <Btn small kind="primary" disabled={working || editorPending || previewError || previewedRevision !== revision} title={previewedRevision !== revision ? 'Approval unlocks when the rendered frame of this revision loads.' : 'Approve this motion'} onClick={() => mutate('approve')}>Approve previewed animation</Btn>}
             </>}
             slots={{
               animation: <>

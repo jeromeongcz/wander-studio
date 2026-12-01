@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { applyMatrix, invertMatrix, sampleNumber } from '../../../../shared/src/motion-eval';
-import { motionProtection, trackLock } from '../../../../shared/src/motion-ops';
+import { motionProtection, trackLock, valueAt } from '../../../../shared/src/motion-ops';
 import type { EditorOp, OpMotion } from '../../../../shared/src/motion-ops';
 import { createPoser } from './artwork';
 import type { Artwork, Poser } from './artwork';
@@ -23,6 +23,8 @@ interface Overlay {
   handles?: { corners: Point[]; rotate: Point; top: Point; pivot: Point };
   path?: { points: string; keys: { time: number; at: Point; editable: boolean }[]; bends: { time: number; at: Point }[]; start: Point; end: Point };
   joints: { id: string; target: string; at: Point }[];
+  bones: [Point, Point][];
+  limit?: string;
   boxes: Point[][];
   shot?: { corners: Point[]; centre: Point; path: Point[] };
   trail?: string;
@@ -35,12 +37,13 @@ type Gesture =
   | { kind: 'path'; start: Point; frame: Frame; time: number; value: Point }
   | { kind: 'bend'; start: Point; frame: Frame; time: number; value: Point; middle: Point; ends: [Point, Point] }
   | { kind: 'camera'; start: Point; shot: Shot; centre: Point; zoom: boolean }
+  | { kind: 'pinch-scale'; frame: Frame; distance: number }
   | { kind: 'pan'; start: Point; view: StageView; deselect: boolean };
 
 const SNAP_PX = 7;
 const polygon = (points: Point[]) => points.map((p) => p.join(',')).join(' ');
 
-export function Stage({ output, camera, onShot, centreRef, artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
+export function Stage({ readOnly, bones, output, camera, onShot, centreRef, artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
   artwork: Artwork; motion: OpMotion; time: number; selection: string[]; locked: Set<string>; isolated: Set<string> | null; advanced: boolean;
   mode: EditMode; panning: boolean; view: StageView; guides: Guides;
   onView: (view: StageView) => void; onSelect: (ids: string[]) => void; onLive: (ops: EditorOp[] | null) => void; onCommit: (ops: EditorOp[]) => void;
@@ -49,6 +52,10 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
   pivotRef: { current: ((id: string) => Point | null) | null };
   /** Filled by the stage: a layer's middle in its own coordinates (or its rig pivot), which effects turn about. */
   centreRef: { current: ((id: string) => Point | null) | null };
+  /** Showing another revision: the picture can be moved around but nothing in it. */
+  readOnly: boolean;
+  /** Show the rig's bones and the selected joint's limits. */
+  bones: boolean;
   /** Show what the camera renders instead of the whole artwork. */
   output: boolean;
   /** Show the camera frame as something to drag. */
@@ -70,7 +77,9 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
   const pendingOps = useRef<EditorOp[]>([]);
   const frameRequest = useRef(0);
   const touches = useRef(new Map<number, Point>());
-  const pinch = useRef<{ distance: number; view: StageView } | null>(null);
+  const pinch = useRef<{ distance: number; middle: Point; view: StageView } | null>(null);
+  /** A pinch that resized a layer has ended, but a finger is still down. */
+  const spent = useRef(false);
 
   // The artwork is drawn inside a shadow root so its ids and styles cannot collide with the app's own.
   useLayoutEffect(() => {
@@ -183,7 +192,7 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
     const rect = (inset: number) => [point(inset, inset), point(1 - inset, inset), point(1 - inset, 1 - inset), point(inset, 1 - inset)];
     const next: Overlay = {
       outlines: selection.flatMap((id) => { const c = corners(id); return c ? [{ id, corners: c }] : []; }),
-      frame: rect(0), safe: guides.safe ? [rect(0.05), rect(0.1)] : [], grid: [], joints: [], trail,
+      frame: rect(0), safe: guides.safe ? [rect(0.05), rect(0.1)] : [], grid: [], joints: [], bones: [], trail,
       boxes: guides.boxes ? artwork.tree.flatMap((n) => { const c = corners(n.id); return c ? [c] : []; }) : [],
     };
     if (!output && (camera || motion.view)) {
@@ -193,7 +202,7 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
       next.shot = { corners: [at(w.x0, w.y0), at(w.x1, w.y0), at(w.x1, w.y1), at(w.x0, w.y1)], centre: at((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2), path: (motion.view?.keys ?? []).map((k) => at(k.x, k.y)) };
     }
     if (guides.grid) for (let i = 1; i < 12; i++) next.grid.push([point(i / 12, 0), point(i / 12, 1)], [point(0, i / 12), point(1, i / 12)]);
-    const single = !camera && selection.length === 1 && next.outlines.length === 1 && !isLocked(selection[0]) ? selection[0] : null;
+    const single = !camera && !readOnly && selection.length === 1 && next.outlines.length === 1 && !isLocked(selection[0]) ? selection[0] : null;
     const f = single ? frameOf(context(), single) : null;
     if (f) {
       const c = next.outlines[0].corners;
@@ -226,15 +235,29 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
         next.path = { points: polygon(samples), keys: track.keys.map((k) => ({ time: k.time, at: at(k.time), editable })), bends, start: samples[0], end: samples[60] };
       }
     }
-    if (advanced) {
+    if ((advanced || bones) && !readOnly) {
       for (const node of artwork.nodes.values()) {
         if (!node.joint || isLocked(node.id)) continue;
         const jf = frameOf(context(), node.id);
-        if (jf) next.joints.push({ id: node.joint.id, target: node.id, at: local(pivotOf({ ...context(), mode: 'key' }, jf, 'rotate', node.joint.pivot).screen) });
+        if (!jf) continue;
+        const at = local(pivotOf({ ...context(), mode: 'key' }, jf, 'rotate', node.joint.pivot).screen);
+        next.joints.push({ id: node.joint.id, target: node.id, at });
+        const joint = node.joint;
+        if (bones && selection.length === 1 && selection[0] === node.id && (joint.min !== undefined || joint.max !== undefined)) {
+          // the fan the limb may swing through, measured from where it points now
+          const centre = local(applyMatrix(jf.own, jf.centre)), now = (valueAt(motion, node.id, 'rotate', time) as number) + (motion.layers?.[node.id]?.rotate ?? 0);
+          const heading = Math.atan2(centre[1] - at[1], centre[0] - at[0]), from = joint.min ?? -180, to = Math.min(joint.max ?? 180, from + 359);
+          const fan = Array.from({ length: 25 }, (_, i): Point => { const a = heading + ((from + ((to - from) * i) / 24 - now) * Math.PI) / 180; return [at[0] + Math.cos(a) * 46, at[1] + Math.sin(a) * 46]; });
+          next.limit = polygon([at, ...fan]);
+        }
       }
+      if (bones) next.bones = next.joints.flatMap((j) => {
+        const parent = artwork.nodes.get(j.target)!.joint!.parent, to = next.joints.find((x) => x.id === parent);
+        return to ? [[to.at, j.at] as [Point, Point]] : [];
+      });
     }
     setOverlay(next);
-  }, [mounted, motion, time, selection, isolated, locked, advanced, mode, view, guides, size, output, camera]);
+  }, [mounted, motion, time, selection, isolated, locked, advanced, mode, view, guides, size, output, camera, bones, readOnly]);
 
   useEffect(() => {
     const el = viewport.current!;
@@ -271,13 +294,19 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
     viewport.current!.focus({ preventScroll: true });
     const at: Point = [e.clientX, e.clientY];
     touches.current.set(e.pointerId, at);
-    if (touches.current.size === 2) { // two fingers zoom and pan the view; any edit in progress is dropped
+    if (touches.current.size === 2) { // two fingers: resize the selected layer when both are on it, else zoom and pan
       const [a, b] = [...touches.current.values()];
-      pinch.current = { distance: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, view };
+      const distance = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1;
       gesture.current = null; pendingOps.current = []; onLive(null); setLines([]);
+      const on = !camera && !readOnly && !panning && selection.length === 1 && !isLocked(selection[0]) ? corners(selection[0]) : null;
+      const inside = (p: Point) => { const [x, y] = local(p); return !!on && x >= Math.min(...on.map((c) => c[0])) && x <= Math.max(...on.map((c) => c[0])) && y >= Math.min(...on.map((c) => c[1])) && y <= Math.max(...on.map((c) => c[1])); };
+      const frame = inside(a) && inside(b) ? frameOf(context(), selection[0]) : null;
+      if (frame) gesture.current = { kind: 'pinch-scale', frame, distance };
+      else pinch.current = { distance, middle: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], view };
       return;
     }
-    const handle = (e.nativeEvent.target as Element).closest?.('[data-handle]') as SVGElement | null;
+    if (spent.current) return;
+    const handle = readOnly ? null : (e.nativeEvent.target as Element).closest?.('[data-handle]') as SVGElement | null;
     const single = selection.length === 1 ? frameOf(context(), selection[0]) : null;
     if (handle && !panning) {
       const kind = handle.dataset.handle!;
@@ -319,15 +348,16 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
       return;
     }
     // while the camera is being edited the preview only pans, so a drag cannot move a subject by mistake
-    const chain = panning || camera || e.button === 1 ? [] : chainAt(e);
+    const chain = panning || camera || readOnly || e.button === 1 ? [] : chainAt(e);
     const additive = e.shiftKey || e.metaKey || e.ctrlKey;
     const picked = chain.length ? choose(chain, e.altKey) : null;
-    if (!picked) { gesture.current = { kind: 'pan', start: at, view, deselect: !panning && !camera && !chain.length }; return; }
+    if (!picked) { gesture.current = { kind: 'pan', start: at, view, deselect: !panning && !camera && !readOnly && !chain.length }; return; }
     const held = selection.includes(picked);
     const ids = additive ? (held ? selection : [...selection, picked]) : held ? selection : [picked];
     if (ids !== selection) onSelect(ids);
     // A background is easy to catch by accident, so it must be selected before it can be dragged.
-    const movable = held || artwork.nodes.get(picked)?.kind !== 'background';
+    // On touch, a finger often means to look around, so a layer must be selected before it can be dragged.
+    const movable = held || (e.pointerType !== 'touch' && artwork.nodes.get(picked)?.kind !== 'background');
     // a layer inside another selected layer already moves with it
     const frames = !movable ? [] : ids.filter((id) => !isLocked(id) && !ids.some((o) => o !== id && artwork.isWithin(id, o))).flatMap((id) => frameOf(context(), id) ?? []);
     const c = frames.flatMap((f) => corners(f.id) ?? []);
@@ -346,12 +376,18 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
     touches.current.set(e.pointerId, at);
     if (pinch.current) {
       const [a, b] = [...touches.current.values()];
-      if (b) onView({ ...pinch.current.view, zoom: Math.min(8, Math.max(0.25, pinch.current.view.zoom * (Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.current.distance))) });
+      if (b) {
+        const from = pinch.current;
+        onView({ zoom: Math.min(8, Math.max(0.25, from.view.zoom * (Math.hypot(a[0] - b[0], a[1] - b[1]) / from.distance))), x: from.view.x + (a[0] + b[0]) / 2 - from.middle[0], y: from.view.y + (a[1] + b[1]) / 2 - from.middle[1] });
+      }
       return;
     }
     const g = gesture.current;
     if (!g) return;
-    if (g.kind === 'camera') {
+    if (g.kind === 'pinch-scale') {
+      const [a, b] = [...touches.current.values()];
+      if (b) live(scaleOps(context(), g.frame, Math.hypot(a[0] - b[0], a[1] - b[1]) / g.distance));
+    } else if (g.kind === 'camera') {
       const inverse = invertMatrix(toMatrix(svg.current!.getScreenCTM()));
       if (!inverse) return;
       let shot = g.shot;
@@ -419,7 +455,9 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
 
   const end = (e: ReactPointerEvent, cancelled = false) => {
     if (!touches.current.delete(e.pointerId)) return;
-    if (pinch.current) { if (!touches.current.size) pinch.current = null; return; }
+    if (spent.current) { if (!touches.current.size) spent.current = false; return; }
+    if (pinch.current) { if (!touches.current.size) pinch.current = null; else spent.current = true; if (spent.current) pinch.current = null; return; }
+    if (gesture.current?.kind === 'pinch-scale' && touches.current.size) spent.current = true;
     const g = gesture.current, ops = pendingOps.current;
     gesture.current = null; pendingOps.current = [];
     cancelAnimationFrame(frameRequest.current); frameRequest.current = 0;
@@ -456,6 +494,8 @@ export function Stage({ output, camera, onShot, centreRef, artwork, motion, time
         <polygon className="me-camera" points={polygon(overlay.frame)} />
         {overlay.safe.map((s, i) => <polygon key={i} className="me-safe" points={polygon(s)} />)}
         {lines.map(([a, b], i) => <line key={i} className="me-guide" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />)}
+        {overlay.limit && <polygon className="me-limit" points={overlay.limit} />}
+        {overlay.bones.map(([a, b], i) => <line key={`bone${i}`} className="me-bone" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />)}
         {overlay.boxes.map((b, i) => <polygon key={`b${i}`} className="me-box" points={polygon(b)} />)}
         {overlay.trail && <polyline className="me-trail" points={overlay.trail} />}
         {overlay.shot && <g>

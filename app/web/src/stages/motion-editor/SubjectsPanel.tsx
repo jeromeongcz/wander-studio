@@ -4,9 +4,11 @@ import type { Artwork, LayerNode } from './artwork';
 
 const KIND_LABEL: Record<LayerNode['kind'], string> = { character: 'Character', part: 'Body part', background: 'Background', foreground: 'Foreground', environment: 'Environment', layer: 'Layer', shape: 'Shape' };
 
-export const SubjectsPanel = memo(function SubjectsPanel({ artwork, selection, hidden, locked, isolated, advanced, onSelect, onHide, onLock, onIsolate, onCamera }: {
+export const SubjectsPanel = memo(function SubjectsPanel({ artwork, selection, hidden, locked, isolated, advanced, onSelect, onHide, onLock, onIsolate, onCamera, structureDisabled, onStructure }: {
   artwork: Artwork; selection: string[]; hidden: Set<string>; locked: Set<string>; isolated: Set<string> | null; advanced: boolean;
   onSelect: (ids: string[]) => void; onHide: (id: string, hidden: boolean) => void; onLock: (id: string) => void; onIsolate: (id: string) => void; onCamera: () => void;
+  /** Order and grouping change the artwork, so they are saved as a new draft that needs approval. */
+  structureDisabled: boolean; onStructure: (edit: Record<string, unknown>) => void;
 }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<Set<string>>(() => new Set(artwork.tree.filter((n) => n.kind === 'character').map((n) => n.id)));
@@ -52,6 +54,15 @@ export const SubjectsPanel = memo(function SubjectsPanel({ artwork, selection, h
         <li role="treeitem"><div className="me-layer"><span className="me-mini" /><button type="button" className="me-name" onClick={onCamera}><span>Camera</span><small>Framing and safe areas</small></button></div></li>
       </ul>
       {!artwork.tree.some(shown) && <p className="muted small">No layer matches.</p>}
+      <fieldset className="me-set" disabled={structureDisabled || !selection.length}>
+        <legend>Order and groups (changes the artwork)</legend>
+        <div className="me-chips">
+          {([['front', 'To front'], ['forward', 'Forward'], ['backward', 'Backward'], ['back', 'To back']] as const).map(([to, label]) =>
+            <button key={to} type="button" className="chip" disabled={selection.length !== 1} onClick={() => onStructure({ operation: 'reorder-layer', target: selection[0], to })}>{label}</button>)}
+          <button type="button" className="chip" disabled={!selection.length} onClick={() => onStructure({ operation: 'group-layers', targets: selection })}>Group…</button>
+          <button type="button" className="chip" disabled={selection.length !== 1 || artwork.nodes.get(selection[0])?.tag !== 'g'} onClick={() => onStructure({ operation: 'ungroup-layer', target: selection[0] })}>Ungroup</button>
+        </div>
+      </fieldset>
     </div>
   );
 });

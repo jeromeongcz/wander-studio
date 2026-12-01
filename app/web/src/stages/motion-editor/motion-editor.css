@@ -168,12 +168,31 @@
   .me-timeline .ml-key::after { content: ''; position: absolute; inset: -9px; }
   .me-timeline .ml-edge { width: 16px; }
 }
-/* Narrow screens stack the panels under the preview and let the page scroll. */
+/* Narrow screens: the preview stays in view and one panel at a time opens as a sheet below it. */
+.me-sheets { display: flex; border-bottom: 1px solid var(--line); }
+.me-sheets button { flex: 1; min-height: 48px; border: 0; background: var(--panel); color: var(--muted); font: inherit; font-weight: 700; cursor: pointer; }
+.me-sheets button.on { background: var(--brand-tint); color: var(--brand); }
 @media (max-width: 900px) {
-  .me { height: auto; overflow: visible; }
-  .me-body { display: flex; flex-direction: column; }
-  .me-center { order: -1; height: 60vh; }
-  .me-split-v { display: none; }
-  .me-panel { max-height: 50vh; border-top: 1px solid var(--line); }
-  .me-timeline .ml-row { grid-template-columns: 100px minmax(0, 1fr); }
+  .me { height: calc(100dvh - 64px); min-height: 520px; }
+  .me:fullscreen { height: 100dvh; }
+  .me-toolbar, .me-transport { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
+  .me-toolbar > *, .me-transport > * { flex: none; }
+  .me-approval { display: flex; flex-wrap: wrap; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .me-gap { display: none; }
+  .me-menu > div { position: fixed; top: 20%; right: 8px; left: 8px; max-height: 60vh; overflow: auto; }
+  .me-body { display: flex; flex-direction: column; min-height: 0; }
+  .me-center { order: -1; flex: 1 1 55%; min-height: 160px; }
+  .me-split { display: none; }
+  .me-panel { flex: 0 1 45%; border-top: 2px solid var(--line-strong); border-radius: 12px 12px 0 0; overscroll-behavior: contain; }
+  .me-timeline { height: 38%; flex: none; }
+  .me-timeline .ml-row { grid-template-columns: 96px minmax(0, 1fr); }
 }
+
+.me-approval { display: inline-flex; gap: 6px; }
+.me-versions { width: min(380px, 80vw); max-height: 320px; overflow: auto; }
+.me-nudge { min-width: 36px; justify-content: center; }
+.me-bone { stroke: #f59e0b; stroke-width: 3; opacity: .85; }
+.me-limit { fill: rgba(245, 158, 11, .18); stroke: #f59e0b; stroke-width: 1; }
+.me-joints ul { list-style: none; margin: 0; padding: 0; }
+.me-joints .me-layer > button:first-child { flex: 1; }
+@media (pointer: coarse) { .me-nudge { min-width: 48px; min-height: 48px; } }
