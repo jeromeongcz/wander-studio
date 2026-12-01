@@ -1,3 +1,4 @@
+import { isLegacyEasingError, isMotionResponseStage } from '../../../shared/src/motion-easing.ts';
 import { correctionCandidate } from './motion-editor.ts';
 import { inspectMotion as inspectSampledMotion } from './motion-inspection.ts';
 import { policyFor } from '../workflow.ts';
@@ -8,7 +9,7 @@ import type { StyleSpec } from '../style-spec.ts';
 import { mkdir, mkdtemp, readFile, rm, lstat, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { EngineError, canonical } from '../engine.ts';
-import type { JobCtx } from '../jobs.ts';
+import type { Job, JobCtx } from '../jobs.ts';
 import { sha256File } from '../media.ts';
 import type { TextLLMProvider } from '../providers/llm/types.ts';
 import type { Studio } from '../services.ts';
@@ -16,7 +17,7 @@ import type { StoryboardContent } from '../studios/storyboard.ts';
 import { FRAME } from '../research/sketch.ts';
 import { bad, canonicalArtwork, drawFrame, drawingTarget, parseArtwork, prepareFrameRenderer, readMotion, readRig } from './model.ts';
 import { ANIMATED_SVG_PRESETS, animatedSvgRenderPreference, animatedSvgRenderCacheMatches, renderAnimatedSvg, renderAnimatedSvgFrame, type AnimatedSvgBackend } from './render.ts';
-import { generateAnimatedArtwork, generateAnimatedScene, type GenerateAnimatedSceneOptions, type ImageReference } from './generate.ts';
+import { generateAnimatedArtwork, generateAnimatedScene, readGeneratedMotion, type GenerateAnimatedSceneOptions, type ImageReference } from './generate.ts';
 import { buildAnimatedSketchPrompt } from './prompts.ts';
 import { combineCharacterRigs, extractCharacter, placeCharacter, selectCharacterRig } from './character-rig.ts';
 import { bindMotionClip, exportMotionClip } from './motion-clip.ts';
@@ -53,7 +54,12 @@ function json(v:unknown,limit:number){if(v===undefined||v===null)return undefine
 const generationOperations=['scene','artwork','motion','refine-motion'] as const;
 type GenerationOperation=(typeof generationOperations)[number];
 type ArtworkSource={kind:'still';assetId:string;sha256:string}|{kind:'animated';revision:string;sha256:string};
-type Draft = {svg:string;animation?:ReturnType<typeof readMotion>;rig?:unknown;scene?:unknown;passes?:unknown;provider?:string};
+type Draft = {svg:string;easingWarnings?:string[];animation?:ReturnType<typeof readMotion>;rig?:unknown;scene?:unknown;passes?:unknown;provider?:string};
+function savedEasingStage(job: Job): string | undefined {
+  if (job.kind !== 'animated_svg_generate' || job.state !== 'failed' || job.params.operation !== 'motion'
+    || job.error?.code !== 'VALIDATION' || !isLegacyEasingError(job.error.message)) return;
+  return job.checkpoints?.find(stage => stage.state === 'complete' && isMotionResponseStage(stage.stage))?.stage;
+}
 type CapturedPrompts = Partial<Record<'baseArtwork'|'motion',string>>;
 type VerifiedOutput = {token:string;sha256:string;bytes:number};
 type Stored = Draft & {dependencyInputs?:{direction:string;motion:string};motionDepths?:Record<string,import('./motion-editor.ts').DepthPlane>;motionCorrection?:unknown;verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
@@ -236,9 +242,11 @@ export class AnimatedSvgStudio {
   private savePackage(k:Key,b:Record<string,unknown>,internal:{passes?:unknown;provider?:string;prompts?:CapturedPrompts;artworkOnly?:boolean;artworkApproved?:boolean;artworkSource?:ArtworkSource}={}) {
     const previous=this.check(k,b.revision,true);
     const d=parseArtwork(b.svg), svg=canonicalArtwork(d);
-    const animation=internal.artworkOnly?undefined:readMotion(b.animation,d), rig=readRig(b.rig,d,animation??{duration:1,tracks:[]});
+    const easingWarnings:string[]=[];
+    const animation=internal.artworkOnly?undefined:readMotion(b.animation,d,message=>{if(easingWarnings.length<12)easingWarnings.push(message);});
+    const rig=readRig(b.rig,d,animation??{duration:1,tracks:[]});
     const layers=[...d.ids].filter(([,el])=>el.tag==='g').map(([id])=>id);
-    return this.put(k,{svg,animation,rig,scene:json(b.scene,64_000),passes:json(internal.passes,36_000),provider:internal.provider,prompts:internal.prompts,
+    return this.put(k,{svg,animation,rig,...(easingWarnings.length?{easingWarnings}:{}),scene:json(b.scene,64_000),passes:json(internal.passes,36_000),provider:internal.provider,prompts:internal.prompts,
       sourceFingerprint:this.fingerprint(k),revision:randomUUID(),parentRevision:previous?.revision,state:'draft',duration:animation?.duration??Math.min(60,Math.max(0.1,k.scene.target_duration??5)),layers,
       artworkHash:createHash('sha256').update(svg).digest('hex'),artworkApproved:internal.artworkApproved??false,artworkSource:internal.artworkSource});
   }
@@ -559,6 +567,17 @@ export class AnimatedSvgStudio {
     const k=this.locate(id,i);this.s.creativeConfig.requireComplete(k.a.project_id,kind==='animated_svg_generate'?'generating scene animation':'rendering scene animation');const e=this.check(k,b.revision,kind==='animated_svg_generate');
     // JobRunner processes every project job serially, so generation, motion, and render requests can queue safely.
     if(kind==='animated_svg_generate'){
+      if(b.recoverMotionJobId!==undefined){
+        if(typeof b.recoverMotionJobId!=='string')return bad('Choose the failed motion job to recover locally.');
+        const source=this.s.jobs.get(b.recoverMotionJobId);
+        if(!e?.artworkApproved||source.project_id!==k.project.id||source.artifact_id!==id||source.params.sceneId!==k.sceneId
+          ||source.params.storyboardVersion!==k.a.current_version_id||source.params.revision!==e.revision)
+          throw new EngineError('STALE_CHECKPOINT','Local recovery needs the same approved artwork revision and storyboard.');
+        this.current(k,e);
+        if(!savedEasingStage(source))throw new EngineError('CHECKPOINT_INVALID','No recoverable motion response was saved for this job. No AI request was sent.');
+        const params={id,i,sceneId:k.sceneId,storyboardVersion:k.a.current_version_id,revision:e.revision,operation:'motion',recoverEasing:true};
+        return {job:this.s.jobs.enqueue(kind,{projectId:k.project.id,artifactId:id,params,retryOf:source.id})};
+      }
       const operation=b.operation??'scene';
       if(operation==='refine-motion'&&b.correctionMode!==undefined&&b.correctionMode!=='ai')return bad('AI motion correction requires explicit AI Assisted mode. Local correction never escalates automatically.');
       if(typeof operation!=='string'||!generationOperations.includes(operation as GenerationOperation))return bad('Unknown illustration generation operation.');
@@ -759,8 +778,34 @@ export class AnimatedSvgStudio {
     if(!prompt)throw new EngineError('NOT_FOUND','This revision does not have a captured prompt for that stage.');
     return {prompt};
   }
+  private recoverEasing(ctx:JobCtx,k:Key,e:Stored|null) {
+    const source=ctx.job.retry_of?this.s.jobs.get(ctx.job.retry_of):undefined;
+    const stage=source&&savedEasingStage(source);
+    if(!source||!stage||!e?.artworkApproved||source.params.revision!==e.revision||source.params.sceneId!==k.sceneId)
+      throw new EngineError('STALE_CHECKPOINT','No saved easing failure matches this approved artwork.');
+    this.current(k,e);
+    // Never rebuild (or bypass) a prompt fingerprint: this path only reads the completed inherited response.
+    const answer=this.s.jobs.checkpoints.readCompleted(ctx.job.id,stage);
+    if(typeof answer!=='string')throw new EngineError('CHECKPOINT_INVALID','The saved motion response was not text. No AI request was sent.');
+    const duration=Math.min(60,Math.max(0.1,k.scene.target_duration??5));
+    // The legacy easing error was raised after the original checks for enabled motion categories.
+    const motion=readGeneratedMotion(answer,{duration,allowIK:true,allowCycles:true,dialogueCues:readTimedMouthCues(source.params.dialogueCues,duration)});
+    const prior=e.scene as {artwork?:unknown;characterPlacements?:unknown}|undefined;
+    ctx.signal.throwIfAborted();
+    const saved=this.savePackage(k,{svg:e.svg,animation:motion.animation,rig:e.rig??motion.rig,revision:e.revision,
+      scene:{metadata:motion.scene??e.scene,artwork:prior?.artwork??(e.animation?undefined:e.scene),characterPlacements:prior?.characterPlacements}},
+      {passes:[{name:'rig-and-motion',status:'preserved',note:'Recovered the existing response locally; no AI requests were sent.'}],
+       provider:typeof source.params.provider==='string'?source.params.provider:undefined,prompts:e.prompts,artworkApproved:true,
+       artworkSource:e.artworkSource?.kind==='still'?e.artworkSource:e.artworkHash?{kind:'animated',revision:e.revision,sha256:e.artworkHash}:undefined});
+    this.s.ai.linkOutput(`animated:${k.a.id}:${k.sceneId}:${saved.revision}`,this.s.ai.requestsForJob(source.id));
+    const warnings=saved.easingWarnings??[];
+    for(const warning of warnings)ctx.log(warning,'warn');
+    ctx.progress(1,'Recovered saved motion locally; ready for approval');
+    return {revision:saved.revision,state:saved.state,...(warnings.length?{warnings}:{})};
+  }
   async generate(ctx:JobCtx) {
     const p=ctx.params,k=this.jobKey(ctx),e=this.check(k,p.revision,true);
+    if(p.recoverEasing===true)return this.recoverEasing(ctx,k,e);
     const operation=(p.operation??'scene') as GenerationOperation;
     const pinned=this.referenceBatches.get(p.referenceBatch);
     this.referenceBatches.delete(p.referenceBatch);
@@ -837,6 +882,7 @@ export class AnimatedSvgStudio {
       artworkSource:motionOperation&&e?.artworkHash?(e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash}):e&&p.targetLayerIds&&e.artworkHash?{kind:'animated',revision:e.revision,sha256:e.artworkHash}:undefined});
     this.s.ai.linkOutput(`animated:${k.a.id}:${k.sceneId}:${saved.revision}`,this.s.ai.requestsForJob(ctx.job.id));
     const warnings=generated.passes.filter((pass)=>pass.status==='failed').map((pass)=>`${pass.name}: ${pass.note??'This optional generation stage could not be completed.'}`);
+    for(const warning of saved.easingWarnings??[]){ctx.log(warning,'warn');warnings.push(warning);}
     return {revision:saved.revision,state:saved.state,...(warnings.length?{warnings}:{})};
   }
   render(ctx:JobCtx) {
@@ -846,7 +892,9 @@ export class AnimatedSvgStudio {
     const p=ctx.params,k=this.jobKey(ctx),e=this.check(k,p.revision)!;
     this.current(k,e);
     if(!e.animation||e.state==='draft'||e.state==='attached')return bad('Approve an unattached animation first.');
-    const d=parseArtwork(e.svg), m=readMotion(e.animation,d);
+    const d=parseArtwork(e.svg);
+    let easingWarnings=0;
+    const m=readMotion(e.animation,d,message=>{if(easingWarnings++<12)ctx.log(message,'warn');});
     if(typeof p.preset!=='string'||!Object.hasOwn(ANIMATED_SVG_PRESETS,p.preset))return bad('Unknown render preset.');
     const preset=ANIMATED_SVG_PRESETS[p.preset as keyof typeof ANIMATED_SVG_PRESETS],{width,height}=this.dims(k,preset.shortEdge);
     const fps=p.preset==='ultra'?readSettings(k.project.settings.animatedSvg as Record<string,unknown>|undefined).fps:preset.fps;

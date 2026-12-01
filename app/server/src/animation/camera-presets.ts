@@ -4,6 +4,7 @@
 // tracks on top-level groups, is deterministic (handheld shake comes from a seeded generator), and starts and ends at rest
 // where it should. Photographic stills use the render camera in `render/camera.ts`; this is for layered SVG scenes.
 import { EngineError } from '../engine.ts';
+import { easingProgress, normalizeEasing, type EasingWarning } from './easing.ts';
 import { seeded } from './character-presets.ts';
 import type { Drawing } from './model.ts';
 
@@ -34,7 +35,7 @@ const DIRECTIONS = ['left_to_right', 'right_to_left', 'up', 'down'] as const;
  *   path:   [{ time, x, y? }] a camera that follows a curve instead of a straight slide: where the camera is at each time,
  *           as a share of the picture (x to the right, y down) from where it starts; the nearest layer moves that far the other way
  */
-export function compileCamera(value: unknown, duration: number, drawing: Drawing): Track[] {
+export function compileCamera(value: unknown, duration: number, drawing: Drawing, warn?: EasingWarning): Track[] {
   if (value === undefined) return [];
   const root = record(value, 'The camera motion');
   const p = record(root.parallax, 'The depth parallax');
@@ -45,7 +46,9 @@ export function compileCamera(value: unknown, duration: number, drawing: Drawing
   const direction = p.direction === undefined ? rules?.direction ?? 'left_to_right' : (DIRECTIONS as readonly string[]).includes(p.direction as string) ? (p.direction as string) : bad(`A direction is one of: ${DIRECTIONS.join(', ')}.`);
   const travel = num(p.travel ?? rules?.travel ?? 0.1, 0, 0.5, 'parallax travel');
   const zoom = num(p.zoom ?? rules?.zoom ?? 0, -0.5, 0.5, 'parallax zoom');
-  const easing = p.easing === 'linear' ? 'linear' : p.easing === undefined || p.easing === 'smooth' ? 'smooth' : bad('Easing is smooth or linear.');
+  const normalized = normalizeEasing(p.easing, 'camera parallax', warn, 'smooth');
+  if (normalized && normalized !== 'smooth' && normalized !== 'linear') warn?.('Camera parallax supports only smooth or linear easing; using smooth.');
+  const easing = normalized === 'linear' ? 'linear' : 'smooth';
   const shake = num(p.shake ?? rules?.shake ?? 0, 0, 20, 'shake');
   const seed = Math.floor(num(p.seed ?? 1, 0, 2 ** 31, 'shake seed'));
   let path: { time: number; x: number; y: number }[] | undefined;
@@ -103,7 +106,7 @@ export function compileCamera(value: unknown, duration: number, drawing: Drawing
       if (prior >= 0) {
         // fold the shake into the travel on the same track (a part can have only one translate track)
         const base = out[prior].keys;
-        const at = (t: number): Point => { const a = base[0].value, b = base[1].value; const f = easing === 'linear' ? t / duration : (t / duration) ** 2 * (3 - 2 * (t / duration)); return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]; };
+        const at = (t: number): Point => { const a = base[0].value, b = base[1].value; const f = easingProgress(easing, t / duration); return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]; };
         out[prior] = { target, property: 'translate', keys: keys.map((k) => ({ time: k.time, value: [round(at(k.time)[0] + k.value[0]), round(at(k.time)[1] + k.value[1])] as Point, ease: 'smooth' })) };
       } else out.push({ target, property: 'translate', keys });
     }

@@ -1,3 +1,5 @@
+import { MOTION_EASING_ENUM } from './easing.ts';
+
 /** The artwork response is deliberately static. Motion is a different job and data format. */
 
 export const ANIMATED_SVG_ARTWORK_RULES = [
@@ -21,7 +23,8 @@ export function buildAnimationPreparationPrompt(o: { context: string; targets: u
 
 export function buildAnimationMotionRules(duration: number): string {
   return [
-    `Use duration ${duration} seconds. An animation is {duration,tracks:[{target:<existing animated group or path ID>,property:"translate"|"rotate"|"scale"|"opacity"|"path"|"fill"|"stroke"|"visibility",pivot?:[x,y],keys:[{time:<seconds>,value:<number, [x,y] or SVG path string>,ease?:"linear"|"smooth"|"easeIn"|"easeOut"|"step"}]}]}. For articulated figures use a rig {joints:[{id,target,parent?,pivot:[x,y],min?,max?}]}.`,
+    `Use duration ${duration} seconds. An animation is {duration,tracks:[{target:<existing animated group or path ID>,property:"translate"|"rotate"|"scale"|"opacity"|"path"|"fill"|"stroke"|"visibility",pivot?:[x,y],keys:[{time:<seconds>,value:<number, [x,y] or SVG path string>,ease?:${MOTION_EASING_ENUM}}]}]}. For articulated figures use a rig {joints:[{id,target,parent?,pivot:[x,y],min?,max?}]}.`,
+    `For every ease field (including IK keys, cycles and character bends), use exactly one of ${MOTION_EASING_ENUM} or omit it. No CSS names, custom curves, or easing expressions. If specifying camera.parallax.easing, use only "linear" or "smooth".`,
     'Use strictly increasing key times within this shot. Use numbers for rotate and opacity, and [x,y] for translate and scale. Opacity is from 0 to 1. Use six-digit hex colors for fill/stroke keys and visible or hidden for visibility keys. A path track targets a named path (not a group); its keys use matching explicit absolute M/L/C/Q/Z paths with identical numbers of coordinates and commands. The destination key sets easing: step holds the previous pose until the exact key time, useful for visemes, blinks or a shadow reveal.',
     'Stage purposeful motion arcs with staggered keys, weight transfer, contact, overlapping action and settle. Keep a planted limb stable, use plausible wind, vapor or light where relevant, and leave calm intervals. Keep the artwork unchanged. Respect disabled motion categories. Do not fake accurate dialogue or mouth shapes if dialogue timing is absent.',
     'When a targeted refinement asks for more visible motion, increase each selected track\'s excursion away from its resting pose rather than scaling absolute offsets from zero. Preserve its timing, easing and direction unless asked; keep contacts stable and avoid tiny jitter.',

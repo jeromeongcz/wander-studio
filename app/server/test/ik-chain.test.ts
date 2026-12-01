@@ -61,7 +61,15 @@ test('bad chains are refused with a reason', () => {
   refuses({ keys: [{ time: 1, target: [0, 0] }, { time: 0.5, target: [1, 1] }] }, /strictly increasing/);
   refuses({ keys: [{ time: 0, target: [0, 0] }] }, /2–40/);
   refuses({ groups: ['upper', 'fore', 'nope'] }, /named, untransformed groups/);
-  assert.throws(() => bakeChain({ ...(spec(k) as Record<string, unknown>), keys: [{ time: 0, target: [0, 0], ease: 'wobble' }, { time: 1, target: [1, 1] }] } as never), /easing/);
+});
+
+test('unsupported chain easing falls back to linear and reports its location', () => {
+  const k = [{ time: 0, target: [100, 140] as [number, number], ease: 'linear' }, { time: 1, target: [120, 100] as [number, number] }];
+  const messages: string[] = [];
+  const fluent = spec(k) as unknown as Parameters<typeof bakeChain>[0];
+  const corrected = bakeChain({ ...fluent, keys: [{ ...k[0], ease: 'wobble' }, k[1]] }, (message) => messages.push(message));
+  assert.deepEqual(corrected, bakeChain(fluent));
+  assert.deepEqual(messages, ['Unsupported easing at IK chain, key 1; using linear.']);
 });
 
 test('layered deformation: one bend is shared along a chain, so it curves instead of folding, with more toward the tip', () => {

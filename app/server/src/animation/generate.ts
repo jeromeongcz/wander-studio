@@ -178,6 +178,24 @@ function parseObject(answer: string, limit: number, label: string): Record<strin
   }
   throw artError(`${label} returned invalid JSON.`);
 }
+/** Validate both fresh and saved motion replies before the regular motion compiler. */
+export function readGeneratedMotion(answer: string, {duration,allowIK,allowCycles,dialogueCues}: {
+  duration: number; allowIK: boolean; allowCycles: boolean; dialogueCues?: readonly TimedMouthCue[];
+}) {
+  const motion = parseObject(answer, 250_000, 'Rig and motion');
+  const motionData = obj(motion.animation);
+  if (motionData.duration !== duration) throw artError('The generated motion must use the approved scene duration.');
+  if ((!allowIK && (motionData.ik !== undefined || motionData.walk !== undefined)) || (!allowCycles && motionData.cycles !== undefined)) throw artError('The returned motion includes a disabled motion category.');
+  if (dialogueCues?.length && motionData.visemes === undefined) throw artError('The returned motion omitted the supplied mouth cues. Add compatible mouth groups or retry.');
+  if (motionData.visemes !== undefined) {
+    if (!dialogueCues?.length) throw artError('Mouth cues cannot be generated without verified dialogue timing.');
+    let confirmed: TimedMouthCue[] | undefined;
+    try { confirmed = readTimedMouthCues(obj(motionData.visemes).cues, duration); } catch { throw artError('The motion provider returned invalid mouth timing.'); }
+    if (JSON.stringify(confirmed) !== JSON.stringify(dialogueCues)) throw artError('The motion provider must preserve the supplied mouth timing exactly.');
+  }
+  return motion;
+}
+
 function parseArtwork(answer: string): string {
   if (bytes(answer) > MAX_SVG + 64) throw artError('The drawing exceeded the 600 KB SVG budget.');
   const svg = answer.trim().replace(/^```(?:svg|xml)?\s*\n([\s\S]*?)\n```$/i, '$1').trim();
@@ -849,17 +867,8 @@ async function runAnimatedPipeline(o: GenerateAnimatedSceneOptions, artworkOnly:
   } else {
     step(0.87, 'Choreographing articulated character and atmospheric motion');
     const allowIK = s.complexity === 'advanced' && has('character'), allowCycles = has('environment');
-    const motion = parseObject(await send('motion', 'Rig and motion', buildAnimatedMotionPrompt({duration: scene.duration, context, targets: known, artPlan, preparation, allowIK, allowCycles, dialogueCues, approvedRig:o.motionOnly?.rig})), 250_000, 'Rig and motion');
-    const motionData = obj(motion.animation);
-    if (motionData.duration !== scene.duration) throw artError('The generated motion must use the approved scene duration.');
-    if ((!allowIK && (motionData.ik !== undefined || motionData.walk !== undefined)) || (!allowCycles && motionData.cycles !== undefined)) throw artError('The returned motion includes a disabled motion category.');
-    if (dialogueCues?.length && motionData.visemes === undefined) throw artError('The returned motion omitted the supplied mouth cues. Add compatible mouth groups or retry.');
-    if (motionData.visemes !== undefined) {
-      if (!dialogueCues?.length) throw artError('Mouth cues cannot be generated without verified dialogue timing.');
-      let confirmed: TimedMouthCue[] | undefined;
-      try { confirmed = readTimedMouthCues(obj(motionData.visemes).cues, scene.duration); } catch { throw artError('The motion provider returned invalid mouth timing.'); }
-      if (JSON.stringify(confirmed) !== JSON.stringify(dialogueCues)) throw artError('The motion provider must preserve the supplied mouth timing exactly.');
-    }
+    const answer = await send('motion', 'Rig and motion', buildAnimatedMotionPrompt({duration: scene.duration, context, targets: known, artPlan, preparation, allowIK, allowCycles, dialogueCues, approvedRig:o.motionOnly?.rig}));
+    const motion = readGeneratedMotion(answer,{duration:scene.duration,allowIK,allowCycles,dialogueCues});
     candidate = {svg, animation: motion.animation, rig: o.motionOnly?.rig ?? motion.rig, scene: motion.scene ?? o.motionOnly?.scene};
     record('rig-and-motion', 'complete');
   }
