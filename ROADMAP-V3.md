@@ -414,12 +414,12 @@ Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on 
 - [ ] ME-02 Direct manipulation (Phase A, partial): select, move, resize, rotate, opacity, pivot, joints, motion path points, preset drop, camera framing, guides, snapping.
 - [ ] ME-03 Timeline (Phase A and B, partial): playback, scrub, keys, track move and trim, appear and disappear, duration, Intro/Main/Outro segments (camera lane still read-only).
 - [ ] ME-04 Per-subject Intro, Main Motion and Outro (Phase B, partial: reveal and dissolve missing).
-- [ ] ME-05 Keyframes, auto-key, easing curves, motion paths, central easing aliases and fallback (Phase B, partial: pivot and camera keyframes missing).
-- [ ] ME-06 Measured Motion Visibility and overlays (Phase C).
-- [ ] ME-07 Motion controls: intensity, speed, amplitude, frequency, anticipation, follow-through (Phase C).
-- [ ] ME-08 Camera editing and deterministic framing fixes (Phase C).
-- [ ] ME-09 Explained, previewed, confirmed, undoable corrections (Phase C).
-- [ ] ME-10 Unified Checks with Passed/Information/Warning/Error/Not applicable (Phase C).
+- [ ] ME-05 Keyframes, auto-key, easing curves, motion paths, central easing aliases and fallback (Phase B and C, partial: pivot keyframes missing).
+- [ ] ME-06 Measured Motion Visibility and overlays (Phase C, partial: text and linked shapes cannot be measured).
+- [ ] ME-07 Motion controls: intensity, speed, amplitude, frequency, anticipation, follow-through (Phase C, partial: controls act on keyframes, not on segments).
+- [ ] ME-08 Camera editing and deterministic framing fixes (Phase C, partial: no per-key easing controls or full-bounds support for text).
+- [ ] ME-09 Explained, previewed, confirmed, undoable corrections (Phase C, partial: foot sliding, ground contact, balance and overlap have no rule and say so).
+- [ ] ME-10 Unified Checks with Passed/Information/Warning/Error/Not applicable (Phase C, partial: sampled, not continuous).
 - [ ] ME-11 Grouping, hierarchy, ordering, rig inspection, IK/FK preservation (Phase D).
 - [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (basic part in Phase A; rest in Phase D).
 - [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B, partial: single layers only; camera moves use the earlier procedural presets).
@@ -480,3 +480,24 @@ Known limitations: path bend handles can sit under selection handles on short pa
 Tests: typecheck and web build pass. `motion-segments.test.ts` 7/7, with the editor and easing tests 23/23. Full `npm test` before the camera assertion fix: 695 tests, 683 pass, 4 skipped, 8 not passing: that assertion (6/6 after the fix; the full suite was not rerun after this test-only change), six known base failures, and the two-scene rigged character job timeout seen in Phase A.
 
 Resume checkpoint: Phase B pushed; wait for authorization before Phase C. Start with ME-10 Checks (it frames ME-06 to ME-09) on `motion-inspection.ts` and `pose.ts`.
+
+### Phase C checkpoint (2026-12-01)
+
+Decisions:
+- `motion.view.keys` (time, centre x/y, zoom, easing) is the clip camera. It only changes the frame's `viewBox`, in preview, inspection and render. An attached clip with an editor camera is marked camera-baked, so composition does not apply the storyboard camera again. Absent means the full canvas.
+- `measure.ts` measures subjects from rendered frames at 12 samples a second (at most 121): the union of each shape's real bounds through every transform, in screen space including the camera. Ratings use the exported `THRESHOLDS` (shown in the Checks tab): travel as share of the picture and of the subject's size, turning, size and opacity change; Excessive only by speed.
+- `checks.ts` merges pose, shape, rig-coverage, easing and visibility inspections into 18 categories. A category is Passed only if examined. Framing and clipping are judged for layers with motion of their own; Intro/Outro and full entrances or exits count as intended.
+- `POST .../motion/checks` accepts unsaved editor operations, so a correction is re-checked before it is saved. Read-only, no provider.
+- Controls, corrections and camera fixes (`motion-controls.ts`, `motion-camera.ts`) produce ordinary editor operations shown as a preview with before/after check counts. Apply saves one draft revision; Undo reverses it. Solved walk/IK and physics tracks are never rewritten; joint limits cap results and say so.
+- Where no rule is reliable the finding says why and offers the existing, separately confirmed AI correction.
+- The Checks tab replaces the separate inspect-motion and rig-coverage blocks; their read-only routes remain.
+
+Verified in the browser (temporary demo, desktop size): running checks; opening a finding (selects layer, playhead and key); a loop correction previewed, applied and re-checked; dragging the camera frame to zoom and pan; final-output preview; Fit subject previewed and applied; adding and moving a camera key; cancelling a Push in preview; a 2x intensity preview staying unsaved until applied; trail, onion skin and start/end pose overlays. An MP4 rendered with the camera matched preview stills (SSIM 0.959 to 0.993) and attached as camera-baked.
+
+Not verified: the Center, Keep in frame, Fix tracking and Reduce zoom buttons in a browser (their math is tested); every correction other than loop in a browser; the Ask AI button (no provider selected; no AI call was made); time-range and selection scope controls; speed on large or complex artwork (a check renders up to a few hundred frames); touch, Safari/Firefox, dark theme, Chromium render backend with a camera.
+
+Known limitations: rotated shapes give slightly generous boxes; text and `<use>` are reported as unmeasured; the pose inspection can report several joints for one straight move; controls and corrections do not change Intro/Main/Outro effects; contact effects and physics compilers ignore placements, segments and camera; layer order and overlap can only be fixed in artwork or by hand.
+
+Tests: typecheck and web build pass. `motion-checks.test.ts` 8/8. Full `npm test`: 703 tests, 693 pass, 4 skipped, 6 not passing, the same six that fail on the unchanged base.
+
+Resume checkpoint: Phase C pushed; wait for authorization before Phase D (ME-11 grouping and rig tools, rest of ME-12, ME-14 touch).
