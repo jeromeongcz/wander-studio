@@ -1,3 +1,4 @@
+import { MOTION_EASINGS } from '../../../shared/src/motion-easing';
 import {useEffect,useRef,useState} from 'react';
 import {api,ApiError} from '../api';
 import { Btn, Field, useToast, AiIcon } from '../ui';
@@ -51,7 +52,7 @@ export function MotionCorrectionPanel(p:Props){
           <Field label="Rotation amplitude (0–6×)"><input type="number" min="0" max="6" step="0.1" value={rotation} disabled={busy} onChange={e=>{setRotation(Number(e.target.value));invalidate();}}/></Field>
           <Field label="Speed (0.25–4×)" hint="Faster motion finishes earlier and holds. Slower motion must still fit the scene clock."><input type="number" min="0.25" max="4" step="0.25" value={speed} disabled={busy||!!duration} onChange={e=>{setSpeed(Number(e.target.value));invalidate();}}/></Field>
           <Field label="Motion segment duration (optional)" hint="Changes eligible motion timing; never extends the scene or retimes audio/dialogue."><input type="number" min="0.1" max={p.duration} step="0.1" value={duration} disabled={busy} onChange={e=>{setDuration(e.target.value);setSpeed(1);invalidate();}}/></Field>
-          <Field label="Keyframe smoothing / easing"><select value={easing} disabled={busy} onChange={e=>{setEasing(e.target.value);invalidate();}}><option value="">Keep existing easing</option>{['linear','smooth','easeIn','easeOut','step'].map(e=><option key={e}>{e}</option>)}</select></Field>
+          <Field label="Keyframe smoothing / easing"><select value={easing} disabled={busy} onChange={e=>{setEasing(e.target.value);invalidate();}}><option value="">Keep existing easing</option>{MOTION_EASINGS.map(e=><option key={e}>{e}</option>)}</select></Field>
         </>}
         {operation==='parallax'&&p.targets.map(id=><Field key={id} label={`Depth: ${id}`}><select value={depths[id]??''} onChange={e=>{setDepths({...depths,[id]:e.target.value});invalidate();}}><option value="">Assign depth plane</option><option value="background">Background</option><option value="middle">Middle ground</option><option value="foreground">Foreground</option></select></Field>)}
         <Field label="Safe margin (%)"><input type="number" min="0" max="25" value={margin} disabled={busy} onChange={e=>{setMargin(Number(e.target.value));invalidate();}}/></Field>
