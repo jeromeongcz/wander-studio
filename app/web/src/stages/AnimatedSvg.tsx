@@ -847,11 +847,11 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
                 onClick={() => localMotion({operation:'preset',preset:motionPreset,targets:presetTargets})}>Apply preset</Btn>
             </details>
             {record.artworkApproved && <ProceduralMotion onSavePreset={savePreset} layerIds={layerIds} joints={((record.rig as { joints?: { id: string; target: string; pivot: [number, number] }[] } | undefined)?.joints) ?? []} busy={working || motionEditBusy} onApply={edit => localMotion(edit)} />}
-            {record.artworkApproved && (presets.data?.length ?? 0) > 0 && <div className="row gap wrap" aria-label="Preset library">
+            {record.artworkApproved && (presets.data?.some(p => p.kind !== 'subject-motion') ?? false) && <div className="row gap wrap" aria-label="Preset library">
               <label className="small">Preset library
                 <select value={presetId} onChange={e => setPresetId(e.target.value)} aria-label="Saved motion preset">
                   <option value="">Choose a saved preset…</option>
-                  {presets.data!.map(p => <option key={p.id} value={p.id}>{p.name} ({p.kind})</option>)}
+                  {presets.data!.filter(p => p.kind !== 'subject-motion').map(p => <option key={p.id} value={p.id}>{p.name} ({p.kind})</option>)}
                 </select>
               </label>
               <Btn small kind="primary" disabled={!presetId || working || motionEditBusy} onClick={() => { const p = presets.data!.find(x => x.id === presetId); if (p) localMotion(p.edit); }}>Apply preset</Btn>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { ask } from '../../ask';
 import { useToast } from '../../ui';
+import { segmentTurn } from '../../../../shared/src/motion-segments';
 import { applyMotionOps } from '../../../../shared/src/motion-ops';
 import type { EditorOp, IsWithin, OpMotion } from '../../../../shared/src/motion-ops';
 
@@ -19,7 +20,8 @@ function brokenLimit(motion: OpMotion, joints: Limit[]): Limit | undefined {
   return joints.find((j) => {
     const placed = motion.layers?.[j.target]?.rotate ?? 0;
     const keys = motion.tracks.find((t) => t.target === j.target && t.property === 'rotate')?.keys.map((k) => k.value as number) ?? [0];
-    return keys.some((k) => k + placed < (j.min ?? -720) - 1e-6 || k + placed > (j.max ?? 720) + 1e-6);
+    const [less, more] = segmentTurn(motion.segments?.[j.target]);
+    return keys.some((k) => k + placed + less < (j.min ?? -720) - 1e-6 || k + placed + more > (j.max ?? 720) + 1e-6);
   });
 }
 type Limit = { id: string; target: string; min?: number; max?: number };

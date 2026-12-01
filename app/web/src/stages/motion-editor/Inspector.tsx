@@ -5,9 +5,11 @@ import { Btn } from '../../ui';
 import type { Artwork } from './artwork';
 import { rotationRange } from './gestures';
 import type { EditMode } from './gestures';
+import { MOTION_EASINGS } from '../../../../shared/src/motion-easing';
+import { CurveEditor } from './CurveEditor';
 
 export interface KeyRef { trackId: string; time: number }
-export const EASES = ['', 'linear', 'smooth', 'easeIn', 'easeOut', 'step'];
+export const EASES = ['', ...MOTION_EASINGS];
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
 /** A number that is saved when editing ends (Enter or leaving the field), so typing never saves half a value. */
@@ -115,8 +117,13 @@ export function TimingTab({ motion, selection, selectedKey, onCommit, onClearKey
         {numbers.map((n, i) => <NumberField key={i} label={numbers.length > 1 ? (i ? 'Y' : 'X') : 'Value'} value={n} step={track.property === 'scale' || track.property === 'opacity' ? 0.05 : 1}
           onCommit={(v) => setKey(numbers.length > 1 ? (numbers.map((x, j) => (j === i ? v : x)) as [number, number]) : v)} />)}
         <label className="me-field"><span>Easing into this key</span>
-          <select value={key.ease ?? ''} onChange={(e) => setKey(key.value, e.target.value || null)}>{EASES.map((e) => <option key={e} value={e}>{e || 'Default (linear)'}</option>)}</select>
+          <select value={key.curve ? 'curve' : key.ease ?? ''} onChange={(e) => setKey(key.value, e.target.value || null)}>
+            {key.curve && <option value="curve" disabled>Custom curve</option>}
+            {EASES.map((e) => <option key={e} value={e}>{e || 'Default (linear)'}</option>)}
+          </select>
         </label>
+        {track.keys[0] !== key && <CurveEditor curve={key.curve} ease={key.ease} onCommit={(curve) => onCommit([{ op: 'key', target: track.target, property: track.property as typeof KEYABLE[number], time: key.time, value: key.value as number, curve }])} />}
+        {key.via && <Btn small kind="ghost" onClick={() => onCommit([{ op: 'key', target: track.target, property: 'translate', time: key.time, value: key.value as [number, number], via: null }])}>Straighten the path into this key</Btn>}
       </> : <p className="muted small">The value of this kind of key is edited in the animation data.</p>}
     </fieldset> : <p className="muted small">Select a keyframe on the timeline to edit its value and easing.</p>}
   </div>;

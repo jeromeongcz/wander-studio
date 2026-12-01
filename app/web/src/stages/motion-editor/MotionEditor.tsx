@@ -13,6 +13,9 @@ import { Stage, PRESET_DRAG } from './Stage';
 import type { Guides, StageView } from './Stage';
 import { SubjectsPanel } from './SubjectsPanel';
 import { TimingTab, TrackSummary, TransformTab } from './Inspector';
+import { SegmentsPanel, newEffect, segmentOp } from './SegmentsPanel';
+import { PresetsPanel, useSubjectPresets } from './PresetsPanel';
+import type { Slot } from '../../../../shared/src/motion-segments';
 import type { KeyRef } from './Inspector';
 import type { EditMode } from './gestures';
 import { useMotionDraft } from './useMotionDraft';
@@ -67,6 +70,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const [timelineZoom, setTimelineZoom] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const pivotRef = useRef<((id: string) => [number, number] | null) | null>(null);
+  const centreRef = useRef<((id: string) => [number, number] | null) | null>(null);
   const clock = useRef(0);
   clock.current = time;
 
@@ -119,6 +123,23 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const isolate = useCallback((id: string) => setIsolated((old) => { const next = toggle(old ?? new Set(), id); return next.size ? next : null; }), []);
   const showCamera = useCallback(() => { setTab('camera'); setLayout((l) => ({ ...l, showRight: true })); }, []);
 
+  const centreFor = (id: string) => centreRef.current?.(id) ?? null;
+  const presets = useSubjectPresets({ motion, artwork, centreFor, onCommit: commit });
+  /** A preset dragged onto a layer: a segment effect, a saved subject preset, or one of the local motion presets. */
+  const drop = (data: string, target: string) => {
+    const [kind, first, second] = data.split(':');
+    const targets = selection.includes(target) ? selection : [target];
+    setSelection(targets);
+    if (kind === 'segment') {
+      const slot = first as Slot;
+      const place = () => commit(targets.map((t) => segmentOp(t, slot, newEffect(slot, second, duration), motion.segments?.[t]?.pivot ?? centreFor(t))));
+      if (!targets.some((t) => motion.segments?.[t]?.[slot])) place();
+      else void ask({ title: 'Replace this segment?', confirm: 'Replace', message: 'The layer already has this segment. Replace it? You can undo it.' }).then((yes) => { if (yes) place(); });
+    } else if (kind === 'saved') {
+      const found = presets.saved.find((p) => p.id === first);
+      if (found) void presets.apply(found.edit, targets);
+    } else void external(() => onPreset(data, target));
+  };
   const keyTrack = selectedKey ? motion.tracks.find((t) => t.id === selectedKey.trackId) : undefined;
   const key = keyTrack?.keys.find((k) => Math.abs(k.time - selectedKey!.time) < 1e-3);
   const keyable = !!keyTrack && KEYABLE.includes(keyTrack.property as never);
@@ -250,7 +271,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         </aside><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize layers panel" tabIndex={0} {...resize('left')} /></>}
         <div className="me-center">
           <Stage artwork={artwork} motion={motion} time={time} selection={selection} locked={locked} isolated={isolated} advanced={layout.advanced} mode={mode} panning={panning} view={view} guides={guides}
-            onView={setView} onSelect={select} onLive={setLive} onCommit={commit} onDropPreset={(preset, target) => void external(() => onPreset(preset, target))} pivotRef={pivotRef} />
+            onView={setView} onSelect={select} onLive={setLive} onCommit={commit} onDropPreset={drop} pivotRef={pivotRef} centreRef={centreRef} />
         </div>
         {layout.showRight && <><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize properties panel" tabIndex={0} {...resize('right')} /><aside className="me-panel" aria-label="Properties">
           <div className="me-tabs" role="tablist">{(Object.keys(TABS) as EditorTab[]).map((id) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{TABS[id]}</button>)}</div>
@@ -264,7 +285,9 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
             <fieldset className="me-slot" disabled={draft.pending}>{slots.animation}</fieldset>
           </div>
           <div role="tabpanel" hidden={tab !== 'motion'}>
-            <fieldset className="me-set" disabled={!idle}><legend>Presets</legend>
+            <SegmentsPanel motion={motion} selection={selection} disabled={busy} onCommit={commit} centreFor={centreFor} />
+            <PresetsPanel presets={presets} selection={selection} disabled={busy} />
+            <fieldset className="me-set" disabled={!idle}><legend>Local motion presets</legend>
               <p className="muted small">Drag one onto a layer in the preview, or select a layer and press it. Sway, breathing and blinking need a rig joint.</p>
               <div className="me-chips">{Object.entries(PRESETS).map(([id, label]) => <button key={id} type="button" className="chip" draggable onDragStart={(e) => e.dataTransfer.setData(PRESET_DRAG, id)} disabled={selection.length !== 1} onClick={() => external(() => onPreset(id, selection[0]))}>{label}</button>)}</div>
             </fieldset>
@@ -293,6 +316,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <button type="button" className="me-tool" aria-label="Previous frame" title="Previous frame (,)" onClick={() => step(-1)}>‹|</button>
         <button type="button" className="me-tool me-play" onClick={() => setPlaying((p) => !p)}><Icon name={playing ? 'pause' : 'play'} small /> {playing ? 'Pause' : 'Play'}</button>
         <button type="button" className="me-tool" aria-label="Next frame" title="Next frame (.)" onClick={() => step(1)}>|›</button>
+        <label className="me-check" title="On: dragging and typing write keyframes at the playhead. Off: they change the base placement, and + Key adds keys."><input type="checkbox" checked={mode === 'key'} onChange={(e) => setMode(e.target.checked ? 'key' : 'base')} /> Auto-key</label>
         <label className="me-check"><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop</label>
         <label className="me-check">Speed <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>{SPEEDS.map((s) => <option key={s} value={s}>{s}×</option>)}</select></label>
         <output className="me-time" aria-label="Current and total time">{time.toFixed(2)} / {duration.toFixed(2)} s</output>

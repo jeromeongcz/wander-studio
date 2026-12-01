@@ -1,5 +1,6 @@
 // What the editor knows about the saved artwork: its drawable layers as a readable tree, and how a motion looks on it.
 import { formatNumber, keySpan, layerAttributes, sampleNumber, trackPart } from '../../../../shared/src/motion-eval';
+import { segmentState } from '../../../../shared/src/motion-segments';
 import type { OpMotion, OpTrack } from '../../../../shared/src/motion-ops';
 
 export interface RigJoint { id: string; target: string; parent?: string; pivot: [number, number]; min?: number; max?: number }
@@ -76,7 +77,7 @@ function textValue(track: OpTrack, time: number): string {
 const MANAGED = ['transform', 'opacity', 'd', 'fill', 'stroke', 'display', 'visibility'] as const;
 
 /** Poses a copy of the artwork. Only layers that move or were adjusted are touched, so playback stays cheap. */
-export function createPoser(svg: SVGSVGElement) {
+export function createPoser(svg: SVGSVGElement, size: [number, number]) {
   const elements = new Map<string, SVGGraphicsElement>();
   const drawn = new Map<string, Record<string, string | undefined>>();
   for (const el of svg.querySelectorAll<SVGGraphicsElement>('[id]')) {
@@ -99,11 +100,12 @@ export function createPoser(svg: SVGSVGElement) {
         own[track.property] = trackPart(track.property, numeric ? sampleNumber(track.keys, time) : textValue(track, time), track.pivot);
         parts.set(track.target, own);
       }
-      for (const id of Object.keys(motion.layers ?? {})) if (!parts.has(id)) parts.set(id, {});
+      for (const id of [...Object.keys(motion.layers ?? {}), ...Object.keys(motion.segments ?? {})]) if (!parts.has(id)) parts.set(id, {});
       for (const id of new Set([...posed, ...parts.keys()])) {
         const el = elements.get(id), base = drawn.get(id);
         if (!el || !base) continue;
-        const changes = layerAttributes(base, parts.get(id) ?? {}, motion.layers?.[id]);
+        const subject = motion.segments?.[id], effect = segmentState(subject, motion.duration, time, size);
+        const changes = layerAttributes(base, parts.get(id) ?? {}, motion.layers?.[id], effect && { ...effect, pivot: subject!.pivot });
         for (const name of MANAGED) write(el, name, changes[name] ?? base[name]);
       }
       posed = new Set(parts.keys());

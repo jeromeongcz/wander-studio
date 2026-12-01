@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api';
 import { useAsync } from '../hooks';
 import { Btn, Pill, fmtSec } from '../ui';
 import { motionProtection, trackLock } from '../../../shared/src/motion-ops';
 import type { EditorOp, IsWithin, OpMotion, OpTrack } from '../../../shared/src/motion-ops';
 import type { KeyRef } from './motion-editor/Inspector';
+import { SLOTS, segmentWindows } from '../../../shared/src/motion-segments';
+import type { Effect, Slot, Window } from '../../../shared/src/motion-segments';
+import { SLOT_LABEL } from './motion-editor/SegmentsPanel';
 
 interface Key { time: number; value: unknown; ease?: string }
 interface Item { id: string; label: string; start: number; end: number; keys: Key[]; loops?: boolean; source: string; target?: string }
@@ -14,6 +17,8 @@ interface Timing { estimate_seconds: number | null; motion_seconds: number | nul
 type Drag =
   | { kind: 'key'; track: OpTrack; from: number; to: number; x: number; moved: boolean }
   | { kind: 'shift' | 'start' | 'end'; track: OpTrack; offset: number; start: number; end: number; x: number; moved: boolean };
+
+interface SegmentDrag { target: string; slot: Slot; edge: 'move' | 'start' | 'end'; from: Window; at: Window; x: number; moved: boolean }
 
 /** Where the track actually changes, read from its keys. */
 const span = (track: OpTrack) => ({ start: track.keys[0].time, end: track.keys.at(-1)!.time });
@@ -32,6 +37,8 @@ export function MotionLanes({ path, revision, busy, onRetime, motion, isWithin, 
 }) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const live = useRef<Drag | null>(null);
+  const [segmentDrag, setSegmentDrag] = useState<SegmentDrag | null>(null);
+  const liveSegment = useRef<SegmentDrag | null>(null);
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const scroller = useRef<HTMLDivElement>(null);
   const tl = useAsync(() => api.get<Timeline>(`${path}/motion-timeline`), [path, revision]);
@@ -109,6 +116,80 @@ export function MotionLanes({ path, revision, busy, onRetime, motion, isWithin, 
   };
   const head = <i className="motion-editor-playhead" aria-hidden="true" style={{ left: pos(playhead) }} />;
 
+  /** How far a segment may travel before it would meet a neighbour with fixed timing. */
+  const room = (target: string, slot: Slot): Window => {
+    const subject = motion.segments![target], w = segmentWindows(subject, duration);
+    const fixedMain = subject.main && (subject.main.start !== undefined || subject.main.duration !== undefined) ? w.main : undefined;
+    if (slot === 'intro') return { start: 0, end: fixedMain?.start ?? w.outro?.start ?? duration };
+    if (slot === 'outro') return { start: fixedMain?.end ?? w.intro?.end ?? 0, end: duration };
+    return { start: w.intro?.end ?? 0, end: w.outro?.start ?? duration };
+  };
+  const writeSegment = (target: string, slot: Slot, at: Window) => {
+    const subject = motion.segments![target];
+    const { delay: _delay, ...effect } = subject[slot]!;
+    const round = (x: number) => Math.round(x * 10000) / 10000;
+    onOps([{ op: 'segment', target, slot, effect: { ...effect, start: round(at.start), duration: round(at.end - at.start) } as Effect }]);
+  };
+  const shifted = (d: Pick<SegmentDrag, 'edge' | 'from' | 'target' | 'slot'>, delta: number, snap_: (t: number) => number): Window => {
+    const limit = room(d.target, d.slot), length = d.from.end - d.from.start;
+    if (d.edge === 'move') {
+      const start = Math.max(limit.start, Math.min(limit.end - length, snap_(d.from.start + delta)));
+      return { start, end: start + length };
+    }
+    if (d.edge === 'start') return { start: Math.max(limit.start, Math.min(d.from.end - 0.05, snap_(d.from.start + delta))), end: d.from.end };
+    return { start: d.from.start, end: Math.min(limit.end, Math.max(d.from.start + 0.05, snap_(d.from.end + delta))) };
+  };
+  const segmentHandlers = (target: string, slot: Slot, edge: SegmentDrag['edge'], from: Window) => busy ? {} : {
+    onPointerDown: (e: ReactPointerEvent) => {
+      e.stopPropagation();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      onSelect([target]);
+      liveSegment.current = { target, slot, edge, from, at: from, x: e.clientX, moved: false };
+      setSegmentDrag(liveSegment.current);
+    },
+    onPointerMove: (e: ReactPointerEvent) => {
+      const d = liveSegment.current;
+      if (!d || (!d.moved && Math.abs(e.clientX - d.x) <= 3)) return;
+      e.stopPropagation();
+      const r = trackAt(e);
+      liveSegment.current = { ...d, moved: true, at: shifted(d, ((e.clientX - d.x) / r.width) * duration, (t) => snapped(t, r.width)) };
+      setSegmentDrag(liveSegment.current);
+    },
+    onPointerUp: (e: ReactPointerEvent) => {
+      e.stopPropagation();
+      const d = liveSegment.current;
+      liveSegment.current = null; setSegmentDrag(null);
+      if (d?.moved && (Math.abs(d.at.start - d.from.start) > 1e-3 || Math.abs(d.at.end - d.from.end) > 1e-3)) writeSegment(d.target, d.slot, d.at);
+    },
+    onPointerCancel: () => { liveSegment.current = null; setSegmentDrag(null); },
+    onLostPointerCapture: () => { liveSegment.current = null; setSegmentDrag(null); },
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); e.stopPropagation();
+      const at = shifted({ target, slot, edge, from }, (e.key === 'ArrowRight' ? 1 : -1) / fps, (t) => t);
+      if (Math.abs(at.start - from.start) > 1e-4 || Math.abs(at.end - from.end) > 1e-4) writeSegment(target, slot, at);
+    },
+  };
+  const segmentRows = Object.entries(motion.segments ?? {}).map(([target, subject]) => {
+    const windows = segmentWindows(subject, duration);
+    return <div key={target} className={`ml-row ml-segments${selection.includes(target) ? ' on' : ''}`}>
+      <button type="button" className="ml-label" title={target} onClick={() => onSelect([target])}><span className="ml-prop">{name(target)}</span></button>
+      <span className="ml-track">
+        {head}
+        {SLOTS.filter((slot) => windows[slot]).map((slot) => {
+          const from = windows[slot]!, d = segmentDrag && segmentDrag.target === target && segmentDrag.slot === slot ? segmentDrag : null, at = d?.at ?? from;
+          const label = `${name(target)} ${SLOT_LABEL[slot]}`;
+          return <span key={slot} className={`ml-segment ml-segment-${slot}`} role="slider" tabIndex={0} aria-label={`${label}: ${subject[slot]!.preset}`} aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Number(from.start.toFixed(2))}
+            title={`${SLOT_LABEL[slot]} · ${subject[slot]!.preset} · ${at.start.toFixed(2)}–${at.end.toFixed(2)}s`} style={{ left: pos(at.start), width: `calc(${pos(at.end)} - ${pos(at.start)})` }}
+            {...segmentHandlers(target, slot, 'move', from)}>
+            <small>{SLOT_LABEL[slot]}</small>
+            {(['start', 'end'] as const).map((side) => <i key={side} className={`ml-edge ml-edge-${side}`} role="slider" tabIndex={0} aria-label={`${label} ${side}`} aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Number(from[side].toFixed(2))} {...segmentHandlers(target, slot, side, from)} />)}
+          </span>;
+        })}
+      </span>
+    </div>;
+  });
+
   const propertyRow = (track: OpTrack, label: string) => {
     const locked = trackLock(track, protection);
     const hidden = track.property === 'visibility';
@@ -181,6 +262,10 @@ export function MotionLanes({ path, revision, busy, onRetime, motion, isWithin, 
               {head}
             </span>
           </div>
+          {segmentRows.length > 0 && <div className="ml-lane">
+            <div className="ml-row ml-head"><button type="button" className="ml-label" aria-expanded={!closed.has('segments')} onClick={() => toggle('segments')}>{closed.has('segments') ? '▸' : '▾'} Intro · Main · Outro</button><span /></div>
+            {!closed.has('segments') && segmentRows}
+          </div>}
           {lanes.map((lane) => {
             const own = motion.tracks.filter((t) => (laneOf.get(t.id!) ?? 'new') === lane.lane);
             const other = lane.items.filter((it) => it.source !== 'motion');

@@ -55,6 +55,17 @@
 .me-pivot circle { fill: rgba(255,255,255,.7); stroke: #e0359a; stroke-width: 2; }
 .me-pivot path { stroke: #e0359a; stroke-width: 1; fill: none; }
 .me-joint { fill: #f59e0b; stroke: #111; stroke-width: 1.5; }
+.me-path-bend { fill: #7c3aed; stroke: #fff; stroke-width: 1.5; cursor: move; }
+.me-segment-slot { min-width: 0; }
+.me-segment-slot > summary { padding: 4px 0; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.me-segment-slot > .me-form { padding: 4px 0 8px; }
+.me-chips > small { width: 100%; }
+.me-curve { grid-column: 1 / -1; display: grid; gap: 4px; }
+.me-curve svg { width: 100%; max-width: 240px; touch-action: none; border: 1px solid var(--line); border-radius: 8px; overflow: visible; }
+.me-curve rect { fill: var(--panel3); stroke: var(--line); }
+.me-curve polyline { fill: none; stroke: var(--brand); stroke-width: 2; }
+.me-curve line { stroke: var(--muted); stroke-width: 1; }
+.me-curve circle { fill: #e0359a; stroke: #fff; stroke-width: 1.5; cursor: grab; }
 
 .me-subjects { display: grid; gap: 6px; }
 .me-subjects ul, .me-joints { list-style: none; margin: 0; padding: 0; }
@@ -112,6 +123,14 @@
 /* handles sit just inside the segment, clear of the keyframes on its ends */
 .me-timeline .ml-trim-start { left: 7px; border-left: 3px solid var(--text); }
 .me-timeline .ml-trim-end { right: 7px; border-right: 3px solid var(--text); }
+.me-timeline .ml-segment { position: absolute; top: 1px; bottom: 1px; display: flex; align-items: center; justify-content: center; min-width: 4px; overflow: hidden; border-radius: 4px; color: #fff; cursor: grab; touch-action: none; z-index: 1; }
+.me-timeline .ml-segment small { font-size: 10px; white-space: nowrap; pointer-events: none; }
+.me-timeline .ml-segment-intro { background: #15803d; }
+.me-timeline .ml-segment-main { background: #1d4ed8; }
+.me-timeline .ml-segment-outro { background: #b45309; }
+.me-timeline .ml-edge { position: absolute; top: 0; bottom: 0; width: 7px; background: rgba(255, 255, 255, .55); cursor: col-resize; }
+.me-timeline .ml-edge-start { left: 0; }
+.me-timeline .ml-edge-end { right: 0; }
 .me-timeline .ml-key { position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; transform: rotate(45deg); border: 1px solid var(--panel); background: var(--text); z-index: 3; cursor: pointer; }
 .me-timeline .ml-key.ml-drag { cursor: ew-resize; touch-action: none; }
 .me-timeline .ml-key.on { background: #e0359a; outline: 2px solid #e0359a; }
@@ -127,6 +146,7 @@
   .me-timeline .ml-row { min-height: 34px; }
   .me-timeline .ml-track { height: 30px; }
   .me-timeline .ml-key::after { content: ''; position: absolute; inset: -9px; }
+  .me-timeline .ml-edge { width: 16px; }
 }
 /* Narrow screens stack the panels under the preview and let the page scroll. */
 @media (max-width: 900px) {

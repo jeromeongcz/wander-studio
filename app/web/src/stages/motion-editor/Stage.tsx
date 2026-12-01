@@ -19,7 +19,7 @@ interface Overlay {
   safe: Point[][];
   grid: [Point, Point][];
   handles?: { corners: Point[]; rotate: Point; top: Point; pivot: Point };
-  path?: { points: string; keys: { time: number; at: Point; editable: boolean }[]; start: Point; end: Point };
+  path?: { points: string; keys: { time: number; at: Point; editable: boolean }[]; bends: { time: number; at: Point }[]; start: Point; end: Point };
   joints: { id: string; target: string; at: Point }[];
 }
 type Gesture =
@@ -28,18 +28,21 @@ type Gesture =
   | { kind: 'rotate'; start: Point; frame: Frame; origin: Point; joint?: Point; last: number; total: number }
   | { kind: 'pivot'; frame: Frame }
   | { kind: 'path'; start: Point; frame: Frame; time: number; value: Point }
+  | { kind: 'bend'; start: Point; frame: Frame; time: number; value: Point; middle: Point; ends: [Point, Point] }
   | { kind: 'pan'; start: Point; view: StageView; deselect: boolean };
 
 const SNAP_PX = 7;
 const polygon = (points: Point[]) => points.map((p) => p.join(',')).join(' ');
 
-export function Stage({ artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
+export function Stage({ centreRef, artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
   artwork: Artwork; motion: OpMotion; time: number; selection: string[]; locked: Set<string>; isolated: Set<string> | null; advanced: boolean;
   mode: EditMode; panning: boolean; view: StageView; guides: Guides;
   onView: (view: StageView) => void; onSelect: (ids: string[]) => void; onLive: (ops: EditorOp[] | null) => void; onCommit: (ops: EditorOp[]) => void;
   onDropPreset: (preset: string, target: string) => void;
   /** Filled by the stage: where a layer would turn from, which only the drawn preview can measure. */
   pivotRef: { current: ((id: string) => Point | null) | null };
+  /** Filled by the stage: a layer's middle in its own coordinates (or its rig pivot), which effects turn about. */
+  centreRef: { current: ((id: string) => Point | null) | null };
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -66,7 +69,7 @@ export function Stage({ artwork, motion, time, selection, locked, isolated, adva
     copy.style.overflow = 'visible';
     root.replaceChildren(copy);
     svg.current = copy;
-    poser.current = createPoser(copy);
+    poser.current = createPoser(copy, artwork.size);
     setMounted((n) => n + 1);
   }, [artwork]);
 
@@ -87,6 +90,13 @@ export function Stage({ artwork, motion, time, selection, locked, isolated, adva
   pivotRef.current = (id) => {
     const f = poser.current ? frameOf(context(), id) : null;
     return f ? pivotOf({ ...context(), mode: 'base' }, f, 'rotate', artwork.nodes.get(id)?.joint?.pivot).local : null;
+  };
+
+  centreRef.current = (id) => {
+    const joint = artwork.nodes.get(id)?.joint;
+    if (joint) return joint.pivot;
+    const box = poser.current?.elements.get(id)?.getBBox();
+    return box ? [Math.round((box.x + box.width / 2) * 100) / 100, Math.round((box.y + box.height / 2) * 100) / 100] : null;
   };
 
   /** Client coordinates to overlay coordinates. */
@@ -134,7 +144,15 @@ export function Stage({ artwork, motion, time, selection, locked, isolated, adva
         };
         const editable = mode === 'key' && !trackLock(track, protection);
         const samples = Array.from({ length: 61 }, (_, i) => at((motion.duration * i) / 60));
-        next.path = { points: polygon(samples), keys: track.keys.map((k) => ({ time: k.time, at: at(k.time), editable })), start: samples[0], end: samples[60] };
+        // a handle on each stretch of the path bends it
+        const bends = !editable ? [] : track.keys.slice(1).flatMap((k, i) => {
+          const a = track.keys[i].value as Point, b = k.value as Point;
+          if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1 && !k.via) return [];
+          const v = k.via ? [(a[0] + 2 * k.via[0] + b[0]) / 4, (a[1] + 2 * k.via[1] + b[1]) / 4] : [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          const d = applyMatrix(space, [v[0] - here[0], v[1] - here[1]]);
+          return [{ time: k.time, at: local([now[0] + d[0], now[1] + d[1]]) }];
+        });
+        next.path = { points: polygon(samples), keys: track.keys.map((k) => ({ time: k.time, at: at(k.time), editable })), bends, start: samples[0], end: samples[60] };
       }
     }
     if (advanced) {
@@ -209,7 +227,15 @@ export function Stage({ artwork, motion, time, selection, locked, isolated, adva
         const origin_ = pivotOf(context(), single, 'rotate').screen;
         gesture.current = { kind: 'rotate', start: at, frame: single, origin: origin_, last: Math.atan2(at[1] - origin_[1], at[0] - origin_[0]), total: 0 };
       } else if (kind === 'pivot') gesture.current = { kind: 'pivot', frame: single };
-      else if (kind === 'path') {
+      else if (kind === 'bend') {
+        const t = Number(handle.dataset.time);
+        const track = motion.tracks.find((x) => x.target === single.id && x.property === 'translate');
+        const i = track?.keys.findIndex((k) => k.time === t) ?? -1;
+        if (!track || i < 1) return;
+        const a = track.keys[i - 1].value as Point, key = track.keys[i], b = key.value as Point;
+        const middle: Point = key.via ? [(a[0] + 2 * key.via[0] + b[0]) / 4, (a[1] + 2 * key.via[1] + b[1]) / 4] : [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        gesture.current = { kind: 'bend', start: at, frame: single, time: t, value: b, middle, ends: [a, b] };
+      } else if (kind === 'path') {
         const t = Number(handle.dataset.time);
         const track = motion.tracks.find((x) => x.target === single.id && x.property === 'translate');
         if (track) gesture.current = { kind: 'path', start: at, frame: single, time: t, value: sampleNumber(track.keys, t) as Point };
@@ -285,6 +311,14 @@ export function Stage({ artwork, motion, time, selection, locked, isolated, adva
       if (!inverse) return;
       const p = applyMatrix(inverse, at);
       live([{ op: 'layer', target: g.frame.id, set: repivot(g.frame.layer, [p[0] - (g.frame.layer.x ?? 0), p[1] - (g.frame.layer.y ?? 0)]) }]);
+    } else if (g.kind === 'bend') {
+      const inverse = invertMatrix(translateSpace(context(), g.frame));
+      if (!inverse) return;
+      const d = applyMatrix(inverse, [at[0] - g.start[0], at[1] - g.start[1]]);
+      const middle: Point = [g.middle[0] + d[0], g.middle[1] + d[1]];
+      // the curve passes through the dragged middle: its control point is twice as far from the straight line
+      const via: Point = [Math.round((2 * middle[0] - (g.ends[0][0] + g.ends[1][0]) / 2) * 100) / 100, Math.round((2 * middle[1] - (g.ends[0][1] + g.ends[1][1]) / 2) * 100) / 100];
+      live([{ op: 'key', target: g.frame.id, property: 'translate', time: g.time, value: g.value, via }]);
     } else if (g.kind === 'path') {
       const inverse = invertMatrix(translateSpace(context(), g.frame));
       if (!inverse) return;
@@ -333,6 +367,7 @@ export function Stage({ artwork, motion, time, selection, locked, isolated, adva
           <polyline className="me-path" points={overlay.path.points} />
           <circle className="me-path-start" cx={overlay.path.start[0]} cy={overlay.path.start[1]} r={5} />
           <rect className="me-path-end" x={overlay.path.end[0] - 5} y={overlay.path.end[1] - 5} width={10} height={10} />
+          {overlay.path.bends.map((b) => <rect key={`bend${b.time}`} className="me-path-bend me-handle" data-handle="bend" data-time={b.time} x={b.at[0] - 4} y={b.at[1] - 4} width={8} height={8} transform={`rotate(45 ${b.at[0]} ${b.at[1]})`}><title>Drag to bend this stretch of the path</title></rect>)}
           {overlay.path.keys.map((k) => <circle key={k.time} className={`me-path-key${k.editable ? ' me-handle' : ''}`} data-handle={k.editable ? 'path' : undefined} data-time={k.time} cx={k.at[0]} cy={k.at[1]} r={k.editable ? 6 : 3} />)}
         </g>}
         {overlay.outlines.map((o) => <polygon key={o.id} className={`me-outline${isLocked(o.id) ? ' me-locked' : ''}`} points={polygon(o.corners)} />)}

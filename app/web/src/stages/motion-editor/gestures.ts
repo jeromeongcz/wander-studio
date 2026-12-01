@@ -2,6 +2,7 @@
 // so the viewBox, preview zoom, camera layers and every nested parent transform are accounted for.
 import { IDENTITY, applyMatrix, invertMatrix, layerTransform, multiply, transformMatrix } from '../../../../shared/src/motion-eval';
 import type { LayerEdit, Matrix } from '../../../../shared/src/motion-eval';
+import { segmentState, segmentTurn } from '../../../../shared/src/motion-segments';
 import { valueAt } from '../../../../shared/src/motion-ops';
 import type { EditorOp, OpMotion } from '../../../../shared/src/motion-ops';
 import type { Artwork, Poser } from './artwork';
@@ -27,6 +28,13 @@ export interface Frame {
   /** Bounding box centre, in the element's own coordinates. */
   centre: Point;
   layer: LayerEdit;
+  /** How far an Intro, Main Motion or Outro has moved the layer at this moment, in parent coordinates. */
+  effect: Point;
+}
+
+function effectOffset(ctx: Context, id: string): Point {
+  const state = segmentState(ctx.motion.segments?.[id], ctx.motion.duration, ctx.time, ctx.artwork.size);
+  return state ? [state.x, state.y] : [0, 0];
 }
 
 export function frameOf(ctx: Context, id: string): Frame | null {
@@ -34,13 +42,14 @@ export function frameOf(ctx: Context, id: string): Frame | null {
   const parentEl = el?.parentNode as SVGGraphicsElement | null;
   if (!el || !parentEl?.getScreenCTM || !el.getScreenCTM()) return null;
   const box = el.getBBox();
-  return { id, el, parent: toMatrix(parentEl.getScreenCTM()), own: toMatrix(el.getScreenCTM()), centre: [box.x + box.width / 2, box.y + box.height / 2], layer: ctx.motion.layers?.[id] ?? {} };
+  return { id, el, parent: toMatrix(parentEl.getScreenCTM()), own: toMatrix(el.getScreenCTM()), centre: [box.x + box.width / 2, box.y + box.height / 2], layer: ctx.motion.layers?.[id] ?? {}, effect: effectOffset(ctx, id) };
 }
 
 /** Screen matrix of the space a track's translate moves in: parent, base placement, then the drawn transform. */
 function keySpace(ctx: Context, frame: Frame): Matrix {
   const drawn = transformMatrix(ctx.poser.drawn.get(frame.id)?.transform) ?? IDENTITY;
-  return multiply(multiply(frame.parent, transformMatrix(layerTransform(frame.layer)) ?? IDENTITY), drawn);
+  const placed = multiply(multiply(frame.parent, [1, 0, 0, 1, frame.effect[0], frame.effect[1]]), transformMatrix(layerTransform(frame.layer)) ?? IDENTITY);
+  return multiply(placed, drawn);
 }
 
 /** How one unit of keyframed translation moves on screen. */
@@ -62,7 +71,7 @@ export function moveOps(ctx: Context, frames: Frame[], screenDelta: Point): Edit
 export function pivotOf(ctx: Context, f: Frame, property: 'rotate' | 'scale', jointPivot?: Point): { screen: Point; local: Point } {
   if (ctx.mode === 'base') {
     const turned = f.layer.rotate !== undefined || f.layer.scale !== undefined;
-    const t: Point = [f.layer.x ?? 0, f.layer.y ?? 0];
+    const t: Point = [(f.layer.x ?? 0) + f.effect[0], (f.layer.y ?? 0) + f.effect[1]];
     let local = f.layer.pivot;
     if (!local || (!turned && jointPivot)) {
       const toParent = multiply(invertMatrix(f.parent) ?? IDENTITY, f.own);
@@ -96,9 +105,10 @@ export function rotationRange(motion: OpMotion, artwork: Artwork, id: string, mo
   const joint = artwork.nodes.get(id)?.joint;
   if (!joint) return [-720, 720];
   const min = joint.min ?? -720, max = joint.max ?? 720;
-  if (mode === 'key') { const placed = motion.layers?.[id]?.rotate ?? 0; return [min - placed, max - placed]; }
+  if (mode === 'key') { const placed = motion.layers?.[id]?.rotate ?? 0, [low, high] = segmentTurn(motion.segments?.[id]); return [min - placed - low, max - placed - high]; }
   const keys = motion.tracks.find((t) => t.target === id && t.property === 'rotate')?.keys.map((k) => k.value as number) ?? [0];
-  return [Math.max(-720, min - Math.min(...keys)), Math.min(720, max - Math.max(...keys))];
+  const [less, more] = segmentTurn(motion.segments?.[id]);
+  return [Math.max(-720, min - less - Math.min(...keys)), Math.min(720, max - more - Math.max(...keys))];
 }
 
 export function rotateOps(ctx: Context, f: Frame, degrees: number, jointPivot?: Point, snap = false): EditorOp[] {
@@ -113,7 +123,7 @@ export function rotateOps(ctx: Context, f: Frame, degrees: number, jointPivot?: 
     if (jointPivot && layer.pivot && (layer.rotate !== undefined || layer.scale !== undefined)) {
       const toParent = multiply(invertMatrix(f.parent) ?? IDENTITY, f.own);
       const at = applyMatrix(toParent, jointPivot);
-      const moved = repivot(layer, [at[0] - (layer.x ?? 0), at[1] - (layer.y ?? 0)]);
+      const moved = repivot(layer, [at[0] - (layer.x ?? 0) - f.effect[0], at[1] - (layer.y ?? 0) - f.effect[1]]);
       layer = { ...layer, ...moved };
       return [{ op: 'layer', target: f.id, set: { ...moved, rotate: settle((layer.rotate ?? 0) + delta) } }];
     }
