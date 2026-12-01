@@ -629,7 +629,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
 
   const stage = {
     artwork: { number: '01', title: 'Build the artwork', detail: 'Create and approve the layered drawing that the motion will use.' },
-    animation: { number: '02', title: 'Shape the motion', detail: 'Preview and approve the scene, or open the tools you need to adjust its motion.' },
+    animation: { number: '02', title: 'Motion Editor', detail: 'Edit motion on the timeline, preview the scene, and use local correction tools before approval.' },
     layers: { number: '03', title: 'Work with layers', detail: 'Inspect groups, refine artwork and save reusable elements.' },
     render: { number: '04', title: 'Render the scene', detail: 'Export the finished clip and place it in the composition.' },
   }[tab];
@@ -802,6 +802,7 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
             if (playing) setPlaying(false);
             else { if (time >= maxTime - 0.02) setTime(0); setPlaying(true); }
           }}><Icon name={playing ? 'pause' : 'play'} small /> {playing ? 'Pause' : 'Play'}</Btn>
+            <Btn small disabled={maxTime <= 0} onClick={() => { setPlaying(false); setPreviewError(false); setTime(0); }}>Restart</Btn>
             <Field label={`Preview playhead · ${time.toFixed(2)} s`} wide><input type="range" aria-label="Preview playhead in seconds" min={0} max={maxTime} step={0.02} value={time} onChange={(e) => { setPlaying(false); setPreviewError(false); setTime(Number(e.target.value)); }} /></Field>
           </div> : <p className="animated-empty-preview">Generate or import motion to preview this scene.</p>}
           </div>
@@ -857,11 +858,17 @@ export function AnimatedSvgScenePanel({ artifactId, projectId, sceneId, index, t
           </> : <header><h4>Approve the artwork first</h4><p>Finish the layered artwork before generating motion for this scene.</p></header>}
           </section>
           </div>
+          {record?.animation && <section className="motion-editor-timeline" aria-label="Motion Editor timeline">
+            <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} playhead={time}
+              onSeek={seconds => { setPlaying(false); setPreviewError(false); setTime(Math.max(0, Math.min(maxTime, seconds))); }}
+              onRetime={seconds => localMotion({operation:'retime',duration:seconds})}
+              onMoveKey={(trackId, keyIndex, time) => localMotion({operation:'keyframe',trackId,keyIndex,time})} />
+          </section>}
           {record && <section className="shape-motion-toolbox" aria-label="Motion tools">
           <header><h4>Motion tools</h4><p>Open a section when you need it.</p></header>
           {record.animation && <>
-          <MotionToolGroup title="Timing & keyframes" summary="Timeline, keyframe edits and narration timing">
-            {record.animation && <MotionLanes path={path} revision={record.revision} busy={working || motionEditBusy} onRetime={seconds => localMotion({operation:'retime',duration:seconds})} onMoveKey={(trackId, keyIndex, time) => localMotion({operation:'keyframe',trackId,keyIndex,time})} />}
+          <MotionToolGroup title="Advanced keyframes" summary="Edit exact keyframe values and easing">
+            
           {tracks.length > 0 && <details className="stack"><summary>Edit individual keyframes</summary>
             {tracks.map((track,idx)=><div key={String(track.id ?? idx)} className="row gap wrap">
               <code>{String(track.target)} · {String(track.property)}</code>
