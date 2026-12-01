@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { renderAsync } from '@resvg/resvg-js';
+import { rasterizeSvg } from './safe-raster.ts';
 import { EngineError } from '../engine.ts';
 import { ffmpegBinary, ffprobeBinary, run } from '../media.ts';
 import { createChromiumRasterizer } from './chromium.ts';
@@ -97,12 +97,12 @@ function createResvgRasterizer(options: RasterOptions, signal: AbortSignal): Ras
     backend: 'resvg',
     capture: async (svg) => {
       checkSignal(signal);
-      const image = await renderAsync(svg);
+      const image = await rasterizeSvg(svg, { signal });
       checkSignal(signal);
       if (image.width !== options.width || image.height !== options.height) {
         throw new EngineError('ANIMATION_FRAME', 'The rendered SVG frame has unexpected dimensions.');
       }
-      return image.asPng();
+      return image.png;
     },
     close: async () => {},
   };

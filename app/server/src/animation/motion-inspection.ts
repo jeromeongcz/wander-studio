@@ -1,4 +1,5 @@
-import {Resvg,renderAsync} from '@resvg/resvg-js';
+import {Resvg} from '@resvg/resvg-js';
+import {rasterizeSvg} from './safe-raster.ts';
 import {drawFrame,parseArtwork,drawingTarget,type Drawing,type Motion,type DrawingElement} from './model.ts';
 import type {DepthPlane} from './motion-editor.ts';
 import {EngineError} from '../engine.ts';
@@ -53,8 +54,8 @@ export async function inspectMotion(drawing:Drawing,motion:Motion,options:Motion
       if(inside(first,second)||inside(second,first)||options.depths?.[one]==='background'||options.depths?.[two]==='background')continue;
       const x=boxes[one].at(-1),y=boxes[two].at(-1);
       if(x&&y&&overlap(x,y)>Math.min(x.width*x.height,y.width*y.height)*0.02&&!seen.has('possible_overlap'+[one,two].join(':'))){
-        const pixels=(id:string)=>{if(!alpha.has(id)){signal?.throwIfAborted();const d=isolatedDrawings.get(id)!;alpha.set(id,new Resvg(drawFrame(d,{duration:1,tracks:[]},0,width,height),{font:{loadSystemFonts:false}}).render().pixels);}return alpha.get(id)!;};
-        const pa=pixels(one),pb=pixels(two);let count=0;for(let p=3;p<pa.length;p+=4)if(pa[p]>32&&pb[p]>32)count++;
+        const pixels=async(id:string)=>{if(!alpha.has(id)){signal?.throwIfAborted();const d=isolatedDrawings.get(id)!;alpha.set(id,(await rasterizeSvg(drawFrame(d,{duration:1,tracks:[]},0,width,height),{options:{font:{loadSystemFonts:false}},pixels:true,signal})).pixels!);}return alpha.get(id)!;};
+        const pa=await pixels(one),pb=await pixels(two);let count=0;for(let p=3;p<pa.length;p+=4)if(pa[p]>32&&pb[p]>32)count++;
         if(!count)continue;
         const intended=options.intentionalOverlaps?.some(pair=>pair.includes(one)&&pair.includes(two));
         warn({code:'possible_overlap',severity:intended?'info':'warning',targets:[one,two],time,opaquePixelOverlap:count,sampleSize:[width,height],message:intended?'Declared intentional overlap is retained.':'Sampled transformed layers have overlapping opaque pixels; inspect whether this intersection is intended. This is not a continuous collision/contact solver.'});
@@ -64,10 +65,10 @@ export async function inspectMotion(drawing:Drawing,motion:Motion,options:Motion
   const frames: {time:number;png:string}[]=[];let prior:Buffer|undefined,changed=0,absolute=0,comparisons=0;
   for(const f of [0,0.29,0.61,1]){
     signal?.throwIfAborted();
-    const image=await renderAsync(drawFrame(drawing,motion,motion.duration*f,width,height),{font:{loadSystemFonts:false}},signal);
-    const pixels=image.pixels;
+    const image=await rasterizeSvg(drawFrame(drawing,motion,motion.duration*f,width,height),{options:{font:{loadSystemFonts:false}},pixels:true,signal});
+    const pixels=image.pixels!;
     if(prior){for(let i=0;i<pixels.length;i+=4){let delta=0;for(let c=0;c<4;c++){const diff=Math.abs(pixels[i+c]-prior[i+c]);absolute+=diff;delta=Math.max(delta,diff);}if(delta>8)changed++;}comparisons++;}
-    frames.push({time:motion.duration*f,png:image.asPng().toString('base64')});prior=pixels;
+    frames.push({time:motion.duration*f,png:image.png.toString('base64')});prior=pixels;
   }
   const pixelComparisons=Math.max(1,width*height*comparisons),visibility={sampleCount:frames.length,width,height,changedPixelFraction:changed/pixelComparisons,meanAbsoluteDifference:absolute/(pixelComparisons*4*255),threshold:8,measurement:'Observed RGBA changes at fixed sample times; not a quality score or proof of continuous motion.'};
   if(!changed)warn({code:'no_sampled_pixel_change',severity:'info',targets:[],time:0,message:'No pixel change was observed at these sample times. Stillness, occlusion or cyclic motion may be intentional; inspect playback.'});
