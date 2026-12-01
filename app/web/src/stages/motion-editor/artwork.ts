@@ -1,6 +1,7 @@
 // What the editor knows about the saved artwork: its drawable layers as a readable tree, and how a motion looks on it.
 import { formatNumber, keySpan, layerAttributes, sampleNumber, trackPart } from '../../../../shared/src/motion-eval';
 import { segmentState } from '../../../../shared/src/motion-segments';
+import { viewBoxAt } from '../../../../shared/src/motion-camera';
 import type { OpMotion, OpTrack } from '../../../../shared/src/motion-ops';
 
 export interface RigJoint { id: string; target: string; parent?: string; pivot: [number, number]; min?: number; max?: number }
@@ -9,6 +10,8 @@ export interface LayerNode { id: string; name: string; tag: string; kind: LayerK
 export interface Artwork {
   root: SVGSVGElement;
   size: [number, number];
+  /** The viewBox: left, top, width, height. */
+  box: [number, number, number, number];
   tree: LayerNode[];
   nodes: Map<string, LayerNode>;
   parents: Map<string, string | undefined>;
@@ -55,7 +58,7 @@ export function readArtwork(markup: string, joints: RigJoint[]): Artwork | null 
     for (let at: string | undefined = node; at !== undefined; at = parents.get(at)) if (at === ancestor) return true;
     return false;
   };
-  return { root, size: [box[2], box[3]], tree, nodes, parents, isWithin };
+  return { root, size: [box[2], box[3]], box: box as [number, number, number, number], tree, nodes, parents, isWithin };
 }
 
 const NUMBERS = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)/g;
@@ -85,6 +88,7 @@ export function createPoser(svg: SVGSVGElement, size: [number, number]) {
     drawn.set(el.id, Object.fromEntries(MANAGED.map((a) => [a, el.getAttribute(a) ?? undefined])));
   }
   let posed = new Set<string>();
+  const canvas = (svg.getAttribute('viewBox') ?? '').split(/[ ,]+/).map(Number) as [number, number, number, number];
   const write = (el: Element, name: string, value: string | undefined) => {
     if (value === undefined) { if (el.hasAttribute(name)) el.removeAttribute(name); }
     else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
@@ -92,7 +96,9 @@ export function createPoser(svg: SVGSVGElement, size: [number, number]) {
   return {
     elements,
     drawn,
-    apply(motion: OpMotion, time: number, dimmed: (id: string) => boolean) {
+    /** With `output` the picture is what the camera shows; otherwise the whole artwork. */
+    apply(motion: OpMotion, time: number, dimmed: (id: string) => boolean, output = false) {
+      write(svg, 'viewBox', output && motion.view ? viewBoxAt(motion.view, time, canvas) : canvas.join(' '));
       const parts = new Map<string, Record<string, string>>();
       for (const track of motion.tracks) {
         const own = parts.get(track.target) ?? {};

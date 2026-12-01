@@ -39,6 +39,8 @@ export function MotionLanes({ path, revision, busy, onRetime, motion, isWithin, 
   const live = useRef<Drag | null>(null);
   const [segmentDrag, setSegmentDrag] = useState<SegmentDrag | null>(null);
   const liveSegment = useRef<SegmentDrag | null>(null);
+  const [cameraDrag, setCameraDrag] = useState<{ from: number; to: number; x: number; moved: boolean } | null>(null);
+  const liveCamera = useRef<{ from: number; to: number; x: number; moved: boolean } | null>(null);
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const scroller = useRef<HTMLDivElement>(null);
   const tl = useAsync(() => api.get<Timeline>(`${path}/motion-timeline`), [path, revision]);
@@ -265,6 +267,29 @@ export function MotionLanes({ path, revision, busy, onRetime, motion, isWithin, 
           {segmentRows.length > 0 && <div className="ml-lane">
             <div className="ml-row ml-head"><button type="button" className="ml-label" aria-expanded={!closed.has('segments')} onClick={() => toggle('segments')}>{closed.has('segments') ? '▸' : '▾'} Intro · Main · Outro</button><span /></div>
             {!closed.has('segments') && segmentRows}
+          </div>}
+          {motion.view && <div className="ml-lane">
+            <div className="ml-row"><span className="ml-label"><b>Camera keys</b></span>
+              <span className="ml-track">{head}{motion.view.keys.map((k) => {
+                const at = cameraDrag && Math.abs(cameraDrag.from - k.time) < 1e-3 ? cameraDrag.to : k.time;
+                const finishCamera = () => {
+                  const d = liveCamera.current; liveCamera.current = null; setCameraDrag(null);
+                  if (!d) return;
+                  if (d.moved && Math.abs(d.to - d.from) > 1e-3) { onOps([{ op: 'view-move', from: d.from, to: d.to }]); onSeek(d.to); } else onSeek(d.from);
+                };
+                return <b key={k.time} className="ml-key ml-drag" role="slider" tabIndex={0} aria-label={`Camera key at ${fmtSec(k.time)}`} aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Number(k.time.toFixed(2))} style={{ left: pos(at) }} title={`${k.time.toFixed(2)}s · zoom ${Math.round(k.zoom * 100)}%`}
+                  onPointerDown={(e) => { e.stopPropagation(); if (busy) { onSeek(k.time); return; } (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); liveCamera.current = { from: k.time, to: k.time, x: e.clientX, moved: false }; setCameraDrag(liveCamera.current); }}
+                  onPointerMove={(e) => { const d = liveCamera.current; if (!d || (!d.moved && Math.abs(e.clientX - d.x) <= 3)) return; const r = trackAt(e); liveCamera.current = { ...d, moved: true, to: snapped(timeAt(e.clientX, r), r.width) }; setCameraDrag(liveCamera.current); }}
+                  onPointerUp={finishCamera} onPointerCancel={() => { liveCamera.current = null; setCameraDrag(null); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); if (!busy) onOps([{ op: 'view-delete', time: k.time }]); return; }
+                    if (e.key === 'Enter') { e.preventDefault(); onSeek(k.time); return; }
+                    if (busy || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+                    e.preventDefault(); e.stopPropagation();
+                    onOps([{ op: 'view-move', from: k.time, to: Math.max(0, Math.min(duration, k.time + (e.key === 'ArrowRight' ? 1 : -1) / fps)) }]);
+                  }} />;
+              })}</span>
+            </div>
           </div>}
           {lanes.map((lane) => {
             const own = motion.tracks.filter((t) => (laneOf.get(t.id!) ?? 'new') === lane.lane);

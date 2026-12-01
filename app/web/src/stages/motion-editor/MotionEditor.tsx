@@ -2,7 +2,7 @@ import './motion-editor.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { ask } from '../../ask';
-import { Btn, Icon } from '../../ui';
+import { Btn, Icon, useToast } from '../../ui';
 import { MotionLanes } from '../MotionLanes';
 import { KEYABLE, applyMotionOps } from '../../../../shared/src/motion-ops';
 import type { EditorOp, OpKey } from '../../../../shared/src/motion-ops';
@@ -15,6 +15,12 @@ import { SubjectsPanel } from './SubjectsPanel';
 import { TimingTab, TrackSummary, TransformTab } from './Inspector';
 import { SegmentsPanel, newEffect, segmentOp } from './SegmentsPanel';
 import { PresetsPanel, useSubjectPresets } from './PresetsPanel';
+import { ControlsPanel } from './ControlsPanel';
+import { CameraPanel, shotOps } from './CameraPanel';
+import { ChecksPanel } from './ChecksPanel';
+import { ProposalBar } from './Proposal';
+import type { Proposal } from './Proposal';
+import type { Check } from './checksApi';
 import type { Slot } from '../../../../shared/src/motion-segments';
 import type { KeyRef } from './Inspector';
 import type { EditMode } from './gestures';
@@ -31,7 +37,7 @@ const LAYOUT: Layout = { left: 240, right: 300, bottom: 260, showLeft: true, sho
 const stored = <T extends object>(key: string, fallback: T): T => { try { return { ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') }; } catch { return fallback; } };
 const keep = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* a convenience only */ } };
 
-export function MotionEditor({ path, listPath, index, record, svg, joints, fps, busy, slots, approval, onSaved, onRetime, onPreset, onTime, onPending }: {
+export function MotionEditor({ path, listPath, index, record, svg, joints, fps, busy, slots, approval, onSaved, onRetime, onPreset, onTime, onPending, onAskAI }: {
   path: string; listPath: string; index: number; record: DraftRecord; svg: string; joints: RigJoint[]; fps: number;
   /** A job or another edit is running for this scene. */
   busy: boolean;
@@ -40,17 +46,25 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   onSaved: () => void; onRetime: (seconds: number) => void; onPreset: (preset: string, target: string) => void;
   /** The playhead has come to rest, so the rendered frame for approval can follow. */
   onTime: (seconds: number) => void; onPending: (pending: boolean) => void;
+  /** The explicit, confirmed AI correction, offered only where no rule can help. */
+  onAskAI?: (instruction: string) => void;
 }) {
   const artwork = useMemo(() => readArtwork(svg, joints), [svg, joints]);
   const isWithin = useCallback((a: string, b: string) => artwork?.isWithin(a, b) ?? false, [artwork]);
   const draft = useMotionDraft({ path, index, listPath, record, isWithin, joints, onSaved });
   const [liveOps, setLive] = useState<EditorOp[] | null>(null);
-  const motion = useMemo(() => {
-    if (!liveOps) return draft.motion;
-    try { return applyMotionOps(draft.motion, liveOps, isWithin); } catch { return draft.motion; }
-  }, [draft.motion, liveOps, isWithin]);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [final, setFinal] = useState(false);
+  // what is on screen: the saved motion, then an unsaved preview, then the drag in progress
+  const motion = useMemo(() => [proposal?.ops, liveOps].reduce((m, ops) => {
+    if (!ops?.length) return m;
+    try { return applyMotionOps(m, ops, isWithin); } catch { return m; }
+  }, draft.motion), [draft.motion, proposal, liveOps, isWithin]);
+  // a preview belongs to the motion it was computed from
+  useEffect(() => setProposal(null), [draft.revision]);
   const duration = motion.duration;
 
+  const { push } = useToast();
   const root = useRef<HTMLElement>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState<KeyRef | null>(null);
@@ -58,7 +72,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
   const [tab, setTab] = useState<EditorTab>('transform');
   const [mode, setMode] = useState<EditMode>('base');
   const [layout, setLayout] = useState<Layout>(() => stored('wander-motion-layout', LAYOUT));
-  const [guides, setGuides] = useState<Guides>(() => stored('wander-motion-guides', { safe: true, align: true, grid: false, paths: true, snap: true }));
+  const [guides, setGuides] = useState<Guides>(() => stored('wander-motion-guides', { safe: true, align: true, grid: false, paths: true, snap: true, boxes: false, onion: false, ends: false, trail: false }));
   const [locked, setLocked] = useState<Set<string>>(() => new Set(stored<{ ids: string[] }>(`wander-motion-locks:${path}`, { ids: [] }).ids));
   const [isolated, setIsolated] = useState<Set<string> | null>(null);
   const [panning, setPanning] = useState(false);
@@ -111,10 +125,22 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
 
   const seek = useCallback((t: number) => { setPlaying(false); setTime(Math.max(0, Math.min(duration, t))); }, [duration]);
   const step = (frames: number) => seek((Math.round(time * fps) + frames) / fps);
+  const previewing = useRef(false);
+  previewing.current = !!proposal;
   const commit = useCallback((ops: EditorOp[]) => {
     if (busy) return;
+    if (previewing.current) { push('warn', 'Apply or cancel the preview first.'); return; }
     void draft.commit(ops);
-  }, [busy, draft.commit]);
+  }, [busy, draft.commit, push]);
+  const apply = async () => { if (proposal && await draft.commit(proposal.ops)) setProposal(null); };
+  const focus = (check: Check) => {
+    if (check.target && artwork?.nodes.has(check.target)) setSelection([check.target]);
+    if (check.time !== undefined) seek(check.time);
+    const track = motion.tracks.find((t) => t.target === check.target && t.property === check.property);
+    if (!track) return;
+    const near = track.keys.reduce((a, b) => (Math.abs(b.time - (check.time ?? 0)) < Math.abs(a.time - (check.time ?? 0)) ? b : a));
+    setSelectedKey({ trackId: track.id!, time: near.time });
+  };
   const select = useCallback((ids: string[]) => setSelection(ids), []);
   const hidden = useMemo(() => new Set(Object.entries(motion.layers ?? {}).filter(([, l]) => l.hidden).map(([id]) => id)), [motion.layers]);
   const hide = useCallback((id: string, value: boolean) => commit([{ op: 'layer', target: id, set: { hidden: value } }]), [commit]);
@@ -245,7 +271,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <button type="button" className="me-tool" title="Fit the preview (F)" onClick={() => setView({ zoom: 1, x: 0, y: 0 })}>Fit · {Math.round(view.zoom * 100)}%</button>
         <button type="button" className="me-tool" aria-label="Zoom in" onClick={() => setView((v) => ({ ...v, zoom: Math.min(8, v.zoom * 1.25) }))}>+</button>
         <details className="me-menu"><summary className="me-tool">Preview settings</summary>
-          <div>{([['safe', 'Safe areas'], ['align', 'Alignment guides'], ['grid', 'Grid'], ['paths', 'Motion paths'], ['snap', 'Snapping']] as const).map(([k, label]) => <label key={k} className="me-check"><input type="checkbox" checked={guides[k]} onChange={(e) => setGuides((g) => ({ ...g, [k]: e.target.checked }))} /> {label}</label>)}</div>
+          <div>{([['safe', 'Safe areas'], ['align', 'Alignment guides'], ['grid', 'Grid'], ['paths', 'Motion paths'], ['snap', 'Snapping'], ['boxes', 'All layer boxes'], ['trail', 'Trail of the selection'], ['onion', 'Onion skin'], ['ends', 'Start and end pose']] as const).map(([k, label]) => <label key={k} className="me-check"><input type="checkbox" checked={guides[k]} onChange={(e) => setGuides((g) => ({ ...g, [k]: e.target.checked }))} /> {label}</label>)}</div>
         </details>
         {toggleView('showLeft', 'Layers')}{toggleView('showRight', 'Properties')}{toggleView('showBottom', 'Timeline')}
         <div className="me-segment" role="radiogroup" aria-label="Editor detail">
@@ -265,13 +291,16 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
         <Btn small onClick={draft.dropRecovered}>Discard</Btn>
       </div>}
 
+      {proposal && <ProposalBar proposal={proposal} path={path} revision={draft.revision} disabled={!idle} onApply={apply} onCancel={() => setProposal(null)} />}
+
       <div className="me-body" style={{ gridTemplateColumns: `${layout.showLeft ? `${layout.left}px 6px ` : ''}minmax(0, 1fr)${layout.showRight ? ` 6px ${layout.right}px` : ''}` }}>
         {layout.showLeft && <><aside className="me-panel" aria-label="Subjects and layers">
           <SubjectsPanel artwork={artwork} selection={selection} hidden={hidden} locked={locked} isolated={isolated} advanced={layout.advanced} onSelect={select} onHide={hide} onLock={lock} onIsolate={isolate} onCamera={showCamera} />
         </aside><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize layers panel" tabIndex={0} {...resize('left')} /></>}
         <div className="me-center">
           <Stage artwork={artwork} motion={motion} time={time} selection={selection} locked={locked} isolated={isolated} advanced={layout.advanced} mode={mode} panning={panning} view={view} guides={guides}
-            onView={setView} onSelect={select} onLive={setLive} onCommit={commit} onDropPreset={drop} pivotRef={pivotRef} centreRef={centreRef} />
+            onView={setView} onSelect={select} onLive={setLive} onCommit={commit} onDropPreset={drop} pivotRef={pivotRef} centreRef={centreRef} output={final} camera={tab === 'camera' && layout.showRight && !final}
+            onShot={(shot) => commit(shotOps(draft.motion, time, artwork.box, shot, mode === 'key'))} />
         </div>
         {layout.showRight && <><div className="me-split me-split-v" role="separator" aria-orientation="vertical" aria-label="Resize properties panel" tabIndex={0} {...resize('right')} /><aside className="me-panel" aria-label="Properties">
           <div className="me-tabs" role="tablist">{(Object.keys(TABS) as EditorTab[]).map((id) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{TABS[id]}</button>)}</div>
@@ -286,6 +315,7 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
           </div>
           <div role="tabpanel" hidden={tab !== 'motion'}>
             <SegmentsPanel motion={motion} selection={selection} disabled={busy} onCommit={commit} centreFor={centreFor} />
+            <ControlsPanel motion={draft.motion} selection={selection} isWithin={isWithin} joints={joints} disabled={!idle} proposal={proposal} onPropose={setProposal} />
             <PresetsPanel presets={presets} selection={selection} disabled={busy} />
             <fieldset className="me-set" disabled={!idle}><legend>Local motion presets</legend>
               <p className="muted small">Drag one onto a layer in the preview, or select a layer and press it. Sway, breathing and blinking need a rig joint.</p>
@@ -294,18 +324,18 @@ export function MotionEditor({ path, listPath, index, record, svg, joints, fps, 
             <fieldset className="me-slot" disabled={draft.pending}>{slots.motion}</fieldset>
           </div>
           <div role="tabpanel" hidden={tab !== 'camera'}>
-            <p className="muted small">The dashed frame is the artwork canvas, which is what the scene renders. Safe areas mark 5% and 10% insets.</p>
-            <label className="me-check"><input type="checkbox" checked={guides.safe} onChange={(e) => setGuides((g) => ({ ...g, safe: e.target.checked }))} /> Safe areas</label>
-            <fieldset className="me-slot" disabled={draft.pending}>{slots.camera}</fieldset>
+            <CameraPanel path={path} revision={draft.revision} motion={draft.motion} time={time} box={artwork.box} selection={selection} keying={mode === 'key'} final={final} disabled={!idle} onFinal={setFinal} onCommit={commit} onPropose={setProposal} onSeek={seek} />
+            <label className="me-check"><input type="checkbox" checked={guides.safe} onChange={(e) => setGuides((g) => ({ ...g, safe: e.target.checked }))} /> Safe areas (5% and 10%)</label>
+            {!draft.motion.view && <fieldset className="me-slot" disabled={draft.pending}>{slots.camera}</fieldset>}
           </div>
           <div role="tabpanel" hidden={tab !== 'rig'}>
             {joints.length ? <ul className="me-joints">{joints.map((j) => <li key={j.id}><button type="button" onClick={() => { select([j.target]); setMode('key'); }}><b>{j.id}</b><small>{artwork.nodes.get(j.target)?.name ?? j.target}{j.parent ? ` · under ${j.parent}` : ''}{j.min !== undefined || j.max !== undefined ? ` · ${j.min ?? '−∞'}° to ${j.max ?? '∞'}°` : ''}</small></button></li>)}</ul>
               : <p className="muted small">This scene has no rig.</p>}
             {joints.length > 0 && <p className="muted small">Turn on Advanced to drag joint pivots on the preview. Joint limits are enforced.</p>}
-            <fieldset className="me-slot" disabled={draft.pending}>{slots.rig}</fieldset>
           </div>
           <div role="tabpanel" hidden={tab !== 'checks'}>
-            <fieldset className="me-slot" disabled={draft.pending}>{slots.checks}</fieldset>
+            <ChecksPanel path={path} revision={draft.revision} motion={draft.motion} selection={selection} box={artwork.box} isWithin={isWithin} joints={joints} name={(id) => artwork.nodes.get(id)?.name ?? id}
+              disabled={!idle} active={tab === 'checks'} onFocus={focus} onPropose={setProposal} onAskAI={onAskAI} />
           </div>
         </aside></>}
       </div>

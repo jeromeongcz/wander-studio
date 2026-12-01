@@ -37,6 +37,7 @@
 .me-stage:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .me-canvas { position: absolute; }
 .me-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+.me-canvas { z-index: 0; }
 .me-overlay polygon, .me-overlay polyline, .me-overlay line { fill: none; }
 .me-camera { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 6 4; }
 .me-safe { stroke: #c77d0a; stroke-width: 1; stroke-dasharray: 2 4; }
@@ -67,6 +68,25 @@
 .me-curve line { stroke: var(--muted); stroke-width: 1; }
 .me-curve circle { fill: #e0359a; stroke: #fff; stroke-width: 1.5; cursor: grab; }
 
+.me-ghost { position: absolute; opacity: .25; pointer-events: none; z-index: 1; }
+.me-ghost[hidden] { display: none; }
+.me-probe { position: absolute; visibility: hidden; pointer-events: none; }
+.me-overlay { z-index: 2; }
+.me-box { stroke: var(--muted); stroke-width: .75; stroke-dasharray: 3 3; }
+.me-trail { stroke: #0891b2; stroke-width: 2; opacity: .8; }
+.me-shot { stroke: #dc2626; stroke-width: 2; }
+.me-camera-path { stroke: #dc2626; stroke-width: 1; stroke-dasharray: 5 4; }
+.me-camera-key { fill: #dc2626; }
+.me-shot-move { fill: rgba(220, 38, 38, .35); stroke: #dc2626; stroke-width: 2; cursor: move; }
+.me-shot-corner { fill: #fff; stroke: #dc2626; stroke-width: 2; cursor: nwse-resize; }
+.me-proposal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-height: 160px; overflow: auto; border: 2px dashed var(--brand); }
+.me-proposal ul { margin: 4px 0; padding-left: 18px; }
+.me-findings { display: grid; gap: 6px; margin: 4px 0; padding: 0; list-style: none; }
+.me-findings li { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding: 4px 0; border-top: 1px solid var(--line); font-size: 12.5px; }
+.me-findings li.on { background: var(--brand-soft); }
+.me-findings li > details, .me-findings li > p { width: 100%; margin: 0; }
+.me-finding { display: flex; align-items: flex-start; gap: 6px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.chip.on { background: var(--brand-tint); border-color: var(--brand); }
 .me-subjects { display: grid; gap: 6px; }
 .me-subjects ul, .me-joints { list-style: none; margin: 0; padding: 0; }
 .me-layer { display: flex; align-items: center; gap: 2px; border-radius: 6px; }

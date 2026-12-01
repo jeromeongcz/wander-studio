@@ -5,11 +5,13 @@ import { motionProtection, trackLock } from '../../../../shared/src/motion-ops';
 import type { EditorOp, OpMotion } from '../../../../shared/src/motion-ops';
 import { createPoser } from './artwork';
 import type { Artwork, Poser } from './artwork';
+import { shotAt, shotBox } from '../../../../shared/src/motion-camera';
+import type { Shot } from '../../../../shared/src/motion-camera';
 import { frameOf, moveOps, pivotOf, repivot, rotateOps, scaleOps, toMatrix, translateSpace } from './gestures';
 import type { Context, EditMode, Frame, Point } from './gestures';
 
 export interface StageView { zoom: number; x: number; y: number }
-export interface Guides { safe: boolean; align: boolean; grid: boolean; paths: boolean; snap: boolean }
+export interface Guides { safe: boolean; align: boolean; grid: boolean; paths: boolean; snap: boolean; boxes: boolean; onion: boolean; ends: boolean; trail: boolean }
 export const PRESET_DRAG = 'application/x-wander-motion-preset';
 
 interface Outline { id: string; corners: Point[] }
@@ -21,6 +23,9 @@ interface Overlay {
   handles?: { corners: Point[]; rotate: Point; top: Point; pivot: Point };
   path?: { points: string; keys: { time: number; at: Point; editable: boolean }[]; bends: { time: number; at: Point }[]; start: Point; end: Point };
   joints: { id: string; target: string; at: Point }[];
+  boxes: Point[][];
+  shot?: { corners: Point[]; centre: Point; path: Point[] };
+  trail?: string;
 }
 type Gesture =
   | { kind: 'move'; start: Point; frames: Frame[]; centre: Point; moved: boolean; pick: string | null; additive: boolean }
@@ -29,12 +34,13 @@ type Gesture =
   | { kind: 'pivot'; frame: Frame }
   | { kind: 'path'; start: Point; frame: Frame; time: number; value: Point }
   | { kind: 'bend'; start: Point; frame: Frame; time: number; value: Point; middle: Point; ends: [Point, Point] }
+  | { kind: 'camera'; start: Point; shot: Shot; centre: Point; zoom: boolean }
   | { kind: 'pan'; start: Point; view: StageView; deselect: boolean };
 
 const SNAP_PX = 7;
 const polygon = (points: Point[]) => points.map((p) => p.join(',')).join(' ');
 
-export function Stage({ centreRef, artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
+export function Stage({ output, camera, onShot, centreRef, artwork, motion, time, selection, locked, isolated, advanced, mode, panning, view, guides, onView, onSelect, onLive, onCommit, onDropPreset, pivotRef }: {
   artwork: Artwork; motion: OpMotion; time: number; selection: string[]; locked: Set<string>; isolated: Set<string> | null; advanced: boolean;
   mode: EditMode; panning: boolean; view: StageView; guides: Guides;
   onView: (view: StageView) => void; onSelect: (ids: string[]) => void; onLive: (ops: EditorOp[] | null) => void; onCommit: (ops: EditorOp[]) => void;
@@ -43,10 +49,18 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
   pivotRef: { current: ((id: string) => Point | null) | null };
   /** Filled by the stage: a layer's middle in its own coordinates (or its rig pivot), which effects turn about. */
   centreRef: { current: ((id: string) => Point | null) | null };
+  /** Show what the camera renders instead of the whole artwork. */
+  output: boolean;
+  /** Show the camera frame as something to drag. */
+  camera: boolean; onShot: (shot: Shot) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const poser = useRef<Poser | null>(null);
+  const ghostHosts = useRef<(HTMLDivElement | null)[]>([]);
+  const ghosts = useRef(new Map<HTMLDivElement, { artwork: Artwork; svg: SVGSVGElement; poser: Poser }>());
+  const probe = useRef<HTMLDivElement>(null);
+  const shotLive = useRef<Shot | null>(null);
   const svg = useRef<SVGSVGElement | null>(null);
   const [mounted, setMounted] = useState(0);
   const [size, setSize] = useState<Point>([0, 0]);
@@ -78,6 +92,25 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
     observer.observe(viewport.current!);
     return () => observer.disconnect();
   }, []);
+
+  /** A faded copy of the artwork showing only the selection at another moment. Editor-only; never saved or rendered. */
+  const ghost = (host_: HTMLDivElement) => {
+    let found = ghosts.current.get(host_);
+    if (found?.artwork !== artwork) {
+      const root = host_.shadowRoot ?? host_.attachShadow({ mode: 'open' });
+      const copy = document.importNode(artwork.root, true) as SVGSVGElement;
+      copy.setAttribute('width', '100%'); copy.setAttribute('height', '100%'); copy.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      copy.style.display = 'block'; copy.style.overflow = output ? 'hidden' : 'visible';
+      root.replaceChildren(copy);
+      found = { artwork, svg: copy, poser: createPoser(copy, artwork.size) };
+      ghosts.current.set(host_, found);
+    }
+    return found;
+  };
+  const ghostTimes = (): number[] => [
+    ...(guides.onion ? [-0.4, -0.2, 0.2, 0.4].map((d) => time + d).filter((t) => t >= 0 && t <= motion.duration) : []),
+    ...(guides.ends ? [0, motion.duration] : []),
+  ];
 
   const [width, height] = artwork.size;
   const fit = Math.max(0.01, Math.min((size[0] - 32) / width, (size[1] - 32) / height));
@@ -112,17 +145,55 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
   useLayoutEffect(() => {
     const p = poser.current, root = svg.current;
     if (!p || !root) return;
-    p.apply(motion, time, (id) => !!isolated && ![...isolated].some((k) => artwork.isWithin(id, k) || artwork.isWithin(k, id)));
+    const faded = (id: string) => !!isolated && ![...isolated].some((k) => artwork.isWithin(id, k) || artwork.isWithin(k, id));
+    root.style.overflow = output ? 'hidden' : 'visible';
+    // the trail follows the selection's centre through the clip, measured on a hidden copy of the real frames
+    let trail: string | undefined;
+    if (guides.trail && selection.length === 1 && probe.current) {
+      const g = ghost(probe.current), points: Point[] = [];
+      for (let i = 0; i <= 40; i++) {
+        g.poser.apply(motion, (motion.duration * i) / 40, () => false, false);
+        const el = g.poser.elements.get(selection[0]);
+        // positions are taken in artwork coordinates and then shown through the main picture
+        const own = el?.getScreenCTM(), base = g.svg.getScreenCTM();
+        if (!el || !own || !base) continue;
+        const b = el.getBBox(), m = base.inverse().multiply(own);
+        points.push(applyMatrix(toMatrix(m), [b.x + b.width / 2, b.y + b.height / 2]));
+      }
+      p.apply(motion, time, faded, output);
+      const to = toMatrix(root.getScreenCTM());
+      trail = polygon(points.map((q) => local(applyMatrix(to, q))));
+    }
+    p.apply(motion, time, faded, output);
+    const times = ghostTimes();
+    ghostHosts.current.forEach((h, i) => {
+      if (!h) return;
+      const t = times[i];
+      h.hidden = t === undefined || !selection.length;
+      if (h.hidden) return;
+      const g = ghost(h);
+      g.poser.apply(motion, t, () => false, output);
+      g.svg.style.overflow = output ? 'hidden' : 'visible';
+      g.svg.style.visibility = 'hidden';
+      for (const [id, el] of g.poser.elements) if (artwork.nodes.has(id)) el.style.visibility = selection.includes(id) ? 'visible' : '';
+    });
     const screen = toMatrix(root.getScreenCTM());
     const box = root.viewBox.baseVal;
-    const point = (x: number, y: number) => local(applyMatrix(screen, [box.x + x * width, box.y + y * height]));
+    const point = (x: number, y: number) => local(applyMatrix(screen, [box.x + x * box.width, box.y + y * box.height]));
     const rect = (inset: number) => [point(inset, inset), point(1 - inset, inset), point(1 - inset, 1 - inset), point(inset, 1 - inset)];
     const next: Overlay = {
       outlines: selection.flatMap((id) => { const c = corners(id); return c ? [{ id, corners: c }] : []; }),
-      frame: rect(0), safe: guides.safe ? [rect(0.05), rect(0.1)] : [], grid: [], joints: [],
+      frame: rect(0), safe: guides.safe ? [rect(0.05), rect(0.1)] : [], grid: [], joints: [], trail,
+      boxes: guides.boxes ? artwork.tree.flatMap((n) => { const c = corners(n.id); return c ? [c] : []; }) : [],
     };
+    if (!output && (camera || motion.view)) {
+      // the camera's window on the whole artwork, and the route its centre takes
+      const at = (x: number, y: number) => local(applyMatrix(screen, [x, y]));
+      const w = shotBox(shotAt(motion.view, time, artwork.box), artwork.box);
+      next.shot = { corners: [at(w.x0, w.y0), at(w.x1, w.y0), at(w.x1, w.y1), at(w.x0, w.y1)], centre: at((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2), path: (motion.view?.keys ?? []).map((k) => at(k.x, k.y)) };
+    }
     if (guides.grid) for (let i = 1; i < 12; i++) next.grid.push([point(i / 12, 0), point(i / 12, 1)], [point(0, i / 12), point(1, i / 12)]);
-    const single = selection.length === 1 && next.outlines.length === 1 && !isLocked(selection[0]) ? selection[0] : null;
+    const single = !camera && selection.length === 1 && next.outlines.length === 1 && !isLocked(selection[0]) ? selection[0] : null;
     const f = single ? frameOf(context(), single) : null;
     if (f) {
       const c = next.outlines[0].corners;
@@ -163,7 +234,7 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
       }
     }
     setOverlay(next);
-  }, [mounted, motion, time, selection, isolated, locked, advanced, mode, view, guides, size]);
+  }, [mounted, motion, time, selection, isolated, locked, advanced, mode, view, guides, size, output, camera]);
 
   useEffect(() => {
     const el = viewport.current!;
@@ -210,6 +281,11 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
     const single = selection.length === 1 ? frameOf(context(), selection[0]) : null;
     if (handle && !panning) {
       const kind = handle.dataset.handle!;
+      if (kind === 'camera-move' || kind === 'camera-zoom') {
+        const shot = shotAt(motion.view, time, artwork.box);
+        gesture.current = { kind: 'camera', start: at, shot, centre: overlay!.shot!.centre, zoom: kind === 'camera-zoom' };
+        return;
+      }
       if (kind === 'joint') {
         const target = handle.dataset.target!;
         const frame = frameOf(context(), target), joint = artwork.nodes.get(target)?.joint;
@@ -242,10 +318,11 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
       }
       return;
     }
-    const chain = panning || e.button === 1 ? [] : chainAt(e);
+    // while the camera is being edited the preview only pans, so a drag cannot move a subject by mistake
+    const chain = panning || camera || e.button === 1 ? [] : chainAt(e);
     const additive = e.shiftKey || e.metaKey || e.ctrlKey;
     const picked = chain.length ? choose(chain, e.altKey) : null;
-    if (!picked) { gesture.current = { kind: 'pan', start: at, view, deselect: !panning && !chain.length }; return; }
+    if (!picked) { gesture.current = { kind: 'pan', start: at, view, deselect: !panning && !camera && !chain.length }; return; }
     const held = selection.includes(picked);
     const ids = additive ? (held ? selection : [...selection, picked]) : held ? selection : [picked];
     if (ids !== selection) onSelect(ids);
@@ -274,7 +351,20 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
     }
     const g = gesture.current;
     if (!g) return;
-    if (g.kind === 'pan') {
+    if (g.kind === 'camera') {
+      const inverse = invertMatrix(toMatrix(svg.current!.getScreenCTM()));
+      if (!inverse) return;
+      let shot = g.shot;
+      if (g.zoom) {
+        const before = Math.hypot(local(g.start)[0] - g.centre[0], local(g.start)[1] - g.centre[1]), now = Math.hypot(local(at)[0] - g.centre[0], local(at)[1] - g.centre[1]);
+        if (before > 2 && now > 2) shot = { ...shot, zoom: Math.min(8, Math.max(0.25, shot.zoom * (before / now))) };
+      } else {
+        const a = applyMatrix(inverse, g.start), b = applyMatrix(inverse, at);
+        shot = { ...shot, x: shot.x + b[0] - a[0], y: shot.y + b[1] - a[1] };
+      }
+      shotLive.current = shot;
+      live([{ op: 'view-key', time, x: shot.x, y: shot.y, zoom: shot.zoom, start: g.shot }]);
+    } else if (g.kind === 'pan') {
       if (Math.hypot(at[0] - g.start[0], at[1] - g.start[1]) > 3) g.deselect = false;
       onView({ ...g.view, x: g.view.x + at[0] - g.start[0], y: g.view.y + at[1] - g.start[1] });
     } else if (g.kind === 'move') {
@@ -336,6 +426,7 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
     setLines([]);
     onLive(null);
     if (!g || cancelled) return;
+    if (g.kind === 'camera') { const shot = shotLive.current; shotLive.current = null; if (shot) onShot(shot); return; }
     if (g.kind === 'pan') { if (g.deselect) onSelect([]); return; }
     if (g.kind === 'move' && !g.moved) { if (g.pick && g.additive) onSelect(selection.filter((id) => id !== g.pick)); return; }
     if (ops.length) onCommit(ops);
@@ -357,12 +448,25 @@ export function Stage({ centreRef, artwork, motion, time, selection, locked, iso
         const target = preset ? choose(chainAt(e), false) : null;
         if (preset && target) { e.preventDefault(); onDropPreset(preset, target); }
       }}>
+      {[0, 1, 2, 3, 4, 5].map((i) => <div key={i} ref={(el) => { ghostHosts.current[i] = el; }} className="me-ghost" hidden style={{ ...canvas, ...origin }} />)}
+      <div ref={probe} className="me-probe" style={{ ...canvas, ...origin }} />
       <div ref={host} className="me-canvas" style={{ ...canvas, ...origin }} />
       {overlay && <svg className="me-overlay" aria-hidden="true">
         {overlay.grid.map(([a, b], i) => <line key={i} className="me-grid" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />)}
         <polygon className="me-camera" points={polygon(overlay.frame)} />
         {overlay.safe.map((s, i) => <polygon key={i} className="me-safe" points={polygon(s)} />)}
         {lines.map(([a, b], i) => <line key={i} className="me-guide" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />)}
+        {overlay.boxes.map((b, i) => <polygon key={`b${i}`} className="me-box" points={polygon(b)} />)}
+        {overlay.trail && <polyline className="me-trail" points={overlay.trail} />}
+        {overlay.shot && <g>
+          {overlay.shot.path.length > 1 && <polyline className="me-camera-path" points={polygon(overlay.shot.path)} />}
+          {overlay.shot.path.map((c, i) => <circle key={i} className="me-camera-key" cx={c[0]} cy={c[1]} r={3} />)}
+          <polygon className="me-shot" points={polygon(overlay.shot.corners)} />
+          {camera && <>
+            <circle className="me-handle me-shot-move" data-handle="camera-move" cx={overlay.shot.centre[0]} cy={overlay.shot.centre[1]} r={10}><title>Drag to pan the camera</title></circle>
+            {overlay.shot.corners.map((c, i) => <rect key={i} className="me-handle me-shot-corner" data-handle="camera-zoom" x={c[0] - 6} y={c[1] - 6} width={12} height={12}><title>Drag to zoom the camera</title></rect>)}
+          </>}
+        </g>}
         {overlay.path && <g>
           <polyline className="me-path" points={overlay.path.points} />
           <circle className="me-path-start" cx={overlay.path.start[0]} cy={overlay.path.start[1]} r={5} />
