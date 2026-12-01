@@ -652,6 +652,15 @@ textarea.vis { min-height: 0; field-sizing: content; }
 .animated-stage-index { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 12px; background: var(--brand-soft); color: var(--brand); font-size: 14px; font-weight: 800; }
 .animated-stage-heading h3 { font-size: 18px; }
 .animated-stage-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+.animated-stage-title { flex: 1; min-width: 0; }
+.animated-stage-heading.is-toggle { position: relative; flex-wrap: wrap; cursor: pointer; }
+.animated-stage-heading.is-closed { padding-bottom: 0; border-bottom: 0; }
+.animated-stage-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.animated-stage-toggle { min-height: 32px; padding: 4px 12px; border: 1px solid var(--brand); border-radius: 8px; background: var(--brand-soft); color: var(--brand); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.animated-stage-toggle::after { content: ''; position: absolute; inset: 0; border-radius: 8px; }
+.animated-stage-heading.is-toggle:hover .animated-stage-toggle { background: var(--brand); color: var(--panel); }
+.animated-stage-heading.is-toggle:hover h3 { color: var(--brand); }
+.animated-stage-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .animated-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 3px; font-size: 12px; font-weight: 800; color: var(--text); }
 .animated-stage > .animated-preview, .animated-stage > .animated-preview-loading { max-height: 380px; border: 1px solid var(--line); box-shadow: 0 12px 28px rgba(11, 37, 34, .12); }
 .animated-artwork-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 9fr); gap: 20px; min-width: 0; align-items: start; }
