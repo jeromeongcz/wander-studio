@@ -8,10 +8,11 @@ import { SaxesParser } from 'saxes';
 import { EngineError } from '../engine.ts';
 import { bakeWalk } from './walk.ts';
 import { bakeTwoBoneTracks, type TwoBoneBake } from './ik.ts';
+import { keySpan, layerAttributes, sampleNumber, trackPart } from '../../../shared/src/motion-eval.ts';
+import type { LayerEdit } from '../../../shared/src/motion-eval.ts';
 
 // Use GSAP only for trusted, seekable numeric/color interpolation. No timers, DOM, or generated JavaScript.
 const { gsap } = createRequire(import.meta.url)('gsap') as typeof import('gsap');
-const easing = { linear: gsap.parseEase('none'), easeIn: gsap.parseEase('power1.in'), easeOut: gsap.parseEase('power1.out'), smooth: (t:number) => t*t*(3-2*t) } as const;
 const textTags = new Set(['title','desc','text','tspan','textPath']);
 export const bad = (message: string): never => { throw new EngineError('VALIDATION', message); };
 const NS = 'http://www.w3.org/2000/svg';
@@ -124,7 +125,7 @@ function pathParts(s:unknown){
   return parts;
 }
 export type MotionTrack={id?:string;target:string;property:'translate'|'rotate'|'scale'|'opacity'|'path'|'fill'|'stroke'|'visibility';pivot?:[number,number];keys:{time:number;value:MotionValue;ease?:string}[]};
-export type Motion={duration:number;tracks:MotionTrack[]};
+export type Motion={duration:number;tracks:MotionTrack[];layers?:Record<string,LayerEdit>};
 const drawableTags = new Set('g path rect circle ellipse use polygon polyline line text tspan textPath'.split(' '));
 const definitionTags = new Set('defs symbol marker clipPath mask pattern filter linearGradient radialGradient'.split(' '));
 export function drawingTarget(d:Drawing,id:string):DrawingElement|undefined {
@@ -231,6 +232,28 @@ function compileCycles(value:unknown,duration:number):unknown[] {
   });
 }
 
+/** The base placements a person set in the Motion Editor. Untouched entries are dropped so old motion stays as it was. */
+function readLayers(value:unknown,d:Drawing):Record<string,LayerEdit>|undefined {
+  if(value===undefined||value===null)return undefined;
+  const entries=Object.entries(record(value));
+  if(entries.length>120)return bad('Adjust at most 120 layers.');
+  const out:[string,LayerEdit][]=[];
+  for(const [id,raw] of entries){
+    if(!drawingTarget(d,id))return bad('A layer adjustment names something that is not a drawing layer.');
+    const o=record(raw),layer:LayerEdit={};
+    if(Object.keys(o).some(k=>!['x','y','rotate','scale','pivot','opacity','hidden'].includes(k)))return bad('Unknown layer setting.');
+    if(o.x!==undefined)layer.x=number(o.x,-10000,10000);
+    if(o.y!==undefined)layer.y=number(o.y,-10000,10000);
+    if(o.rotate!==undefined)layer.rotate=number(o.rotate,-720,720);
+    if(o.scale!==undefined)layer.scale=pair(o.scale,0.001,5);
+    if(o.pivot!==undefined)layer.pivot=pair(o.pivot,-20000,20000);
+    if(o.opacity!==undefined)layer.opacity=number(o.opacity,0,1);
+    if(o.hidden!==undefined){if(typeof o.hidden!=='boolean')return bad('Hidden must be true or false.');layer.hidden=o.hidden;}
+    if(Object.keys(layer).length)out.push([id,layer]);
+  }
+  return out.length?Object.fromEntries(out):undefined;
+}
+
 export function readMotion(input:unknown,d:Drawing):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
@@ -273,7 +296,8 @@ export function readMotion(input:unknown,d:Drawing):Motion {
     });
     return {id:stableId,target,property,keys:checked,pivot:pivot===undefined?undefined:pair(pivot,-10000,10000)};
   });
-  return {duration,tracks};
+  const layers=readLayers(o.layers,d);
+  return layers?{duration,tracks,layers}:{duration,tracks};
 }
 export type Rig = { joints: { id:string; target:string; parent?:string; pivot:[number,number]; min?:number; max?:number }[] };
 export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
@@ -287,7 +311,9 @@ export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
     const v={id,target,parent,pivot:pair(pivot,-10000,10000),min:min===undefined?undefined:number(min,-720,720),max:max===undefined?undefined:number(max,-720,720)};
     if((v.min??-720)>(v.max??720))return bad('Invalid rig joint limits.');
     const track=m.tracks.find(t=>t.target===v.target&&t.property==='rotate');
-    if(track && (track.keys.some(k=>Number(k.value)<(v.min??-720)||Number(k.value)>(v.max??720))))return bad('Rotation exceeds joint limits.');
+    const turned=m.layers?.[v.target]?.rotate??0;
+    if(track && (track.keys.some(k=>Number(k.value)+turned<(v.min??-720)||Number(k.value)+turned>(v.max??720))))return bad('Rotation exceeds joint limits.');
+    if(!track && turned && (turned<(v.min??-720)||turned>(v.max??720)))return bad('Rotation exceeds joint limits.');
     if(track?.id?.startsWith('walk-v1-')&&track.pivot&&Math.hypot(track.pivot[0]-v.pivot[0],track.pivot[1]-v.pivot[1])>1e-4)
       return bad('A walk pivot does not match the approved rig joint.');
     if(track&&!track.pivot)track.pivot=v.pivot;
@@ -302,18 +328,13 @@ export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
   return {joints:result};
 }
 function value(t:MotionTrack,sec:number):MotionValue {
-  const i=t.keys.findIndex(k=>k.time>=sec);
-  if(i===0)return t.keys[0].value;
-  if(i<0)return t.keys.at(-1)!.value;
-  const a=t.keys[i-1],b=t.keys[i];const f=(sec-a.time)/(b.time-a.time);
-  if(b.ease==='step')return f<1?a.value:b.value;
-  const sample = (easing[b.ease as keyof typeof easing] ?? easing.linear)(f);
-  const lerp=(x:number,y:number)=>gsap.utils.interpolate(x,y,sample);
+  const {a,b,mix}=keySpan(t.keys,sec);
+  if(mix===null)return a.value;
   if(typeof a.value==='string'&&typeof b.value==='string'){
-    if(t.property==='fill'||t.property==='stroke')return gsap.utils.interpolate(a.value,b.value,sample);
-    if(t.property!=='path')return f<1?a.value:b.value;
-    const y=pathParts(b.value);return pathParts(a.value).map((x,i)=>typeof x==='string'?x:fmt(lerp(x,y[i] as number))).join(' ');}
-  return Array.isArray(a.value)&&Array.isArray(b.value)?[lerp(a.value[0],b.value[0]),lerp(a.value[1],b.value[1])]:lerp(a.value as number,b.value as number);
+    if(t.property==='fill'||t.property==='stroke')return gsap.utils.interpolate(a.value,b.value,mix);
+    if(t.property!=='path')return a.value;
+    const y=pathParts(b.value);return pathParts(a.value).map((x,i)=>typeof x==='string'?x:fmt(gsap.utils.interpolate(x,y[i] as number,mix))).join(' ');}
+  return sampleNumber(t.keys,sec);
 }
 const fmt=(x:number)=>Number(x.toFixed(4));
 /** The value of a track at a moment, exactly as the renderer interpolates it (easing included). */
@@ -323,7 +344,7 @@ type FrameOptions = {hiddenTargets?:readonly string[]};
 /** Serialize static subtrees once for an export while retaining byte-identical frame output. */
 export function prepareFrameRenderer(d:Drawing, m:Motion, w:number, h:number, options?:FrameOptions) {
   const dynamic = new Set<El>([d.root]);
-  for (const id of [...m.tracks.map(track => track.target), ...(options?.hiddenTargets ?? [])]) {
+  for (const id of [...m.tracks.map(track => track.target), ...Object.keys(m.layers ?? {}), ...(options?.hiddenTargets ?? [])]) {
     for (let node = d.ids.get(id); node && !dynamic.has(node); node = node.parent) dynamic.add(node);
   }
   const staticXml = new Map<El,string>();
@@ -344,15 +365,13 @@ function frame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:FrameOpt
   const changed=new Map<string,Record<string,string>>();const motions=new Map<string,Partial<Record<MotionTrack['property'],string>>>();
   const at=Math.min(m.duration,Math.max(0,Number.isFinite(sec)?sec:0));
   for(const t of m.tracks){
-    const v=value(t,at);const p=t.pivot??[0,0];const cur=motions.get(t.target)??{};
-    cur[t.property]=typeof v==='string'?v:typeof v==='number'?(t.property==='opacity'?String(fmt(v)):`rotate(${fmt(v)} ${p.join(' ')})`):t.property==='translate'?`translate(${v.map(fmt).join(' ')})`:`translate(${p.join(' ')}) scale(${v.map(fmt).join(' ')}) translate(${-p[0]} ${-p[1]})`;
+    const cur=motions.get(t.target)??{};
+    cur[t.property]=trackPart(t.property,value(t,at),t.pivot);
     motions.set(t.target,cur);
   }
-  for(const [id,a] of motions){
-    const old=d.ids.get(id)!.attr;const transforms=[old.transform,a.translate,a.rotate,a.scale].filter(Boolean).join(' ');
-    changed.set(id,{...(transforms?{transform:transforms}:{}),...(a.opacity===undefined?{}:{opacity:a.opacity}),...(a.path===undefined?{}:{d:a.path}),
-      ...(a.fill===undefined?{}:{fill:a.fill}),...(a.stroke===undefined?{}:{stroke:a.stroke}),
-      ...(a.visibility===undefined?{}:{display:a.visibility==='hidden'?'none':'inline',visibility:a.visibility})});
+  for(const id of Object.keys(m.layers??{}))if(!motions.has(id))motions.set(id,{});
+  for(const [id,parts] of motions){
+    changed.set(id,layerAttributes(d.ids.get(id)!.attr,parts,m.layers?.[id]));
   }
   for(const id of options?.hiddenTargets??[]){
     if(d.ids.has(id))changed.set(id,{...changed.get(id),display:'none',visibility:'hidden'});

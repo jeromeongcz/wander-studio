@@ -8,6 +8,8 @@ import type { InteractionReport } from './interactions.ts';
 import type { PhysicsReport } from './physics.ts';
 import { bad, drawingTarget, readMotion, readRig } from './model.ts';
 import type { Drawing, DrawingElement, Motion, MotionTrack, Rig } from './model.ts';
+import { MAX_OPS, MotionOpError, applyMotionOps, solvedTargets } from '../../../shared/src/motion-ops.ts';
+import type { EditorOp } from '../../../shared/src/motion-ops.ts';
 
 export const MOTION_STRENGTHS = [1.5, 2, 4, 5, 6] as const;
 const transforms = new Set(['translate', 'rotate', 'scale']);
@@ -24,18 +26,7 @@ function within(node: DrawingElement, ancestor: DrawingElement): boolean {
 /** Baked contact motion must be adjusted in its original solver. Older IK packages
  * lack a marker, so protect nested pivoted rotations with matching key times too. */
 export function protectedMotionTargets(drawing: Drawing, motion: Motion): Set<string> {
-  const baked = new Set(motion.tracks.filter(t => t.id?.startsWith('walk-v1-') || t.id?.startsWith('ik-v1-')).map(t => t.target));
-  const rotations = motion.tracks.filter(t => t.property === 'rotate' && t.pivot);
-  for (const child of rotations) {
-    for (const parent of rotations) {
-      if (parent === child || parent.keys.length !== child.keys.length) continue;
-      if (within(drawing.ids.get(child.target)!, drawing.ids.get(parent.target)!) &&
-          parent.keys.every((key, i) => key.time === child.keys[i].time)) {
-        baked.add(child.target);
-        baked.add(parent.target);
-      }
-    }
-  }
+  const baked = solvedTargets(motion.tracks, isWithinOf(drawing));
   const protectedTargets = new Set(baked);
   for (const id of baked) {
     for (let el = drawing.ids.get(id)?.parent; el; el = el.parent) {
@@ -43,6 +34,28 @@ export function protectedMotionTargets(drawing: Drawing, motion: Motion): Set<st
     }
   }
   return protectedTargets;
+}
+
+const isWithinOf = (drawing: Drawing) => (node: string, ancestor: string) => {
+  const a = drawing.ids.get(node), b = drawing.ids.get(ancestor);
+  return !!a && !!b && within(a, b);
+};
+
+/** The Motion Editor's manual edits: the shared edit rules, then the same model and rig validation every motion passes. */
+export function applyEditorOps(drawing: Drawing, input: Motion, rig: Rig | undefined, ops: unknown): Motion {
+  if (!Array.isArray(ops) || !ops.length || ops.length > MAX_OPS || ops.some(op => !op || typeof op !== 'object')) return bad(`Send 1 to ${MAX_OPS} motion edits.`);
+  for (const op of ops as Record<string, unknown>[]) {
+    if (op.target !== undefined && (typeof op.target !== 'string' || !drawingTarget(drawing, op.target))) return bad('Choose a drawable layer.');
+    if (op.op === 'layer' && op.set !== null && (typeof op.set !== 'object' || Array.isArray(op.set))) return bad('Choose the layer settings to change.');
+  }
+  let edited: Motion;
+  try {
+    edited = applyMotionOps(input, ops as EditorOp[], isWithinOf(drawing));
+  } catch (error) {
+    if (error instanceof MotionOpError) return bad(error.message);
+    throw error;
+  }
+  return checked(drawing, edited, rig);
 }
 
 function targetIds(drawing: Drawing, value: unknown): string[] {
@@ -184,7 +197,7 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
   if (factor < 0.25 || factor > 4) return bad('Retiming more than four times faster or slower changes the performance. Regenerate the motion for that length instead.');
   const r = (x: number) => Number(x.toFixed(6));
   const tracks = input.tracks.map(t => ({ ...t, keys: t.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) }));
-  const animation = readMotion({ duration, tracks }, drawing);
+  const animation = readMotion({ ...input, duration, tracks }, drawing);
   readRig(rig, drawing, animation);
   return animation;
 }
@@ -193,7 +206,7 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
 export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: PhysicsReport } {
   if (!input) return bad('Save an animation before adding physics to it.');
   const { tracks, report } = simulatePhysics(drawing, input, spec);
-  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  const animation = readMotion({ ...input, tracks: [...input.tracks, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }
@@ -205,7 +218,7 @@ export function addPhysics(drawing: Drawing, input: Motion | undefined, rig: Rig
 export function addProcedural(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, duration: number, specs: { character?: unknown; environment?: unknown; camera?: unknown }): Motion {
   if (specs.character === undefined && specs.environment === undefined && specs.camera === undefined) return bad('Choose what to add.');
   const base = input ?? { duration, tracks: [] };
-  const animation = readMotion({ duration: base.duration, tracks: base.tracks, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}), ...(specs.camera !== undefined ? { camera: specs.camera } : {}) }, drawing);
+  const animation = readMotion({ ...base, ...(specs.character !== undefined ? { character: specs.character } : {}), ...(specs.environment !== undefined ? { environment: specs.environment } : {}), ...(specs.camera !== undefined ? { camera: specs.camera } : {}) }, drawing);
   if (animation.tracks.length === base.tracks.length) return bad('That added no motion.');
   readRig(rig, drawing, animation);
   return animation;
@@ -216,7 +229,7 @@ export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: 
   if (!input) return bad('Save an animation before adding character interactions to it.');
   const { tracks, report, replaces } = compileCharacters(drawing, input, spec);
   const kept = input.tracks.filter((t) => !replaces.includes(`${t.target}|${t.property}`));
-  const animation = readMotion({ duration: input.duration, tracks: [...kept, ...tracks] }, drawing);
+  const animation = readMotion({ ...input, tracks: [...kept, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }
@@ -224,7 +237,7 @@ export function addCharacters(drawing: Drawing, input: Motion | undefined, rig: 
 export function addInteractions(drawing: Drawing, input: Motion | undefined, rig: Rig | undefined, spec: unknown): { animation: Motion; report: InteractionReport } {
   if (!input) return bad('Save an animation before adding contact effects to it.');
   const { tracks, report } = compileInteractions(drawing, input, rig, spec);
-  const animation = readMotion({ duration: input.duration, tracks: [...input.tracks, ...tracks] }, drawing);
+  const animation = readMotion({ ...input, tracks: [...input.tracks, ...tracks] }, drawing);
   readRig(rig, drawing, animation);
   return { animation, report };
 }
@@ -252,7 +265,7 @@ export function correctMotion(drawing: Drawing, input: Motion | undefined, rig: 
     return { ...track, keys };
   });
   if (!changed) return bad(operation === 'smooth' ? 'Nothing to soften: those parts have no hard keys, or are solved walk motion.' : 'Nothing to clamp: those keys are already within their limits.');
-  const animation = readMotion({ duration: input.duration, tracks }, drawing);
+  const animation = readMotion({ ...input, tracks }, drawing);
   readRig(rig, drawing, animation);
   return { animation, changed };
 }
