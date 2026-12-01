@@ -412,9 +412,9 @@ Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on 
 
 - [ ] ME-01 Layout (Phase A, partial): toolbar, layers panel, preview, contextual tabs, timeline, resizable and collapsible panels.
 - [ ] ME-02 Direct manipulation (Phase A, partial): select, move, resize, rotate, opacity, pivot, joints, motion path points, preset drop, camera framing, guides, snapping.
-- [ ] ME-03 Timeline (Phase A, partial): playback, scrub, keys, track move and trim, appear and disappear, duration, Intro/Main/Outro segments.
-- [ ] ME-04 Per-subject Intro, Main Motion and Outro (Phase B).
-- [ ] ME-05 Keyframes, auto-key, easing curves, motion paths, central easing aliases and fallback (Phase B).
+- [ ] ME-03 Timeline (Phase A and B, partial): playback, scrub, keys, track move and trim, appear and disappear, duration, Intro/Main/Outro segments (camera lane still read-only).
+- [ ] ME-04 Per-subject Intro, Main Motion and Outro (Phase B, partial: reveal and dissolve missing).
+- [ ] ME-05 Keyframes, auto-key, easing curves, motion paths, central easing aliases and fallback (Phase B, partial: pivot and camera keyframes missing).
 - [ ] ME-06 Measured Motion Visibility and overlays (Phase C).
 - [ ] ME-07 Motion controls: intensity, speed, amplitude, frequency, anticipation, follow-through (Phase C).
 - [ ] ME-08 Camera editing and deterministic framing fixes (Phase C).
@@ -422,7 +422,7 @@ Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on 
 - [ ] ME-10 Unified Checks with Passed/Information/Warning/Error/Not applicable (Phase C).
 - [ ] ME-11 Grouping, hierarchy, ordering, rig inspection, IK/FK preservation (Phase D).
 - [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (basic part in Phase A; rest in Phase D).
-- [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B).
+- [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B, partial: single layers only; camera moves use the earlier procedural presets).
 - [ ] ME-14 Desktop and touch interaction (Phase D).
 - [ ] ME-15 Compatibility and one canonical motion model (foundation in Phase A; verification in Phase E).
 
@@ -453,3 +453,30 @@ Files: `app/shared/src/motion-eval.ts`, `motion-ops.ts`; `app/server/src/animati
 Tests: typecheck (server and web) and web build pass. `motion-editor-ops.test.ts` 11/11. Full `npm test`: 682 tests, 671 pass, 4 skipped, 7 not passing. Six also fail or are cancelled on the unchanged base `3fc2303` (storyboard restart, remote import, image prompt, acceptance render, preview/video consistency, render motion QC). The seventh, the two-scene rigged character test, timed out waiting for a job under full-suite load and passed in 3 single-file and 6 animation-suite reruns.
 
 Resume checkpoint: Phase A pushed; wait for authorization before Phase B. Start Phase B with a per-subject segment model for ME-04 in `motion-ops.ts`, then ME-05 easing normalization (check `origin/main` commit `93f11bb`, which is not in this branch), then ME-13.
+
+### Phase B checkpoint (2026-12-01)
+
+Brought in first: `93f11bb` from `main` (central easing names, alias normalization, fallback warnings and local recovery of saved motion), cherry-picked as `aa46349`. Its camera change made one assertion in `camera-presets.test.ts` fail on that commit itself; the assertion now expects the fallback warning.
+
+Decisions:
+- `motion.segments[layer]` holds `pivot`, `intro`, `main`, `outro` (`app/shared/src/motion-segments.ts`). Effects are evaluated from the clock on top of untouched keyframes, by preview, inspection and render alike. Absent means none. Movement is applied outermost; turning and resizing about a pivot in the layer's own coordinates.
+- Intro ends and Outro starts at rest; Main Motion runs whole cycles and fills the gap between them unless timed explicitly, so nothing jumps. Repeat and Reverse apply to Main Motion only, since on Intro or Outro they would jump; Duration sets their speed.
+- Overlaps, out-of-range windows, solved walk/IK chains and joint limits (including effect swing and curve overshoot) are refused.
+- Keys may carry `curve` (cubic Bezier timing) and, for position, `via` (a bent path). An invalid curve is dropped with a warning.
+- Subject presets (`subject-motion` in `motion_presets`) hold one layer's segments and keys without pivots; applying scales time and distance, asks before replacing, and goes through normal editor validation.
+- Regenerated or rebound motion keeps placements and the segments that still fit; retiming stretches segments.
+
+Verified in the browser (temporary demo, desktop size): choosing Intro fly, Main float and Outro shrink; dragging the Intro and Outro boundaries; a curve preset and handle drag; bending a motion path; Auto-key; copy and paste to another layer; saving a preset; the replace confirmation (cancelled); dropping a segment preset on a layer and undoing it. An MP4 rendered from the edited scene (resvg, 360x640, 15 fps) matched preview stills with SSIM 0.967 to 0.9995 at four times.
+
+Remaining:
+- ME-04: reveal (wipe) and dissolve; no separate speed or position fields on Intro/Outro beyond Duration and the custom state.
+- ME-05: no pivot keyframes, camera position or zoom keyframes (ME-08), or draggable tangent handles beyond one bend per path stretch.
+- ME-13: presets cover one layer, not a character's parts together; no built-in camera move presets in the editor.
+
+Not verified: Reverse, Cycles, custom Intro/Outro fields, multi-layer apply, confirming a replacement, deleting a preset, moving a whole segment bar, keyboard segment edits, touch devices, Safari/Firefox, Chromium render backend with segments.
+
+Known limitations: path bend handles can sit under selection handles on short paths; contact effects and physics compilers ignore segments as they ignore placements; frame inspection samples fixed times and may miss a short Intro or Outro.
+
+Tests: typecheck and web build pass. `motion-segments.test.ts` 7/7, with the editor and easing tests 23/23. Full `npm test` before the camera assertion fix: 695 tests, 683 pass, 4 skipped, 8 not passing: that assertion (6/6 after the fix; the full suite was not rerun after this test-only change), six known base failures, and the two-scene rigged character job timeout seen in Phase A.
+
+Resume checkpoint: Phase B pushed; wait for authorization before Phase C. Start with ME-10 Checks (it frames ME-06 to ME-09) on `motion-inspection.ts` and `pose.ts`.
