@@ -10,7 +10,9 @@ import { EngineError } from '../engine.ts';
 import { bakeWalk } from './walk.ts';
 import { bakeTwoBoneTracks, type TwoBoneBake } from './ik.ts';
 import { keySpan, layerAttributes, sampleNumber, trackPart } from '../../../shared/src/motion-eval.ts';
-import type { LayerEdit } from '../../../shared/src/motion-eval.ts';
+import type { Curve, LayerEdit } from '../../../shared/src/motion-eval.ts';
+import { checkEffect, needsPivot, segmentProblem, segmentState, segmentTurn, SLOTS } from '../../../shared/src/motion-segments.ts';
+import type { Effect, Segments, SubjectSegments } from '../../../shared/src/motion-segments.ts';
 
 // Use GSAP only for trusted, seekable numeric/color interpolation. No timers, DOM, or generated JavaScript.
 const { gsap } = createRequire(import.meta.url)('gsap') as typeof import('gsap');
@@ -125,8 +127,8 @@ function pathParts(s:unknown){
   if(expected!==0||parts.length>600)return bad('Unsupported path deformation topology.');
   return parts;
 }
-export type MotionTrack={id?:string;target:string;property:'translate'|'rotate'|'scale'|'opacity'|'path'|'fill'|'stroke'|'visibility';pivot?:[number,number];keys:{time:number;value:MotionValue;ease?:string}[]};
-export type Motion={duration:number;tracks:MotionTrack[];layers?:Record<string,LayerEdit>};
+export type MotionTrack={id?:string;target:string;property:'translate'|'rotate'|'scale'|'opacity'|'path'|'fill'|'stroke'|'visibility';pivot?:[number,number];keys:{time:number;value:MotionValue;ease?:string;curve?:Curve;via?:[number,number]}[]};
+export type Motion={duration:number;tracks:MotionTrack[];layers?:Record<string,LayerEdit>;segments?:Segments};
 const drawableTags = new Set('g path rect circle ellipse use polygon polyline line text tspan textPath'.split(' '));
 const definitionTags = new Set('defs symbol marker clipPath mask pattern filter linearGradient radialGradient'.split(' '));
 export function drawingTarget(d:Drawing,id:string):DrawingElement|undefined {
@@ -256,6 +258,33 @@ function readLayers(value:unknown,d:Drawing):Record<string,LayerEdit>|undefined 
   return out.length?Object.fromEntries(out):undefined;
 }
 
+/** Each subject's Intro, Main Motion and Outro. An unknown easing falls back to the preset's own curve with a warning. */
+function readSegments(value:unknown,d:Drawing,duration:number,warn?:EasingWarning):Segments|undefined {
+  if(value===undefined||value===null)return undefined;
+  const entries=Object.entries(record(value));
+  if(entries.length>40)return bad('Give at most 40 subjects an Intro, Main Motion or Outro.');
+  const out:[string,SubjectSegments][]=[];
+  for(const [id,raw] of entries){
+    if(!drawingTarget(d,id))return bad('A segment names something that is not a drawing layer.');
+    const o=record(raw),subject:SubjectSegments={};
+    if(Object.keys(o).some(k=>!['pivot','intro','main','outro'].includes(k)))return bad('Unknown segment setting.');
+    if(o.pivot!==undefined)subject.pivot=pair(o.pivot,-20000,20000);
+    for(const slot of SLOTS){
+      if(o[slot]===undefined||o[slot]===null)continue;
+      const source=record(o[slot]);
+      const easing=normalizeEasing(source.easing,`${slot} of ${id}`,warn,slot==='outro'?'easeIn':'easeOut');
+      const effect=checkEffect(slot,{...source,...(easing?{easing}:{})});
+      if(typeof effect==='string')return bad(effect);
+      if(needsPivot(slot,effect as Effect)&&!subject.pivot)return bad('This effect turns or resizes the layer, so it needs a pivot.');
+      subject[slot]=effect;
+    }
+    const problem=segmentProblem(subject,duration);
+    if(problem)return bad(problem);
+    if(subject.intro||subject.main||subject.outro)out.push([id,subject]);
+  }
+  return out.length?Object.fromEntries(out):undefined;
+}
+
 export function readMotion(input:unknown,d:Drawing,warn?:EasingWarning):Motion {
   const o=record(input),duration=number(o.duration,0.1,60); const seen=new Set<string>(); const trackIds=new Set<string>();
   if(o.tracks!==undefined&&(!Array.isArray(o.tracks)||o.tracks.length>80))return bad('Use 1–80 animation tracks.');
@@ -296,10 +325,19 @@ export function readMotion(input:unknown,d:Drawing,warn?:EasingWarning):Motion {
       }
       return {time:stamp,value:property==='translate'?pair(value,-10000,10000):property==='scale'?pair(value,0.001,5):property==='opacity'?number(value,0,1):number(value,-720,720),ease};
     });
-    return {id:stableId,target,property,keys:checked,pivot:pivot===undefined?undefined:pair(pivot,-10000,10000)};
+    const shaped=property==='visibility'?checked:checked.map((k,index)=>{
+      const {curve,via}=record(keys[index]), extra:{curve?:Curve;via?:[number,number]}={};
+      if(curve!==undefined){
+        if(Array.isArray(curve)&&curve.length===4&&curve.every((x,i)=>typeof x==='number'&&Number.isFinite(x)&&x>=(i%2?-1:0)&&x<=(i%2?2:1)))extra.curve=curve as Curve;
+        else warn?.(`Unsupported easing curve at ${property} track ${target}, key ${index+1}; using its named easing.`);
+      }
+      if(via!==undefined&&property==='translate')extra.via=pair(via,-20000,20000);
+      return extra.curve?{...k,ease:undefined,...extra}:{...k,...extra};
+    });
+    return {id:stableId,target,property,keys:shaped,pivot:pivot===undefined?undefined:pair(pivot,-10000,10000)};
   });
-  const layers=readLayers(o.layers,d);
-  return layers?{duration,tracks,layers}:{duration,tracks};
+  const layers=readLayers(o.layers,d), segments=readSegments(o.segments,d,duration,warn);
+  return {duration,tracks,...(layers?{layers}:{}),...(segments?{segments}:{})};
 }
 export type Rig = { joints: { id:string; target:string; parent?:string; pivot:[number,number]; min?:number; max?:number }[] };
 export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
@@ -314,8 +352,13 @@ export function readRig(input:unknown,d:Drawing,m:Motion):Rig|undefined {
     if((v.min??-720)>(v.max??720))return bad('Invalid rig joint limits.');
     const track=m.tracks.find(t=>t.target===v.target&&t.property==='rotate');
     const turned=m.layers?.[v.target]?.rotate??0;
-    if(track && (track.keys.some(k=>Number(k.value)+turned<(v.min??-720)||Number(k.value)+turned>(v.max??720))))return bad('Rotation exceeds joint limits.');
-    if(!track && turned && (turned<(v.min??-720)||turned>(v.max??720)))return bad('Rotation exceeds joint limits.');
+    const [less,more]=segmentTurn(m.segments?.[v.target]);
+    // a custom curve can overshoot its keys, so the stretch into such a key is sampled as well
+    const angles=track?track.keys.flatMap((k,i)=>{
+      const a=track.keys[i-1];
+      return k.curve&&a?Array.from({length:21},(_,j)=>Number(sampleNumber(track.keys,a.time+(k.time-a.time)*j/20))):[Number(k.value)];
+    }):[0];
+    if((track||turned||less||more) && angles.some(a=>a+turned+less<(v.min??-720)-1e-6||a+turned+more>(v.max??720)+1e-6))return bad('Rotation exceeds joint limits.');
     if(track?.id?.startsWith('walk-v1-')&&track.pivot&&Math.hypot(track.pivot[0]-v.pivot[0],track.pivot[1]-v.pivot[1])>1e-4)
       return bad('A walk pivot does not match the approved rig joint.');
     if(track&&!track.pivot)track.pivot=v.pivot;
@@ -346,7 +389,7 @@ type FrameOptions = {hiddenTargets?:readonly string[]};
 /** Serialize static subtrees once for an export while retaining byte-identical frame output. */
 export function prepareFrameRenderer(d:Drawing, m:Motion, w:number, h:number, options?:FrameOptions) {
   const dynamic = new Set<El>([d.root]);
-  for (const id of [...m.tracks.map(track => track.target), ...Object.keys(m.layers ?? {}), ...(options?.hiddenTargets ?? [])]) {
+  for (const id of [...m.tracks.map(track => track.target), ...Object.keys(m.layers ?? {}), ...Object.keys(m.segments ?? {}), ...(options?.hiddenTargets ?? [])]) {
     for (let node = d.ids.get(id); node && !dynamic.has(node); node = node.parent) dynamic.add(node);
   }
   const staticXml = new Map<El,string>();
@@ -371,9 +414,10 @@ function frame(d:Drawing,m:Motion,sec:number,w:number,h:number,options?:FrameOpt
     cur[t.property]=trackPart(t.property,value(t,at),t.pivot);
     motions.set(t.target,cur);
   }
-  for(const id of Object.keys(m.layers??{}))if(!motions.has(id))motions.set(id,{});
+  for(const id of [...Object.keys(m.layers??{}),...Object.keys(m.segments??{})])if(!motions.has(id))motions.set(id,{});
   for(const [id,parts] of motions){
-    changed.set(id,layerAttributes(d.ids.get(id)!.attr,parts,m.layers?.[id]));
+    const subject=m.segments?.[id], effect=segmentState(subject,m.duration,at,d.size);
+    changed.set(id,layerAttributes(d.ids.get(id)!.attr,parts,m.layers?.[id],effect&&{...effect,pivot:subject!.pivot}));
   }
   for(const id of options?.hiddenTargets??[]){
     if(d.ids.has(id))changed.set(id,{...changed.get(id),display:'none',visibility:'hidden'});

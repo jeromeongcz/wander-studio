@@ -56,7 +56,19 @@ export function easeProgress(ease: string | undefined, t: number): number {
   return t;
 }
 
-export interface EvalKey { time: number; value: unknown; ease?: string }
+/** A custom timing curve: the two control points of a cubic Bézier from (0,0) to (1,1), as in CSS. */
+export type Curve = [number, number, number, number];
+export function curveProgress([x1, y1, x2, y2]: Curve, t: number): number {
+  if (t <= 0 || t >= 1) return t <= 0 ? 0 : 1;
+  const at = (a: number, b: number, u: number) => 3 * (1 - u) * (1 - u) * u * a + 3 * (1 - u) * u * u * b + u * u * u;
+  let low = 0, high = 1;
+  // x grows with u (both x control points are in 0..1), so halving finds the u whose x is t
+  for (let i = 0; i < 32; i++) { const mid = (low + high) / 2; if (at(x1, x2, mid) < t) low = mid; else high = mid; }
+  return at(y1, y2, (low + high) / 2);
+}
+
+/** `curve` shapes the timing into a key; `via` bends the path a position takes into it. Both are optional. */
+export interface EvalKey { time: number; value: unknown; ease?: string; curve?: Curve; via?: [number, number] }
 
 /** The two keys around a moment and the eased progress between them. `mix` null means: use `a` as it is. */
 export function keySpan<K extends EvalKey>(keys: K[], sec: number): { a: K; b: K; mix: number | null } {
@@ -65,7 +77,7 @@ export function keySpan<K extends EvalKey>(keys: K[], sec: number): { a: K; b: K
   if (i < 0) return { a: keys.at(-1)!, b: keys.at(-1)!, mix: null };
   const a = keys[i - 1], b = keys[i], f = (sec - a.time) / (b.time - a.time);
   if (b.ease === 'step') return f < 1 ? { a, b, mix: null } : { a: b, b, mix: null };
-  return { a, b, mix: easeProgress(b.ease, f) };
+  return { a, b, mix: b.curve ? curveProgress(b.curve, f) : easeProgress(b.ease, f) };
 }
 
 export type NumericValue = number | [number, number];
@@ -74,6 +86,10 @@ export function sampleNumber(keys: EvalKey[], sec: number): NumericValue {
   if (mix === null) return a.value as NumericValue;
   const lerp = (x: number, y: number) => x + (y - x) * mix;
   const from = a.value as NumericValue, to = b.value as NumericValue;
+  if (b.via && Array.isArray(from) && Array.isArray(to)) {
+    const bend = (x: number, c: number, y: number) => (1 - mix) * (1 - mix) * x + 2 * (1 - mix) * mix * c + mix * mix * y;
+    return [bend(from[0], b.via[0], to[0]), bend(from[1], b.via[1], to[1])];
+  }
   return Array.isArray(from) && Array.isArray(to) ? [lerp(from[0], to[0]), lerp(from[1], to[1])] : lerp(from as number, to as number);
 }
 
@@ -104,11 +120,17 @@ export function layerTransform(layer: LayerEdit | undefined): string {
   return parts.join(' ');
 }
 
-/** The attributes a layer gets at one moment: its keyframed parts over the drawn attributes, then the base placement. */
-export function layerAttributes(drawn: Record<string, string | undefined>, parts: Record<string, string | undefined>, layer?: LayerEdit): Record<string, string> {
-  const transform = [layerTransform(layer), drawn.transform, parts.translate, parts.rotate, parts.scale].filter(Boolean).join(' ');
-  const opacity = layer?.opacity === undefined ? parts.opacity
-    : String(formatNumber(Number(parts.opacity ?? drawn.opacity ?? 1) * layer.opacity));
+/** What Intro, Main Motion and Outro add at one moment. Movement is outermost; turning and resizing happen about the pivot. */
+export interface Overlay { x: number; y: number; rotate: number; scale: [number, number]; opacity: number; pivot?: [number, number] }
+
+/** The attributes a layer gets at one moment: its keyframed parts over the drawn attributes, the base placement, then effects. */
+export function layerAttributes(drawn: Record<string, string | undefined>, parts: Record<string, string | undefined>, layer?: LayerEdit, effect?: Overlay | null): Record<string, string> {
+  const moved = effect && (effect.x || effect.y) ? `translate(${formatNumber(effect.x)} ${formatNumber(effect.y)})` : '';
+  const turned = effect ? layerTransform({ rotate: formatNumber(effect.rotate), scale: effect.scale, pivot: effect.pivot }) : '';
+  const transform = [moved, layerTransform(layer), drawn.transform, parts.translate, parts.rotate, parts.scale, turned].filter(Boolean).join(' ');
+  const fade = (layer?.opacity ?? 1) * (effect?.opacity ?? 1);
+  const opacity = layer?.opacity === undefined && (effect?.opacity ?? 1) === 1 ? parts.opacity
+    : String(formatNumber(Number(parts.opacity ?? drawn.opacity ?? 1) * fade));
   const out: Record<string, string> = {};
   if (transform) out.transform = transform;
   if (opacity !== undefined) out.opacity = opacity;

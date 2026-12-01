@@ -9,6 +9,7 @@ import type { InteractionReport } from './interactions.ts';
 import type { PhysicsReport } from './physics.ts';
 import { bad, drawingTarget, readMotion, readRig } from './model.ts';
 import type { Drawing, DrawingElement, Motion, MotionTrack, Rig } from './model.ts';
+import { SLOTS } from '../../../shared/src/motion-segments.ts';
 import { MAX_OPS, MotionOpError, applyMotionOps, solvedTargets } from '../../../shared/src/motion-ops.ts';
 import type { EditorOp } from '../../../shared/src/motion-ops.ts';
 
@@ -77,6 +78,11 @@ function bounds(track: MotionTrack, rig?: Rig): Bounds {
   return [-10000, 10000];
 }
 
+/** A curved path's bend moves with its keys: the same change about the same resting pose. */
+function bent(key: MotionTrack['keys'][number], rest: number[], scale: (v: [number, number]) => number) {
+  return key.via ? { via: [scale([rest[0], key.via[0] - rest[0]]), scale([rest[1], key.via[1] - rest[1]])] as [number, number] } : {};
+}
+
 function axes(value: MotionTrack['keys'][number]['value']): number[] {
   return Array.isArray(value) ? value : [Number(value)];
 }
@@ -118,7 +124,7 @@ export function amplifyMotion(drawing: Drawing, input: Motion, rig: Rig | undefi
     const keys = track.keys.map((key, k) => {
       const values = deltas[k].map((delta, axis) => Math.max(min, Math.min(max, rest[axis] + delta * factor)));
       const value = Array.isArray(key.value) ? [values[0], values[1]] as [number,number] : values[0];
-      return { ...key, value };
+      return { ...key, value, ...bent(key, rest, delta => Math.max(min, Math.min(max, delta[0] + delta[1] * factor))) };
     });
     changed.push({ target: track.target, property: track.property, factor, originalExcursion: excursion, newExcursion: excursion * factor });
     return { ...track, keys };
@@ -139,6 +145,8 @@ export function editMotionKey(drawing: Drawing, input: Motion, rig: Rig | undefi
   }
   const previous = track.keys[index];
   const key = {
+    ...previous,
+    ...(patch.ease === undefined ? {} : { curve: undefined }),
     time: patch.time ?? previous.time,
     value: patch.value ?? previous.value,
     ease: patch.ease === null ? undefined : patch.ease ?? previous.ease,
@@ -198,7 +206,15 @@ export function retimeMotion(drawing: Drawing, input: Motion, rig: Rig | undefin
   if (factor < 0.25 || factor > 4) return bad('Retiming more than four times faster or slower changes the performance. Regenerate the motion for that length instead.');
   const r = (x: number) => Number(x.toFixed(6));
   const tracks = input.tracks.map(t => ({ ...t, keys: t.keys.map(k => ({ ...k, time: Math.min(duration, r(k.time * factor)) })) }));
-  const animation = readMotion({ ...input, duration, tracks }, drawing);
+  const segments = input.segments && Object.fromEntries(Object.entries(input.segments).map(([id, subject]) => [id, { ...subject,
+    ...Object.fromEntries(SLOTS.filter(slot => subject[slot]).map(slot => {
+      const effect = { ...subject[slot]! };
+      for (const key of ['start', 'duration', 'delay'] as const) if (effect[key] !== undefined) effect[key] = Math.max(key === 'duration' ? 0.05 : 0, r(effect[key]! * factor));
+      // an unset length is one second on the old clock too
+      if (slot !== 'main' && effect.duration === undefined) effect.duration = Math.max(0.05, r(factor));
+      return [slot, effect];
+    })) }]));
+  const animation = readMotion({ ...input, duration, tracks, ...(segments ? { segments } : {}) }, drawing);
   readRig(rig, drawing, animation);
   return animation;
 }
@@ -257,7 +273,7 @@ export function correctMotion(drawing: Drawing, input: Motion | undefined, rig: 
     if (!chosen.has(track.target) || track.id?.startsWith('walk-v1-') || track.id?.startsWith('ik-')) return track;
     if (operation === 'smooth') {
       if (!['translate', 'rotate', 'scale'].includes(track.property)) return track;
-      const keys = track.keys.map((k, i) => { if (i > 0 && (k.ease === undefined || k.ease === 'linear' || k.ease === 'step')) { changed++; return { ...k, ease: 'smooth' }; } return k; });
+      const keys = track.keys.map((k, i) => { if (i > 0 && !k.curve && (k.ease === undefined || k.ease === 'linear' || k.ease === 'step')) { changed++; return { ...k, ease: 'smooth' }; } return k; });
       return { ...track, keys };
     }
     const joint = rig?.joints.find(j => j.target === track.target);
@@ -297,7 +313,7 @@ export function adjustMotion(drawing:Drawing,input:Motion,rig:Rig|undefined,requ
     const start=track.keys[0].time,last=track.keys.at(-1)!.time;
     const scale=segment===undefined?1/speed:segment/(last-start);
     if(start+(last-start)*scale>input.duration+1e-8)return bad(`${track.target}: slower timing extends past the scene. Shorten the motion segment or keep speed at 1; scene/audio duration is preserved.`);
-    const keys=track.keys.map(k=>{const values=axes(k.value).map((v,i)=>rest[i]+(v-rest[i])*applied);return {...k,time:start+(k.time-start)*scale,value:Array.isArray(k.value)?values as [number,number]:values[0],...(ease?{ease:String(ease)}:{})};});
+    const keys=track.keys.map(k=>{const values=axes(k.value).map((v,i)=>rest[i]+(v-rest[i])*applied);return {...k,time:start+(k.time-start)*scale,value:Array.isArray(k.value)?values as [number,number]:values[0],...bent(k,rest,([from,delta])=>from+delta*applied),...(ease?{ease:String(ease),curve:undefined}:{})};});
     if(keys.at(-1)!.time<input.duration&&last===input.duration){
       if(keys.length>=80)return bad('There is no room for the final hold key. Reduce keys before changing speed.');
       keys.push({...keys.at(-1)!,time:input.duration});

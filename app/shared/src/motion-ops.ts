@@ -2,17 +2,23 @@
 // and the server applies the very same code before validating and saving, so what is previewed is what is stored.
 // Pure: no DOM, no Node. Artwork nesting is asked through `isWithin`.
 import { sampleNumber } from './motion-eval.ts';
-import type { LayerEdit, NumericValue } from './motion-eval.ts';
+import type { Curve, LayerEdit, NumericValue } from './motion-eval.ts';
+import { checkEffect, needsPivot, segmentProblem } from './motion-segments.ts';
+import type { Effect, Segments, Slot, SubjectSegments } from './motion-segments.ts';
 
-export interface OpKey { time: number; value: any; ease?: string }
+export interface OpKey { time: number; value: any; ease?: string; curve?: Curve; via?: [number, number] }
 export interface OpTrack { id?: string; target: string; property: string; pivot?: [number, number]; keys: OpKey[] }
-export interface OpMotion { duration: number; tracks: OpTrack[]; layers?: Record<string, LayerEdit> }
+export interface OpMotion { duration: number; tracks: OpTrack[]; layers?: Record<string, LayerEdit>; segments?: Segments }
 
 export type EditorOp =
   /** Change a layer's base placement. A null field returns it to the drawn state; `set: null` resets the whole layer. */
   | { op: 'layer'; target: string; set: { [K in keyof LayerEdit]?: LayerEdit[K] | null } | null }
   /** Add or replace the keyframe of one property at a time, creating the track when the layer has none. */
-  | { op: 'key'; target: string; property: 'translate' | 'rotate' | 'scale' | 'opacity'; time: number; value: NumericValue; ease?: string | null; pivot?: [number, number] }
+  | { op: 'key'; target: string; property: 'translate' | 'rotate' | 'scale' | 'opacity'; time: number; value: NumericValue; ease?: string | null; curve?: Curve | null; via?: [number, number] | null; pivot?: [number, number] }
+  /** Replace (or create) one whole property track, for pasting and presets. */
+  | { op: 'set-track'; target: string; property: 'translate' | 'rotate' | 'scale' | 'opacity'; keys: OpKey[]; pivot?: [number, number] }
+  /** Set or clear a subject's Intro, Main Motion or Outro. */
+  | { op: 'segment'; target: string; slot: Slot; effect: Effect | null; pivot?: [number, number] }
   | { op: 'move-key'; trackId: string; from: number; to: number }
   | { op: 'delete-key'; trackId: string; time: number }
   | { op: 'delete-track'; trackId: string }
@@ -25,7 +31,7 @@ export type EditorOp =
   | { op: 'duration'; duration: number };
 
 export const KEYABLE = ['translate', 'rotate', 'scale', 'opacity'] as const;
-export const MAX_OPS = 60;
+export const MAX_OPS = 120;
 const SAME_TIME = 1e-3;
 const VISIBILITY_ID = 'edit-vis-';
 const transformProperties = new Set(['translate', 'rotate', 'scale']);
@@ -90,6 +96,7 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
   let duration = motion.duration;
   let tracks: OpTrack[] = motion.tracks;
   const layers: Record<string, LayerEdit> = { ...(motion.layers ?? {}) };
+  const segments: Segments = { ...(motion.segments ?? {}) };
   const find = (id: string) => tracks.find((t) => t.id === id) ?? refuse('That motion track no longer exists.');
   const protection = () => motionProtection(tracks, isWithin);
   const unlocked = (track: OpTrack, removing = false) => { const why = trackLock(track, protection(), removing); if (why) refuse(why); return track; };
@@ -127,18 +134,52 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
         if (old) unlocked(old);
         else if (op.property !== 'opacity' && protection().keyframes(op.target)) refuse('This layer carries solved walk or joint motion, so its transform keys are protected.');
         const ease = op.ease === null ? undefined : op.ease;
+        // a custom curve and a named easing replace each other; a bend belongs to positions only
+        const shape: Partial<OpKey> = {
+          ...(op.curve ? { curve: op.curve, ease: undefined } : op.curve === null || op.ease !== undefined ? { curve: undefined } : {}),
+          ...(op.via !== undefined ? { via: op.property === 'translate' ? op.via ?? undefined : undefined } : {}),
+        };
+        const tidy = (k: OpKey) => Object.fromEntries(Object.entries(k).filter(([, v]) => v !== undefined)) as unknown as OpKey;
         if (!old) {
           const keys: OpKey[] = time < SAME_TIME
-            ? [{ time: 0, value: op.value, ease }, { time: duration, value: op.value }]
-            : [{ time: 0, value: restValue(op.property) }, { time, value: op.value, ease }];
+            ? [tidy({ time: 0, value: op.value, ease, ...shape }), { time: duration, value: op.value }]
+            : [{ time: 0, value: restValue(op.property) }, tidy({ time, value: op.value, ease, ...shape })];
           tracks = [...tracks, { id: `edit-${op.property}-${op.target}`.slice(0, 96), target: op.target, property: op.property, ...(op.pivot ? { pivot: op.pivot } : {}), keys }];
           break;
         }
         const at = old.keys.findIndex((k) => Math.abs(k.time - time) < SAME_TIME * 5);
         const keys = at >= 0
-          ? old.keys.map((k, i) => (i === at ? { ...k, value: op.value, ...(op.ease === undefined ? {} : { ease }) } : k))
-          : [...old.keys, { time, value: op.value, ...(ease ? { ease } : {}) }].sort((a, b) => a.time - b.time);
+          ? old.keys.map((k, i) => (i === at ? tidy({ ...k, value: op.value, ...(op.ease === undefined ? {} : { ease }), ...shape }) : k))
+          : [...old.keys, tidy({ time, value: op.value, ease, ...shape })].sort((a, b) => a.time - b.time);
         replace(old, { ...old, keys, ...(!old.pivot && op.pivot ? { pivot: op.pivot } : {}) });
+        break;
+      }
+      case 'set-track': {
+        if (!KEYABLE.includes(op.property)) refuse('Keyframes can be added for position, rotation, scale and opacity.');
+        if (!Array.isArray(op.keys) || op.keys.length < 2 || op.keys.length > 80) refuse('A track needs 2 to 80 keyframes.');
+        const old = tracks.find((t) => t.target === op.target && t.property === op.property);
+        if (old) unlocked(old);
+        else if (op.property !== 'opacity' && protection().keyframes(op.target)) refuse('This layer carries solved walk or joint motion, so its transform keys are protected.');
+        const keys = ordered(op.keys.map((k) => ({ ...k, time: withTime(duration, k.time) })));
+        const next: OpTrack = { id: old?.id ?? `edit-${op.property}-${op.target}`.slice(0, 96), target: op.target, property: op.property, ...(op.pivot ? { pivot: op.pivot } : {}), keys };
+        if (old) replace(old, next); else tracks = [...tracks, next];
+        break;
+      }
+      case 'segment': {
+        if (!['intro', 'main', 'outro'].includes(op.slot)) refuse('Choose Intro, Main Motion or Outro.');
+        const next: SubjectSegments = { ...(segments[op.target] ?? {}) };
+        if (op.effect === null) delete next[op.slot];
+        else {
+          if (protection().inChain(op.target)) refuse('This layer is part of a solved walk or joint chain. Apply the effect to the whole character.');
+          const effect = checkEffect(op.slot, op.effect);
+          if (typeof effect === 'string') refuse(effect);
+          next[op.slot] = effect as Effect;
+          if (op.pivot) next.pivot = op.pivot;
+          if (needsPivot(op.slot, effect as Effect) && !next.pivot) refuse('This effect turns or resizes the layer, so it needs a pivot.');
+          const problem = segmentProblem(next, duration);
+          if (problem) refuse(problem);
+        }
+        if (next.intro || next.main || next.outro) segments[op.target] = next; else delete segments[op.target];
         break;
       }
       case 'move-key': {
@@ -203,6 +244,10 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
           if (inner.some((k) => k.time >= next - SAME_TIME)) return refuse('A layer appears or disappears after that time. Change its timing first.');
           return { ...t, keys: [...inner, { time: next, value: inner.at(-1)!.value, ease: 'step' }] };
         });
+        for (const subject of Object.values(segments)) {
+          const problem = segmentProblem(subject, next);
+          if (problem) refuse(`${problem} Change the segments before shortening the clip.`);
+        }
         duration = round(next);
         break;
       }
@@ -210,8 +255,8 @@ export function applyMotionOps<M extends OpMotion>(motion: M, ops: EditorOp[], i
         refuse('Unknown motion edit.');
     }
   }
-  const { layers: _old, ...rest } = motion;
-  return { ...rest, duration, tracks, ...(Object.keys(layers).length ? { layers } : {}) } as M;
+  const { layers: _old, segments: _segments, ...rest } = motion;
+  return { ...rest, duration, tracks, ...(Object.keys(layers).length ? { layers } : {}), ...(Object.keys(segments).length ? { segments } : {}) } as M;
 }
 
 /** The value a numeric track shows at a moment, or the untouched value when the layer has no such track. */

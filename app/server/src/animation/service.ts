@@ -1,5 +1,7 @@
 import { isLegacyEasingError, isMotionResponseStage } from '../../../shared/src/motion-easing.ts';
 import { applyEditorOps, correctionCandidate } from './motion-editor.ts';
+import { segmentProblem } from '../../../shared/src/motion-segments.ts';
+import type { Segments } from '../../../shared/src/motion-segments.ts';
 import { inspectMotion as inspectSampledMotion } from './motion-inspection.ts';
 import { policyFor } from '../workflow.ts';
 import { sceneDirectionFingerprint, fingerprint } from '../dependencies.ts';
@@ -66,6 +68,11 @@ type VerifiedOutput = {token:string;sha256:string;bytes:number};
 type EditHistory = {original:string;undo:string[];redo:string[]};
 /** History after an ordinary edit of `source`: it can be undone, and anything that had been undone is dropped. */
 const edited=(source:{revision:string;history?:EditHistory}):EditHistory=>({original:source.history?.original??source.revision,undo:[...(source.history?.undo??[]),source.revision].slice(-100),redo:[]});
+/** What a person set in the Motion Editor and a replacement motion keeps: placements, and segments that still fit. */
+function personal(previous:{layers?:unknown;segments?:Segments}|undefined,duration:number|undefined){
+  const segments=Object.entries(previous?.segments??{}).filter(([,subject])=>typeof duration==='number'&&!segmentProblem(subject,duration));
+  return {...(previous?.layers?{layers:previous.layers}:{}),...(segments.length?{segments:Object.fromEntries(segments)}:{})};
+}
 const HISTORY_OPS=new Set(['editor','undo','redo','restore-original']);
 type Stored = Draft & {history?:EditHistory;dependencyInputs?:{direction:string;motion:string};motionDepths?:Record<string,import('./motion-editor.ts').DepthPlane>;motionCorrection?:unknown;verifiedOutput?:VerifiedOutput;cameraBaked?:boolean;artworkHash?:string;artworkApproved?:boolean;artworkSource?:ArtworkSource;parentRevision?:string;prompts?:CapturedPrompts;sourceFingerprint?:string; revision:string;state:'draft'|'approved'|'rendered'|'attached';duration:number;layers:string[];assetId?:string;video?:{width:number;height:number;fps:number;frames:number;durationSeconds:number;backend?:AnimatedSvgBackend}};
 type LibraryItem={id:string;revision:string;name:string;kind:string;groupId:string;createdAt:string;svg:string;rig_json:string|null};
@@ -352,8 +359,7 @@ export class AnimatedSvgStudio {
     const drawing=parseArtwork(e.svg);
     if(b.translationScale!==undefined&&typeof b.translationScale!=='number')return bad('Translation scale must be a number.');
     const animation=bindMotionClip(typeof b.libraryClipId==='string'?this.motionLibraryClip(b.libraryClipId):b.clip,drawing,{bindings:b.bindings,duration:Math.min(60,Math.max(0.1,k.scene.target_duration??5)),translationScale:b.translationScale});
-    const placed=(e.animation as {layers?:unknown}|undefined)?.layers;
-    return this.savePackage(k,{svg:e.svg,animation:{...animation,...(placed?{layers:placed}:{})},rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
+    return this.savePackage(k,{svg:e.svg,animation:{...animation,...personal(e.animation,animation.duration)},rig:e.rig,revision:e.revision,scene:{artwork:(e.scene as {artwork?:unknown}|undefined)?.artwork??(e.animation?undefined:e.scene),reusedMotion:true}},{artworkApproved:true,prompts:{baseArtwork:e.prompts?.baseArtwork},
       artworkSource:e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash??createHash('sha256').update(e.svg).digest('hex')}});
   }
   /**
@@ -916,8 +922,8 @@ export class AnimatedSvgStudio {
       if(operation==='refine-motion')metadata.metadata=prior?.metadata??prior;
     }
     // placements a person made in the Motion Editor survive a replacement of the motion
-    const placed=motionOperation?(e?.animation as {layers?:unknown}|undefined)?.layers:undefined;
-    const kept=placed&&'animation' in generated&&generated.animation?{animation:{...(generated.animation as object),layers:placed}}:{};
+    const motionNow=motionOperation&&'animation' in generated?generated.animation as {duration?:number}|undefined:undefined;
+    const kept=motionNow?{animation:{...motionNow,...personal(e?.animation,motionNow.duration)}}:{};
     const saved=this.savePackage(k,{...generated,...kept,rig:reusedRig??((motionOperation||p.targetLayerIds)?e?.rig:undefined)??('rig' in generated?generated.rig:undefined),revision:p.revision,scene:metadata},{passes:generated.passes,provider:provider.id,prompts,artworkOnly:artOnly,artworkApproved:motionOperation,
       artworkSource:motionOperation&&e?.artworkHash?(e.artworkSource?.kind==='still'?e.artworkSource:{kind:'animated',revision:e.revision,sha256:e.artworkHash}):e&&p.targetLayerIds&&e.artworkHash?{kind:'animated',revision:e.revision,sha256:e.artworkHash}:undefined});
     this.s.ai.linkOutput(`animated:${k.a.id}:${k.sceneId}:${saved.revision}`,this.s.ai.requestsForJob(ctx.job.id));
