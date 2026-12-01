@@ -1,0 +1,14 @@
+{
+  "walk": {
+    "frames": "e7b4acdf330180e94c517421c268e344832b104d9d47c7cc24159f42b166de9c",
+    "motion": "457b5d69223efadaaba906f525132943c46dd95c25fe752fc5a2493ce86df437"
+  },
+  "tracks": {
+    "frames": "bfea30844cad8abffb7ba29551855db317e934f65d6288ce93db427a82644a9a",
+    "motion": "5a6f6c42e877c0b4fd8d862edeb42e5bf0feab3bf26d89c9728f6571d993d5cb"
+  },
+  "solved": {
+    "frames": "b7e2710c6748edb120dc1a4c6a519a03f39e913e13758e3c4fac6d9a0a0e3837",
+    "motion": "8d0c248f8056e503cf49d097874fac6e475493167538cbc1335e6720e5447675"
+  }
+}
