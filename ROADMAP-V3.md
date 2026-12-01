@@ -424,7 +424,7 @@ Replaces "Shape the Motion" under Visuals & Animation > Animation. Developed on 
 - [ ] ME-12 Undo/redo, restore, before/after, autosave, revisions, recovery, concurrency (Phase A and D, partial: undo does not cross artwork or rig changes; versions list shows the latest 50).
 - [ ] ME-13 Built-in and custom presets, copy/paste between subjects (Phase B, partial: single layers only; camera moves use the earlier procedural presets).
 - [ ] ME-14 Desktop and touch interaction (Phase D, partial: not verified on a real touch device).
-- [ ] ME-15 Compatibility and one canonical motion model (foundation in Phase A; verification in Phase E).
+- [ ] ME-15 Compatibility and one canonical motion model (verified in Phase E, partial: contact effects and physics refuse editor-placed layers instead of including them).
 
 ### Phase A checkpoint (2026-12-01)
 
@@ -520,3 +520,30 @@ Known limitations: at 375 px the page's own padding leaves the editor about 267 
 Tests: typecheck and web build pass. `motion-structure.test.ts` 4/4. Full `npm test`: 707 tests, 697 pass, 4 skipped, 6 not passing, the same six that fail on the unchanged base.
 
 Resume checkpoint: Phase D pushed; wait for authorization before Phase E (finish ME-15: old project, approval, render and job-recovery verification; then close the open partial items).
+
+### Phase E checkpoint (2026-12-01)
+
+Fixed during verification:
+- Physics, contact effects and character interactions now refuse a layer that carries an editor placement, Intro, Main Motion or Outro, instead of computing positions from keyframes alone.
+- The opacity slider previewed but never saved; it now saves on release.
+- Where the host grants no element fullscreen, the editor fills the window instead of doing nothing.
+
+Verified by tests (`motion-compat.test.ts`, 5/5):
+- Walk, plain tracks (including path, paint and visibility), IK, ambient cycles and handheld parallax saved in the earlier form draw byte for byte as at `c60974a` at 121 moments each, and read back unchanged. Expected hashes in `test/fixtures/` were generated with that commit.
+- Browser preview mixing of path and paint matches the renderer.
+- A scene stored without the newer fields loads approved; opening, checking and viewing write nothing; an edit under a queued render is refused; a draft edit changes no artifact state, other scene, artwork or attached clip; no AI request is recorded.
+- An MP4 (resvg) with placement, Intro, Outro, curve, bent path and camera matches preview stills at four moments.
+
+Also checked by script: the Chromium backend (installed build 1228 passed as `WANDER_CHROMIUM`-style executable; Playwright's expected build is not installed here) matched preview stills within about 2/255. On a 1,500-shape, 20-track, 12-second artwork, measuring took 0.75 s and the other checks 0.35 s in Node, Run checks took 1.9 s in the app, and playback ran at 24 to 31 frames a second (first-second stall up to 0.75 s).
+
+Checked in the browser this phase: multi-select nudge, grid, frame step, speed, loop on and off, stop, restart, timeline zoom, panel resize by keyboard and collapse, opacity slider, multi-layer segments, Reverse, custom segment fields, preset save, replace confirmation and delete, keyboard and pointer segment moves, pivot drag, Center, Keep in frame, Fix tracking, Reduce zoom, Restore camera, selection and time-range scopes, arc, visibility, anticipation and loop corrections, group, ungroup, add, reparent and remove joint, conflict "Apply to latest", maximize fallback and dark theme.
+
+Acceptance summary: direct manipulation, timing, segments, visibility, corrections, saving, easing, compatibility, render consistency and zero AI use are covered by tests and the browser checks above.
+
+Still unverified: any real phone or tablet; Safari and Firefox; screen readers; native fullscreen in a normal browser; follow-through, smooth, tone-down and clamp corrections in the browser; the Ask AI path (no provider selected, no AI call made); interrupted-render recovery specifically with editor motion (existing job tests cover the runner).
+
+Open partial items across ME-01 to ME-15 are listed beside each box; none is ticked. Most notable: reveal and dissolve, pivot keyframes, presets for whole characters, controls acting on segments, rule fixes for foot sliding and overlap, IK target editing, drag reordering, camera key easing controls.
+
+Tests: typecheck and web build pass. Full `npm test`: 712 tests, 701 pass, 4 skipped, 7 not passing. Six fail the same way on the unchanged base (one is `preview-final-consistency.test.ts`, which passes an FFmpeg option this build rejects). The seventh, the two-scene rigged character test, again timed out under load and passed 3 of 3 alone.
+
+Resume checkpoint: all five phases pushed to `feature/motion-editor`; not merged anywhere. Next: the open partial items, or a pull request into `feature/enhancement-v3` when authorized. Expect conflicts in `AnimatedSvg.tsx` with `feature/creative-plan-ai-settings`.
