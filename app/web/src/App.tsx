@@ -30,10 +30,22 @@ const NAV = [
   { id: 'settings', label: 'Settings', href: '#/settings', icon: 'gear' },
 ];
 
+const COLLAPSED_KEY = 'wander-sidebar-collapsed';
+/** The desktop sidebar's collapsed choice, kept in this browser. Storage can be unavailable; then it just starts open. */
+function useCollapsedSidebar(): [boolean, () => void] {
+  const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem(COLLAPSED_KEY) === '1'; } catch { return false; } });
+  const toggle = () => setCollapsed((was) => {
+    try { localStorage.setItem(COLLAPSED_KEY, was ? '0' : '1'); } catch { /* the choice lasts until reload */ }
+    return !was;
+  });
+  return [collapsed, toggle];
+}
+
 export function App() {
   const hash = useHash();
   const [theme, toggle] = useTheme();
   const [menu, setMenu] = useState(false);
+  const [collapsed, toggleCollapsed] = useCollapsedSidebar();
   const [routePath] = hash.split('#', 2);
   const [, , projectId, stageId] = routePath.split('/'); // "/p/<id>/<stage>"
   const route = routePath.startsWith('/p/') || routePath.startsWith('/projects') ? 'production' : routePath.startsWith('/research') ? 'research' : routePath.startsWith('/assets') ? 'assets' : routePath.startsWith('/settings') ? 'settings' : 'dashboard';
@@ -145,18 +157,21 @@ export function App() {
   };
 
   return (
-    <div className="app">
+    <div className={`app${collapsed ? ' side-collapsed' : ''}`}>
       <aside className={`sidebar${menu ? ' open' : ''}`} aria-label="Main">
-        <a className="logo" href="#/">
+        <a className="logo" href="#/" aria-label="Wander AI Director">
           <i><svg viewBox="0 0 32 32"><path d="M9 22 16 8l7 14h-4l-3-6-3 6z" /></svg></i>
           <span>Wander AI Director</span>
         </a>
         <nav>
           {NAV.map((n) => (
-            <a key={n.id} href={n.href} className={route === n.id ? 'on' : ''} aria-current={route === n.id ? 'page' : undefined}><Icon name={n.icon} />{n.label}</a>
+            <a key={n.id} href={n.href} className={route === n.id ? 'on' : ''} aria-current={route === n.id ? 'page' : undefined} title={collapsed ? n.label : undefined}><Icon name={n.icon} /><span className="nav-label">{n.label}</span></a>
           ))}
         </nav>
         <p className="side-note">Local-first. Nothing is uploaded or published automatically.</p>
+        <button type="button" className="side-toggle" onClick={toggleCollapsed} aria-expanded={!collapsed} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          <Icon name="arrow" small /><span className="nav-label">Collapse</span>
+        </button>
       </aside>
       {menu && <div className="scrim" onClick={() => setMenu(false)} />}
       <div className="main">
